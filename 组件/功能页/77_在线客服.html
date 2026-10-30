@@ -1,0 +1,12 @@
+<!DOCTYPE html><html lang="zh-CN"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>功能页 · 在线客服</title><link rel="stylesheet" href="../../样式/components.css"><style>
+/* ===== 组件库展示覆盖 ===== */
+html,body{height:auto!important;min-height:0!important;display:block!important;background:#EEF0F4!important}
+#app{position:relative!important;width:auto!important;max-width:none!important;height:auto!important;zoom:1!important;overflow:visible!important;display:block!important;border-radius:0!important;box-shadow:none!important;margin:0!important;background:transparent!important}
+.g-phone{position:relative;width:390px;background:var(--bg);border-radius:18px;overflow:hidden;box-shadow:0 1px 2px rgba(16,32,72,.06),0 10px 30px rgba(16,32,72,.08)}
+.g-phone .sheet{position:relative!important;transform:none!important;left:auto;right:auto;bottom:auto;z-index:1}
+.g-phone .toast{position:relative!important;left:auto!important;top:auto!important;transform:none!important;opacity:1!important;display:inline-block;margin:24px}
+.g-phone .sub{position:relative!important;transform:none!important;inset:auto!important;height:620px}
+.g-phone .scroll{overflow:visible!important}
+.g-phone .splash{position:relative!important;height:720px}
+.g-phone .tabbar{margin:8px 10px}
+body{padding:24px!important}</style></head><body><div id="app" data-theme="white"><div class="g-phone"><div class="sub in"><div class="nav"><span class="bk" onclick="pop()"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#222" stroke-width="2.2" stroke-linecap="round"><path d="m15 4-8 8 8 8"></path></svg></span><div class="ttl">在线客服<small>智能客服 24h · 人工 9:00-22:00</small></div></div><div class="scroll"><div class="chat" id="chat"><div class="bub bot">您好，我是华盛智能客服小华 👋<br>请问有什么可以帮您？</div></div></div><div class="qk"><span onclick="chatSend('如何开户')">如何开户</span><span onclick="chatSend('怎么入金')">怎么入金</span><span onclick="chatSend('交易时间')">交易时间</span><span onclick="chatSend('手续费')">手续费</span><span onclick="chatSend('新股申购')">新股申购</span><span onclick="chatSend('忘记密码')">忘记密码</span></div><div class="cin"><input id="chatIn" placeholder="请输入您的问题" onkeydown="if(event.key==='Enter')chatSend()"><button onclick="chatSend()">发送</button></div></div></div></div></body></html>

@@ -1,0 +1,14 @@
+<!DOCTYPE html><html lang="zh-CN"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>开户 · 开户步骤 2 · 银行卡绑定</title><link rel="stylesheet" href="../../样式/components.css"><style>
+/* ===== 组件库展示覆盖 ===== */
+html,body{height:auto!important;min-height:0!important;display:block!important;background:#EEF0F4!important}
+#app{position:relative!important;width:auto!important;max-width:none!important;height:auto!important;zoom:1!important;overflow:visible!important;display:block!important;border-radius:0!important;box-shadow:none!important;margin:0!important;background:transparent!important}
+.g-phone{position:relative;width:390px;background:var(--bg);border-radius:18px;overflow:hidden;box-shadow:0 1px 2px rgba(16,32,72,.06),0 10px 30px rgba(16,32,72,.08)}
+.g-phone .sheet{position:relative!important;transform:none!important;left:auto;right:auto;bottom:auto;z-index:1}
+.g-phone .toast{position:relative!important;left:auto!important;top:auto!important;transform:none!important;opacity:1!important;display:inline-block;margin:24px}
+.g-phone .sub{position:relative!important;transform:none!important;inset:auto!important;height:620px}
+.g-phone .scroll{overflow:visible!important}
+.g-phone .splash{position:relative!important;height:720px}
+.g-phone .tabbar{margin:8px 10px}
+body{padding:24px!important}</style></head><body><div id="app" data-theme="white"><div class="g-phone"><div class="scroll fbody"><div class="steps"><div class="on"><i>✓</i>实名认证</div><div class="on"><i>2</i>银行卡绑定</div><div class=""><i>3</i>风险测评</div><div class=""><i>4</i>完成</div></div><div class="fnote">请绑定本人名下银行卡，用于出入金，持卡人须为 张三</div>
+   <div class="form"><label><span>持卡人</span><input value="张三" disabled=""></label><label><span>开户银行</span><input id="b0" maxlength="30" placeholder="请输入开户银行，如：中国银行" value="中国银行"></label><label><span>开户支行</span><input id="b4" maxlength="40" placeholder="请输入开户支行，如：北京朝阳支行" value="北京朝阳支行"></label><label><span>银行卡号</span><input id="b1" type="tel" maxlength="23" placeholder="请输入银行卡号" value="6222020200112233445" oninput="this.value=this.value.replace(/\D/g,'').replace(/(\d{4})(?=\d)/g,'$1 ')"></label></div>
+   <button class="pbtn" onclick="oaNext()">下一步：风险测评</button></div></div></div></body></html>

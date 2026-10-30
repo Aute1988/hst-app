@@ -1,0 +1,23 @@
+<!DOCTYPE html><html lang="zh-CN"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>弹层 · 下单面板 · 港股市价</title><link rel="stylesheet" href="../../样式/components.css"><style>
+/* ===== 组件库展示覆盖 ===== */
+html,body{height:auto!important;min-height:0!important;display:block!important;background:#EEF0F4!important}
+#app{position:relative!important;width:auto!important;max-width:none!important;height:auto!important;zoom:1!important;overflow:visible!important;display:block!important;border-radius:0!important;box-shadow:none!important;margin:0!important;background:transparent!important}
+.g-phone{position:relative;width:390px;background:var(--bg);border-radius:18px;overflow:hidden;box-shadow:0 1px 2px rgba(16,32,72,.06),0 10px 30px rgba(16,32,72,.08)}
+.g-phone .sheet{position:relative!important;transform:none!important;left:auto;right:auto;bottom:auto;z-index:1}
+.g-phone .toast{position:relative!important;left:auto!important;top:auto!important;transform:none!important;opacity:1!important;display:inline-block;margin:24px}
+.g-phone .sub{position:relative!important;transform:none!important;inset:auto!important;height:620px}
+.g-phone .scroll{overflow:visible!important}
+.g-phone .splash{position:relative!important;height:720px}
+.g-phone .tabbar{margin:8px 10px}
+body{padding:24px!important}</style></head><body><div id="app" data-theme="white"><div class="g-phone"><div class="sheet on"><div class="ts">
+ <div class="ts-top"><div class="ts-sd"><span class="" onclick="TS.side=TS.pair[0];tsRender(1)">买入</span><span class="on s" onclick="TS.side=TS.pair[1];tsRender(1)">卖出</span></div>
+  <div class="ts-ty"><span class="on" style="cursor:default">市价单</span></div></div>
+ <div class="frow ts-stk" onclick="thPick('ts')"><div class="nm"><b>腾讯控股 <small>00700</small></b><small>点击切换股票</small></div><div class="fr up"><b class="num clr">612.19</b><small class="clr num">+1.36%</small></div></div>
+ <div class="fi"><span style="width:56px">价格</span><input class="num" id="tp" value="" disabled="" placeholder="以市价成交 · 参考 612.19"></div>
+ <div class="fi"><span style="width:56px">数量</span><input class="num" id="qty" type="number" value="100" oninput="tsAmt()"><span class="ts-step"><i onclick="tsQty(-100)">−</i><i onclick="tsQty(100)">+</i></span></div>
+ <div class="opts ts-q"><span class="chip" onclick="document.getElementById('qty').value=100;tsAmt()">1/4</span><span class="chip" onclick="document.getElementById('qty').value=100;tsAmt()">1/3</span><span class="chip" onclick="document.getElementById('qty').value=100;tsAmt()">1/2</span><span class="chip" onclick="document.getElementById('qty').value=200;tsAmt()">全仓</span></div>
+ <div class="kvr"><b>最大可卖出</b><span class="num">200 股（持仓）</span></div>
+ <div class="kvr"><b>预估金额</b><span class="num" id="tsAmt">61,219.00 HKD</span></div>
+ <div class="ob num ts-ob"><div class="bid" onclick="tsSetP('611.88')"><span>买1</span><span>611.88</span><span>41k</span></div><div class="ask" onclick="tsSetP('612.50')"><span>卖1</span><span>612.50</span><span>87k</span></div><div class="bid" onclick="tsSetP('611.58')"><span>买2</span><span>611.58</span><span>72k</span></div><div class="ask" onclick="tsSetP('612.80')"><span>卖2</span><span>612.80</span><span>64k</span></div><div class="bid" onclick="tsSetP('611.27')"><span>买3</span><span>611.27</span><span>90k</span></div><div class="ask" onclick="tsSetP('613.11')"><span>卖3</span><span>613.11</span><span>32k</span></div><div class="bid" onclick="tsSetP('610.97')"><span>买4</span><span>610.97</span><span>94k</span></div><div class="ask" onclick="tsSetP('613.41')"><span>卖4</span><span>613.41</span><span>15k</span></div><div class="bid" onclick="tsSetP('610.66')"><span>买5</span><span>610.66</span><span>82k</span></div><div class="ask" onclick="tsSetP('613.72')"><span>卖5</span><span>613.72</span><span>50k</span></div></div>
+ <button class="pbtn" style="margin:14px 0 0;width:100%;background:var(--down);box-shadow:none" onclick="tsSubmit()">卖出 腾讯控股</button>
+ <div class="sub2" style="margin:10px 0 0">模拟交易 · 不会产生真实委托 · 港股、美股仅支持市价单</div></div></div></div></div></body></html>

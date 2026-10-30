@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" class="mascot" viewBox="0 0 330 240" width="64" height="64" color="#14171F"><style>.ic2{color:#14171F}.a1{fill:#F4511E}.a2{fill:#0B7A4B}.w{fill:#fff}.ring{stroke:#fff;stroke-width:1.8}.s{fill:none;stroke:#14171F;stroke-width:2.6;stroke-linecap:round;stroke-linejoin:round}.sw{fill:none;stroke:#fff;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}.sa1{fill:none;stroke:#F4511E;stroke-width:2.6;stroke-linecap:round;stroke-linejoin:round}.sa2{fill:none;stroke:#0B7A4B;stroke-width:2.6;stroke-linecap:round;stroke-linejoin:round}text{font-family:-apple-system,"PingFang SC","Microsoft YaHei",Arial,sans-serif}</style>
+  <defs><radialGradient id="rb" cx=".4" cy=".35"><stop offset="0" stop-color="#FF6B6B"/><stop offset="1" stop-color="#E3262E"/></radialGradient></defs>
+  <path d="M36 60l22-30 6 24z" fill="#FFC43D"/><path d="M52 70 L90 40" stroke="#FFC43D" stroke-width="14" stroke-linecap="round"/><path d="M80 32l18 6-12 14z" fill="#FFC43D"/>
+  <rect x="50" y="150" width="76" height="76" rx="10" fill="#E3262E"/><rect x="50" y="150" width="76" height="76" rx="10" fill="url(#rb)"/>
+  <path d="M68 205c16-6 26-22 32-40M80 210c14-4 24-14 30-30" stroke="#fff" stroke-width="7" fill="none" stroke-linecap="round"/>
+  <g transform="translate(234 96) rotate(6)"><rect width="78" height="104" rx="4" fill="#E7F5F2" stroke="#3FAE9C" stroke-width="2"/><text x="40" y="26" fill="#3FAE9C" font-size="13" font-weight="700">SFC</text><text x="12" y="56" fill="#333" font-size="15">牌</text><text x="12" y="80" fill="#333" font-size="15">照</text><text x="36" y="56" fill="#E88A00" font-size="15" class="num">12</text><text x="36" y="80" fill="#E88A00" font-size="15">459</text></g>
+  <rect x="226" y="182" width="96" height="40" rx="5" fill="#FFB43B"/><text x="274" y="207" text-anchor="middle" fill="#fff" font-size="11">中央編號 <tspan font-weight="700">AUL711</tspan></text>
+  <path d="M170 228c-30 0-44-20-40-60 3-30 20-46 40-46s37 16 40 46c4 40-10 60-40 60z" fill="url(#rb)"/>
+  <ellipse cx="170" cy="182" rx="24" ry="38" fill="#fff"/>
+  <path d="M120 70c0-38 24-58 52-58s54 20 54 56c0 28-24 50-54 50s-52-20-52-48z" fill="url(#rb)"/>
+  <path d="M138 26l-8-18 18 10zM200 26l10-18-2 22z" fill="#FFC43D"/>
+  <ellipse cx="152" cy="62" rx="14" ry="15" fill="#fff"/><ellipse cx="196" cy="62" rx="14" ry="15" fill="#fff"/>
+  <circle cx="156" cy="64" r="6" fill="#222"/><circle cx="192" cy="64" r="6" fill="#222"/><path d="M138 46l26 8M210 46l-26 8" stroke="#222" stroke-width="4" stroke-linecap="round"/>
+  <path d="M142 90c18 14 46 14 62 0-6 22-56 22-62 0z" fill="#fff"/><path d="M150 92l4 8 4-6M190 92l-4 8-4-6" fill="#fff" stroke="#E3262E" stroke-width="1.5"/>
+  <rect x="206" y="128" width="26" height="42" rx="4" fill="#fff" stroke="#ddd" transform="rotate(14 219 149)"/><circle cx="219" cy="140" r="4" fill="#E3262E" transform="rotate(14 219 149)"/>
+  <ellipse cx="210" cy="164" rx="12" ry="10" fill="#E3262E"/><ellipse cx="128" cy="176" rx="12" ry="10" fill="#E3262E"/>
+</svg>

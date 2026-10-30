@@ -1,0 +1,13 @@
+<!DOCTYPE html><html lang="zh-CN"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>自选 · 列表工具栏</title><link rel="stylesheet" href="../../样式/components.css"><style>
+/* ===== 组件库展示覆盖 ===== */
+html,body{height:auto!important;min-height:0!important;display:block!important;background:#EEF0F4!important}
+#app{position:relative!important;width:auto!important;max-width:none!important;height:auto!important;zoom:1!important;overflow:visible!important;display:block!important;border-radius:0!important;box-shadow:none!important;margin:0!important;background:transparent!important}
+.g-phone{position:relative;width:390px;background:var(--bg);border-radius:18px;overflow:hidden;box-shadow:0 1px 2px rgba(16,32,72,.06),0 10px 30px rgba(16,32,72,.08)}
+.g-phone .sheet{position:relative!important;transform:none!important;left:auto;right:auto;bottom:auto;z-index:1}
+.g-phone .toast{position:relative!important;left:auto!important;top:auto!important;transform:none!important;opacity:1!important;display:inline-block;margin:24px}
+.g-phone .sub{position:relative!important;transform:none!important;inset:auto!important;height:620px}
+.g-phone .scroll{overflow:visible!important}
+.g-phone .splash{position:relative!important;height:720px}
+.g-phone .tabbar{margin:8px 10px}
+body{padding:24px!important}</style></head><body><div id="app" data-theme="white"><div class="g-phone"><div class="lbar"><div class="ic"><span onclick="S.spark=!S.spark;renderWatch();toast(S.spark?'已开启走势模式':'已关闭走势模式')"><svg viewBox="0 0 26 26" fill="none" stroke="#7B86A5" stroke-width="2" stroke-linecap="round"><path d="M3 18 9 11l5 4 9-9"></path><path d="M3 23h20"></path></svg></span><span class="sep"></span><span onclick="openFeat('横屏行情')"><svg viewBox="0 0 26 26" fill="none" stroke="#7B86A5" stroke-width="2"><rect x="5" y="4" width="13" height="19" rx="2"></rect><circle cx="11.5" cy="19" r=".8" fill="#7B86A5"></circle><path d="M21 3v6m0 0-2-2m2 2 2-2" stroke-linecap="round"></path></svg></span><span onclick="openManage()"><svg viewBox="0 0 26 26" fill="none" stroke="#7B86A5" stroke-width="2"><path d="M13 2.5 22 7.7v10.6L13 23.5 4 18.3V7.7z" stroke-linejoin="round"></path><circle cx="13" cy="13" r="3.2"></circle></svg></span></div>
+      <div class="cols"><span onclick="sortW(1)">最新价</span><span onclick="sortW(2)">涨跌幅</span></div></div></div></div></body></html>

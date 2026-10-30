@@ -1,0 +1,16 @@
+<!DOCTYPE html><html lang="zh-CN"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>功能页 · 设置</title><link rel="stylesheet" href="../../样式/components.css"><style>
+/* ===== 组件库展示覆盖 ===== */
+html,body{height:auto!important;min-height:0!important;display:block!important;background:#EEF0F4!important}
+#app{position:relative!important;width:auto!important;max-width:none!important;height:auto!important;zoom:1!important;overflow:visible!important;display:block!important;border-radius:0!important;box-shadow:none!important;margin:0!important;background:transparent!important}
+.g-phone{position:relative;width:390px;background:var(--bg);border-radius:18px;overflow:hidden;box-shadow:0 1px 2px rgba(16,32,72,.06),0 10px 30px rgba(16,32,72,.08)}
+.g-phone .sheet{position:relative!important;transform:none!important;left:auto;right:auto;bottom:auto;z-index:1}
+.g-phone .toast{position:relative!important;left:auto!important;top:auto!important;transform:none!important;opacity:1!important;display:inline-block;margin:24px}
+.g-phone .sub{position:relative!important;transform:none!important;inset:auto!important;height:620px}
+.g-phone .scroll{overflow:visible!important}
+.g-phone .splash{position:relative!important;height:720px}
+.g-phone .tabbar{margin:8px 10px}
+body{padding:24px!important}</style></head><body><div id="app" data-theme="white"><div class="g-phone"><div class="scroll fbody"><div id="stBody"><div class="fcard"><div class="frow" onclick="avSheet()"><div class="nm"><b>头像</b></div><div class=" avx" style="width:40px;height:40px;border-radius:50%;flex:none;overflow:hidden;display:flex;align-items:center;justify-content:center;background:linear-gradient(135deg,#FF8A3D,#FF5A3C);color:#fff;font-weight:700;font-size:17px">D</div><span class="fr" style="color:#C0C6D0">›</span></div><div class="frow" onclick="nickSheet()"><div class="nm"><b>昵称</b></div><div class="fr">HS8888 · demo ›</div></div><div class="frow" onclick="pwSheet()"><div class="nm"><b>登录密码</b><small>未设置，设置后可用密码登录</small></div><div class="fr">去设置 ›</div></div></div>
+ <div class="fcard"><div class="frow"><div class="nm"><b>涨跌颜色</b></div><div class="segs"><span class="on" onclick="stSet('updown','red')">红涨绿跌</span><span class="" onclick="stSet('updown','green')">绿涨红跌</span></div></div><div class="frow"><div class="nm"><b>字体大小</b></div><div class="segs"><span class="" onclick="stSet('font','小')">小</span><span class="on" onclick="stSet('font','标准')">标准</span><span class="" onclick="stSet('font','大')">大</span></div></div><div class="frow" onclick="pop();switchTab('me')"><div class="nm"><b>主题风格</b><small>在「我的」页切换</small></div><div class="fr">纯白 ›</div></div></div>
+ <div class="fcard"><div class="frow" onclick="stSet('push',false)"><div class="nm"><b>消息推送</b><small>行情异动、成交回报及时通知</small></div><i class="tg on"></i></div></div>
+ <div class="fcard"><div class="frow" onclick="stCache()"><div class="nm"><b>清除缓存</b></div><div class="fr" id="cacheSz">12.6 MB</div></div><div class="frow" onclick="openFeat('关于')"><div class="nm"><b>关于华盛通</b></div><div class="fr">v7.8.0 ›</div></div></div>
+ <button class="pbtn" style="background:var(--card,#fff);color:var(--up)" onclick="pop();logout()">退出登录</button></div><div style="height:24px"></div></div></div></div></body></html>

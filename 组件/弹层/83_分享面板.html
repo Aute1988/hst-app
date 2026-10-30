@@ -1,0 +1,12 @@
+<!DOCTYPE html><html lang="zh-CN"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>弹层 · 分享面板</title><link rel="stylesheet" href="../../样式/components.css"><style>
+/* ===== 组件库展示覆盖 ===== */
+html,body{height:auto!important;min-height:0!important;display:block!important;background:#EEF0F4!important}
+#app{position:relative!important;width:auto!important;max-width:none!important;height:auto!important;zoom:1!important;overflow:visible!important;display:block!important;border-radius:0!important;box-shadow:none!important;margin:0!important;background:transparent!important}
+.g-phone{position:relative;width:390px;background:var(--bg);border-radius:18px;overflow:hidden;box-shadow:0 1px 2px rgba(16,32,72,.06),0 10px 30px rgba(16,32,72,.08)}
+.g-phone .sheet{position:relative!important;transform:none!important;left:auto;right:auto;bottom:auto;z-index:1}
+.g-phone .toast{position:relative!important;left:auto!important;top:auto!important;transform:none!important;opacity:1!important;display:inline-block;margin:24px}
+.g-phone .sub{position:relative!important;transform:none!important;inset:auto!important;height:620px}
+.g-phone .scroll{overflow:visible!important}
+.g-phone .splash{position:relative!important;height:720px}
+.g-phone .tabbar{margin:8px 10px}
+body{padding:24px!important}</style></head><body><div id="app" data-theme="white"><div class="g-phone"><div class="sheet on"><h3>分享到</h3><div class="sub2">华盛通</div><div class="share"><div onclick="closeSheet();toast('已分享到微信（模拟）')"><i style="background:#07C160">微</i>微信</div><div onclick="closeSheet();toast('已分享到朋友圈（模拟）')"><i style="background:#1AAD19">圈</i>朋友圈</div><div onclick="closeSheet();toast('已分享到QQ（模拟）')"><i style="background:#12B7F5">Q</i>QQ</div><div onclick="closeSheet();toast('已分享到微博（模拟）')"><i style="background:#E6162D">博</i>微博</div><div onclick="closeSheet();toast('链接已复制')"><i style="background:#6B7487">链</i>复制链接</div><div onclick="closeSheet();toast('海报已保存到相册（模拟）')"><i style="background:#C08A2A">图</i>生成海报</div></div><button class="pbtn" style="margin:18px 0 0;width:100%;background:#F1F3F7;color:#333;box-shadow:none" onclick="closeSheet()">取消</button></div></div></div></body></html>

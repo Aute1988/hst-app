@@ -1,0 +1,40 @@
+# 依赖
+node_modules/
+
+# Expo
+.expo/
+.expo-shared/
+dist/
+web-build/
+expo-env.d.ts
+
+# 原生工程（由 expo prebuild 生成，不入库）
+/android
+/ios
+
+# 构建产物
+*.jks
+*.p8
+*.p12
+*.key
+*.mobileprovision
+*.orig.*
+*.ipa
+
+# 环境变量
+.env
+.env.local
+
+# 系统文件
+.DS_Store
+Thumbs.db
+
+# 日志
+npm-debug.*
+yarn-error.*
+*.log
+
+# 编辑器
+.vscode/
+.idea/
+*.swp

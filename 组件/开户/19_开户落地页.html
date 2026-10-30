@@ -1,0 +1,34 @@
+<!DOCTYPE html><html lang="zh-CN"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>开户 · 开户落地页</title><link rel="stylesheet" href="../../样式/components.css"><style>
+/* ===== 组件库展示覆盖 ===== */
+html,body{height:auto!important;min-height:0!important;display:block!important;background:#EEF0F4!important}
+#app{position:relative!important;width:auto!important;max-width:none!important;height:auto!important;zoom:1!important;overflow:visible!important;display:block!important;border-radius:0!important;box-shadow:none!important;margin:0!important;background:transparent!important}
+.g-phone{position:relative;width:390px;background:var(--bg);border-radius:18px;overflow:hidden;box-shadow:0 1px 2px rgba(16,32,72,.06),0 10px 30px rgba(16,32,72,.08)}
+.g-phone .sheet{position:relative!important;transform:none!important;left:auto;right:auto;bottom:auto;z-index:1}
+.g-phone .toast{position:relative!important;left:auto!important;top:auto!important;transform:none!important;opacity:1!important;display:inline-block;margin:24px}
+.g-phone .sub{position:relative!important;transform:none!important;inset:auto!important;height:620px}
+.g-phone .scroll{overflow:visible!important}
+.g-phone .splash{position:relative!important;height:720px}
+.g-phone .tabbar{margin:8px 10px}
+body{padding:24px!important}</style></head><body><div id="app" data-theme="white"><div class="g-phone"><div class="scroll oa"><div class="oa-hero">
+    <div class="oa-brand"><svg width="28" height="22" viewBox="0 0 28 22"><path d="M2 18c6-2 12-8 14-16M8 20c6-2 10-6 12-12M14 21c5-1 9-4 11-9" stroke="#ffe1c2" stroke-width="3" fill="none" stroke-linecap="round"></path></svg>華盛證券</div>
+    <div class="coin" style="left:-20px;top:240px">$</div><div class="coin" style="right:-10px;top:200px;width:60px;height:60px">$</div>
+    <div class="oa-title">极速开户<br>投资全球</div><svg class="mascot" viewBox="0 0 330 240">
+  <defs><radialGradient id="rb" cx=".4" cy=".35"><stop offset="0" stop-color="#FF6B6B"></stop><stop offset="1" stop-color="#E3262E"></stop></radialGradient></defs>
+  <path d="M36 60l22-30 6 24z" fill="#FFC43D"></path><path d="M52 70 L90 40" stroke="#FFC43D" stroke-width="14" stroke-linecap="round"></path><path d="M80 32l18 6-12 14z" fill="#FFC43D"></path>
+  <rect x="50" y="150" width="76" height="76" rx="10" fill="#E3262E"></rect><rect x="50" y="150" width="76" height="76" rx="10" fill="url(#rb)"></rect>
+  <path d="M68 205c16-6 26-22 32-40M80 210c14-4 24-14 30-30" stroke="#fff" stroke-width="7" fill="none" stroke-linecap="round"></path>
+  <g transform="translate(234 96) rotate(6)"><rect width="78" height="104" rx="4" fill="#E7F5F2" stroke="#3FAE9C" stroke-width="2"></rect><text x="40" y="26" fill="#3FAE9C" font-size="13" font-weight="700">SFC</text><text x="12" y="56" fill="#333" font-size="15">牌</text><text x="12" y="80" fill="#333" font-size="15">照</text><text x="36" y="56" fill="#E88A00" font-size="15" class="num">12</text><text x="36" y="80" fill="#E88A00" font-size="15">459</text></g>
+  <rect x="226" y="182" width="96" height="40" rx="5" fill="#FFB43B"></rect><text x="274" y="207" text-anchor="middle" fill="#fff" font-size="11">中央編號 <tspan font-weight="700">AUL711</tspan></text>
+  <path d="M170 228c-30 0-44-20-40-60 3-30 20-46 40-46s37 16 40 46c4 40-10 60-40 60z" fill="url(#rb)"></path>
+  <ellipse cx="170" cy="182" rx="24" ry="38" fill="#fff"></ellipse>
+  <path d="M120 70c0-38 24-58 52-58s54 20 54 56c0 28-24 50-54 50s-52-20-52-48z" fill="url(#rb)"></path>
+  <path d="M138 26l-8-18 18 10zM200 26l10-18-2 22z" fill="#FFC43D"></path>
+  <ellipse cx="152" cy="62" rx="14" ry="15" fill="#fff"></ellipse><ellipse cx="196" cy="62" rx="14" ry="15" fill="#fff"></ellipse>
+  <circle cx="156" cy="64" r="6" fill="#222"></circle><circle cx="192" cy="64" r="6" fill="#222"></circle><path d="M138 46l26 8M210 46l-26 8" stroke="#222" stroke-width="4" stroke-linecap="round"></path>
+  <path d="M142 90c18 14 46 14 62 0-6 22-56 22-62 0z" fill="#fff"></path><path d="M150 92l4 8 4-6M190 92l-4 8-4-6" fill="#fff" stroke="#E3262E" stroke-width="1.5"></path>
+  <rect x="206" y="128" width="26" height="42" rx="4" fill="#fff" stroke="#ddd" transform="rotate(14 219 149)"></rect><circle cx="219" cy="140" r="4" fill="#E3262E" transform="rotate(14 219 149)"></circle>
+  <ellipse cx="210" cy="164" rx="12" ry="10" fill="#E3262E"></ellipse><ellipse cx="128" cy="176" rx="12" ry="10" fill="#E3262E"></ellipse>
+</svg></div>
+    <button class="oa-btn" onclick="openAccount()">立即开户</button>
+    <div class="oa-login" onclick="openLogin()">已有账户？立即登录</div>
+    <div class="cs" onclick="openFeat('在线客服')"><div class="av"><svg width="34" height="40" viewBox="0 0 34 40"><circle cx="17" cy="14" r="9" fill="#F7D3BC"></circle><path d="M8 12c0-9 18-9 18 0-3-4-15-4-18 0z" fill="#3a2a22"></path><path d="M2 40c0-10 7-14 15-14s15 4 15 14z" fill="#fff"></path><path d="M14 26l3 6 3-6" fill="#2F3F7A"></path></svg></div><span>一键联系客服，为您提供专业咨询</span><b style="color:#888">›</b></div></div></div></div></body></html>

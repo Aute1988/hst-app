@@ -1,0 +1,14 @@
+<!DOCTYPE html><html lang="zh-CN"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>弹层 · 设置头像</title><link rel="stylesheet" href="../../样式/components.css"><style>
+/* ===== 组件库展示覆盖 ===== */
+html,body{height:auto!important;min-height:0!important;display:block!important;background:#EEF0F4!important}
+#app{position:relative!important;width:auto!important;max-width:none!important;height:auto!important;zoom:1!important;overflow:visible!important;display:block!important;border-radius:0!important;box-shadow:none!important;margin:0!important;background:transparent!important}
+.g-phone{position:relative;width:390px;background:var(--bg);border-radius:18px;overflow:hidden;box-shadow:0 1px 2px rgba(16,32,72,.06),0 10px 30px rgba(16,32,72,.08)}
+.g-phone .sheet{position:relative!important;transform:none!important;left:auto;right:auto;bottom:auto;z-index:1}
+.g-phone .toast{position:relative!important;left:auto!important;top:auto!important;transform:none!important;opacity:1!important;display:inline-block;margin:24px}
+.g-phone .sub{position:relative!important;transform:none!important;inset:auto!important;height:620px}
+.g-phone .scroll{overflow:visible!important}
+.g-phone .splash{position:relative!important;height:720px}
+.g-phone .tabbar{margin:8px 10px}
+body{padding:24px!important}</style></head><body><div id="app" data-theme="white"><div class="g-phone"><div class="sheet on"><h3>设置头像</h3><div class="sub2">选择预设头像，或从相册上传</div><div class="avp"><i style="background:linear-gradient(135deg,#FF8A3D,#FF5A3C)" class="" onclick="avSet({p:0})">华</i><i style="background:linear-gradient(135deg,#2F6BFF,#36D1FF)" class="" onclick="avSet({p:1})">牛</i><i style="background:linear-gradient(135deg,#0B7A4B,#3FA877)" class="" onclick="avSet({p:2})">稳</i><i style="background:linear-gradient(135deg,#C08A2A,#F1D184)" class="" onclick="avSet({p:3})">金</i><i style="background:linear-gradient(135deg,#6A4BFF,#C38BFF)" class="" onclick="avSet({p:4})">星</i><i style="background:linear-gradient(135deg,#1F2633,#4A5366)" class="" onclick="avSet({p:5})">投</i></div>
+ <label class="pbtn" style="margin:18px 0 0;width:100%;display:flex;align-items:center;justify-content:center;cursor:pointer">从相册选择<input type="file" accept="image/*" style="display:none" onchange="avUpload(this)"></label>
+ </div></div></div></body></html>

@@ -1,0 +1,12 @@
+<!DOCTYPE html><html lang="zh-CN"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>功能页 · 新股IPO · 我的</title><link rel="stylesheet" href="../../样式/components.css"><style>
+/* ===== 组件库展示覆盖 ===== */
+html,body{height:auto!important;min-height:0!important;display:block!important;background:#EEF0F4!important}
+#app{position:relative!important;width:auto!important;max-width:none!important;height:auto!important;zoom:1!important;overflow:visible!important;display:block!important;border-radius:0!important;box-shadow:none!important;margin:0!important;background:transparent!important}
+.g-phone{position:relative;width:390px;background:var(--bg);border-radius:18px;overflow:hidden;box-shadow:0 1px 2px rgba(16,32,72,.06),0 10px 30px rgba(16,32,72,.08)}
+.g-phone .sheet{position:relative!important;transform:none!important;left:auto;right:auto;bottom:auto;z-index:1}
+.g-phone .toast{position:relative!important;left:auto!important;top:auto!important;transform:none!important;opacity:1!important;display:inline-block;margin:24px}
+.g-phone .sub{position:relative!important;transform:none!important;inset:auto!important;height:620px}
+.g-phone .scroll{overflow:visible!important}
+.g-phone .splash{position:relative!important;height:720px}
+.g-phone .tabbar{margin:8px 10px}
+body{padding:24px!important}</style></head><body><div id="app" data-theme="white"><div class="g-phone"><div class="scroll fbody"><div class="fhero ipo-h"><div class="ipo-ht"><small>新股中心</small><div class="ipo-sw" id="ipoSw"><span class="" onclick="ipoMode('申购')">申购</span><span class="on" onclick="ipoMode('我的')">我的</span></div></div><b id="ipoTitle">我的新股</b><div class="frow3 num" id="ipoStat"><div><small>申购笔数</small>0</div><div><small>冻结资金</small>0.00</div><div><small>中签</small>0</div></div></div><div class="seg" id="ipoSeg"><span class="on" onclick="myTab('全部')">全部</span><span class="" onclick="myTab('待公布')">待公布</span><span class="" onclick="myTab('已中签')">已中签</span><span class="" onclick="myTab('未中签')">未中签</span></div><div id="ipoBody"><div class="empty">暂无申购记录<br><button class="fbtn" style="width:auto;padding:0 28px;margin:14px auto 0" onclick="ipoMode('申购')">去申购</button></div></div><div style="height:24px"></div></div></div></div></body></html>

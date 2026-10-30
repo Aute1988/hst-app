@@ -1,0 +1,12 @@
+<!DOCTYPE html><html lang="zh-CN"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>功能页 · 账户中心 · USDT地址</title><link rel="stylesheet" href="../../样式/components.css"><style>
+/* ===== 组件库展示覆盖 ===== */
+html,body{height:auto!important;min-height:0!important;display:block!important;background:#EEF0F4!important}
+#app{position:relative!important;width:auto!important;max-width:none!important;height:auto!important;zoom:1!important;overflow:visible!important;display:block!important;border-radius:0!important;box-shadow:none!important;margin:0!important;background:transparent!important}
+.g-phone{position:relative;width:390px;background:var(--bg);border-radius:18px;overflow:hidden;box-shadow:0 1px 2px rgba(16,32,72,.06),0 10px 30px rgba(16,32,72,.08)}
+.g-phone .sheet{position:relative!important;transform:none!important;left:auto;right:auto;bottom:auto;z-index:1}
+.g-phone .toast{position:relative!important;left:auto!important;top:auto!important;transform:none!important;opacity:1!important;display:inline-block;margin:24px}
+.g-phone .sub{position:relative!important;transform:none!important;inset:auto!important;height:620px}
+.g-phone .scroll{overflow:visible!important}
+.g-phone .splash{position:relative!important;height:720px}
+.g-phone .tabbar{margin:8px 10px}
+body{padding:24px!important}</style></head><body><div id="app" data-theme="white"><div class="g-phone"><div class="scroll fbody"><div class="seg" id="acSeg"><span class="" onclick="acTab('银行卡')">银行卡</span><span class="on" onclick="acTab('USDT地址')">USDT地址</span></div><div id="acBody"><div class="empty">暂无提现地址</div><div class="fcard fp"><div class="fsh">添加 USDT 地址</div><div class="opts" id="acNet"><span class="chip on" data-v="TRC20" onclick="pick(this);">TRC20</span><span class="chip " data-v="ERC20" onclick="pick(this);">ERC20</span></div><div class="form" style="margin:8px 0 0;box-shadow:none;border:0"><label><span>备注名</span><input id="acTag" maxlength="12" placeholder="如：我的钱包"></label><label><span>地址</span><input id="acA" placeholder="请输入或粘贴 USDT 地址" style="font-size:13px"></label></div><button class="fbtn" onclick="acAddAddr()">添加地址</button></div><div class="fnote">请仔细核对地址与网络，转错网络或地址将无法找回</div></div><div style="height:24px"></div></div></div></div></body></html>

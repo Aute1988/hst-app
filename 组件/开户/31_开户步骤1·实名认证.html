@@ -1,0 +1,16 @@
+<!DOCTYPE html><html lang="zh-CN"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>开户 · 开户步骤 1 · 实名认证</title><link rel="stylesheet" href="../../样式/components.css"><style>
+/* ===== 组件库展示覆盖 ===== */
+html,body{height:auto!important;min-height:0!important;display:block!important;background:#EEF0F4!important}
+#app{position:relative!important;width:auto!important;max-width:none!important;height:auto!important;zoom:1!important;overflow:visible!important;display:block!important;border-radius:0!important;box-shadow:none!important;margin:0!important;background:transparent!important}
+.g-phone{position:relative;width:390px;background:var(--bg);border-radius:18px;overflow:hidden;box-shadow:0 1px 2px rgba(16,32,72,.06),0 10px 30px rgba(16,32,72,.08)}
+.g-phone .sheet{position:relative!important;transform:none!important;left:auto;right:auto;bottom:auto;z-index:1}
+.g-phone .toast{position:relative!important;left:auto!important;top:auto!important;transform:none!important;opacity:1!important;display:inline-block;margin:24px}
+.g-phone .sub{position:relative!important;transform:none!important;inset:auto!important;height:620px}
+.g-phone .scroll{overflow:visible!important}
+.g-phone .splash{position:relative!important;height:720px}
+.g-phone .tabbar{margin:8px 10px}
+body{padding:24px!important}</style></head><body><div id="app" data-theme="white"><div class="g-phone"><div class="scroll fbody"><div class="steps"><div class="on"><i>1</i>实名认证</div><div class=""><i>2</i>银行卡绑定</div><div class=""><i>3</i>风险测评</div><div class=""><i>4</i>完成</div></div><div class="fnote">根据监管要求，开户需完成实名认证，信息仅用于身份核验并加密保存</div>
+   <div class="form"><label><span>真实姓名</span><input id="f1" placeholder="与身份证一致" value="张三"></label><label><span>身份证号</span><input id="f2" placeholder="18位身份证号" maxlength="18" value="110101199001011234"></label><label><span>开户类型</span><select id="f4"><option>综合账户（A股+港股+美股）</option><option>A股账户</option><option>港股账户</option><option>美股账户</option></select></label></div>
+   <div class="blk" style="padding:14px 16px 0;font-size:14px">上传身份证（演示：点击即上传）</div><div class="blk upl" style="margin-top:0"><div class="ok" onclick="this.classList.add('ok');this.innerHTML='✓ 已上传人像面';oaData['u0']=1">✓ 已上传人像面</div><div class="ok" onclick="this.classList.add('ok');this.innerHTML='✓ 已上传国徽面';oaData['u1']=1">✓ 已上传国徽面</div></div>
+   <div class="blk" style="padding:14px 16px;display:flex;align-items:center;justify-content:space-between;font-size:14px"><span>人脸识别</span><i class="mini off" id="faceBtn" onclick="oaFace()">✓ 已通过</i></div>
+   <button class="pbtn" onclick="oaNext()">下一步：绑定银行卡</button></div></div></div></body></html>
