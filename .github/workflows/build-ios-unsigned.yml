@@ -126,7 +126,6 @@ jobs:
           fi
           mkdir -p build/Payload out
           cp -R "$APP_PATH" build/Payload/
-          # 让 .app 目录名与 CFBundleExecutable 保持一致（部分签名工具要求）
           APP_DIR=$(find build/Payload -maxdepth 1 -name '*.app' | head -n 1)
           EXEC=$(plutil -extract CFBundleExecutable raw "$APP_DIR/Info.plist" 2>/dev/null || true)
           if [ -n "$EXEC" ] && [ "$(basename "$APP_DIR")" != "$EXEC.app" ]; then
@@ -138,7 +137,8 @@ jobs:
           #    Sideloadly / AltStore 打开后会报「IPA 应用信息解析失败」。
           #    -y：保留符号链接本身（framework 里的软链不能展开）
           #    -X：排除 macOS 扩展属性 / __MACOSX 资源叉
-          ( cd build && zip -qryX "out/${SCHEME}-unsigned.ipa" "Payload" )
+          # ⚠️ cd 进 build 后，输出路径要用 ../out/（out/ 在仓库根，不在 build/ 下）
+          ( cd build && zip -qryX "../out/${SCHEME}-unsigned.ipa" "Payload" )
           echo "ipa=out/${SCHEME}-unsigned.ipa" >> "$GITHUB_OUTPUT"
           ls -lh "out/${SCHEME}-unsigned.ipa"
 
