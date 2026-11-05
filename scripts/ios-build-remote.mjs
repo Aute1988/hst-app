@@ -58,7 +58,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
  * 触发 libuv 断言崩溃（Assertion failed: !(handle->flags & UV_HANDLE_CLOSING)）。
  * `node:https` + `Connection: close` 无此问题。
  */
-function request(url, { method = 'GET', headers = {}, body } = {}) {
+function request(url, { method = 'GET', headers = {}, body, redirect = 0 } = {}) {
   return new Promise((resolve, reject) => {
     const u = new URL(url);
     const payload = body ? Buffer.from(body) : null;
@@ -74,6 +74,19 @@ function request(url, { method = 'GET', headers = {}, body } = {}) {
         },
       },
       (res) => {
+        // 跟随重定向（artifact 下载会 302 到 Azure blob 存储）
+        if ([301, 302, 303, 307, 308].includes(res.statusCode) && res.headers.location) {
+          res.resume(); // 丢弃当前响应体
+          if (redirect >= 5) return reject(new Error(`重定向次数过多：${url}`));
+          const next = new URL(res.headers.location, url).toString();
+          // 跨域跳转（如 S3/Azure）时不要带上 GitHub 的 Authorization 头
+          const isSameHost = new URL(next).hostname === u.hostname;
+          return resolve(request(next, {
+            method: 'GET',
+            headers: isSameHost ? headers : {},
+            redirect: redirect + 1,
+          }));
+        }
         const chunks = [];
         res.on('data', (c) => chunks.push(c));
         res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, body: Buffer.concat(chunks) }));

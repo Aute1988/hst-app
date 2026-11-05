@@ -126,10 +126,56 @@ jobs:
           fi
           mkdir -p build/Payload out
           cp -R "$APP_PATH" build/Payload/
-          ( cd build/Payload && zip -qry "../../out/${SCHEME}-unsigned.ipa" . )
+          # 让 .app 目录名与 CFBundleExecutable 保持一致（部分签名工具要求）
+          APP_DIR=$(find build/Payload -maxdepth 1 -name '*.app' | head -n 1)
+          EXEC=$(plutil -extract CFBundleExecutable raw "$APP_DIR/Info.plist" 2>/dev/null || true)
+          if [ -n "$EXEC" ] && [ "$(basename "$APP_DIR")" != "$EXEC.app" ]; then
+            mv "$APP_DIR" "build/Payload/${EXEC}.app"
+            echo "重命名 .app → ${EXEC}.app"
+          fi
+          # ⚠️ 必须在 **Payload 的父目录** 打包，IPA 里才会出现正确的 `Payload/xxx.app` 层。
+          #    在 Payload 内部执行 `zip .` 会产出 `./Info.plist` 这种路径，
+          #    Sideloadly / AltStore 打开后会报「IPA 应用信息解析失败」。
+          #    -y：保留符号链接本身（framework 里的软链不能展开）
+          #    -X：排除 macOS 扩展属性 / __MACOSX 资源叉
+          ( cd build && zip -qryX "out/${SCHEME}-unsigned.ipa" "Payload" )
           echo "ipa=out/${SCHEME}-unsigned.ipa" >> "$GITHUB_OUTPUT"
           ls -lh "out/${SCHEME}-unsigned.ipa"
 
+      - name: 自检 IPA 结构
+        run: |
+          set -euo pipefail
+          IPA="out/${{ steps.probe.outputs.scheme }}-unsigned.ipa"
+          echo "=== IPA 条目（前 25 条）==="
+          unzip -Z1 "$IPA" | head -n 25
+          echo "=== 条目总数：$(unzip -Z1 "$IPA" | wc -l | tr -d ' ') ==="
+
+          # 1) 必须存在 Payload/<Name>.app/Info.plist
+          if ! unzip -Z1 "$IPA" | grep -qE '^Payload/[^/]+\.app/Info\.plist$'; then
+            echo "❌ IPA 里找不到 Payload/*.app/Info.plist —— 签名工具会解析失败" >&2
+            exit 1
+          fi
+          # 2) 不能混入 __MACOSX
+          if unzip -Z1 "$IPA" | grep -q '^__MACOSX/'; then
+            echo "❌ IPA 里混入了 __MACOSX 条目" >&2
+            exit 1
+          fi
+          APP_DIR=$(unzip -Z1 "$IPA" | grep -oE '^Payload/[^/]+\.app' | head -n 1)
+          EXEC=$(unzip -p "$IPA" "${APP_DIR}/Info.plist" | python3 -c 'import sys,plistlib; print(plistlib.load(sys.stdin.buffer).get("CFBundleExecutable",""))' 2>/dev/null || true)
+          if [ -n "$EXEC" ] && ! unzip -Z1 "$IPA" | grep -q "^${APP_DIR}/${EXEC}$"; then
+            echo "❌ 缺少主可执行文件 ${APP_DIR}/${EXEC}" >&2
+            exit 1
+          fi
+          # 4) 确认包内确实有可执行二进制（arm64 设备架构）
+          if [ -n "$EXEC" ]; then
+            unzip -p "$IPA" "${APP_DIR}/${EXEC}" > /tmp/appbin 2>/dev/null || true
+            if ! file /tmp/appbin | grep -qi 'mach-o'; then
+              echo "❌ ${APP_DIR}/${EXEC} 不是有效的 Mach-O 可执行文件" >&2
+              exit 1
+            fi
+            echo "   架构：$(file /tmp/appbin | grep -o 'arm64' | head -n 1 || echo '未知')"
+          fi
+          echo "✅ IPA 结构自检通过（app=${APP_DIR}, executable=${EXEC:-未知}）"
       - name: 上传 IPA
         uses: actions/upload-artifact@v4
         with:
