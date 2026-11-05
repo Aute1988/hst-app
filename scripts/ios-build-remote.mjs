@@ -215,7 +215,6 @@ async function main() {
   } catch {
     console.log('   （无新增改动，跳过 commit）');
   }
-  // 用 --force：远端默认分支可能带着无关的初始化提交（我们做权限探针时留下的）
   let pushed = false;
   let pushErr = '';
   for (let i = 0; i < 4; i++) {
@@ -235,6 +234,21 @@ async function main() {
   try {
     git('config', '--local', '--unset', 'http.https://github.com/.extraheader');
   } catch { /* 本来就没有 */ }
+
+  // ---------- 2.5 停用无关的 CI workflow ----------
+  // 远端仓库里的 ci.yml 每次 push 都会跑一遍（lint + 双端 export），
+  // 在私有仓库上消耗额度，还会跟 macOS 抢 runner 配额。
+  // iOS 构建用不到它，直接停用。
+  try {
+    const wfs = await api(`/repos/${owner}/${REPO}/actions/workflows`);
+    for (const wf of wfs.workflows || []) {
+      if (wf.path === `.github/workflows/${WORKFLOW}`) continue;
+      try {
+        await api(`/repos/${owner}/${REPO}/actions/workflows/${wf.id}/disable`, { method: 'PUT' });
+        console.log(`   已停用无关 workflow：${wf.name}`);
+      } catch { /* 权限不足就算了，不影响构建 */ }
+    }
+  } catch { /* 忽略 */ }
 
   // ---------- 3. 触发 ----------
   console.log('🚀 触发 workflow_dispatch…');
