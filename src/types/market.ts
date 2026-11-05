@@ -11,6 +11,8 @@ export interface Quote {
   name: string;
   /** 所属市场 */
   mkt: MarketKey;
+  /** 交易所代码（SH / SZ / HK / US），展示于行情标签 */
+  exch?: string;
   /** 最新价 */
   p: number;
   /** 昨收 */
@@ -35,12 +37,18 @@ export interface Quote {
   amount?: number;
   /** 市值 */
   marketCap?: number;
+  /** 市值展示文本（如 4521亿） */
+  mktCap?: string;
+  /** 市盈率 */
+  pe?: number;
   /** 换手率 */
   turnover?: number;
   /** 均价 */
   avg?: number;
   /** 所属行业板块 */
   sector?: string;
+  /** 指数成分权重（%） */
+  weight?: number;
 }
 
 export interface IndexDef {
@@ -59,10 +67,14 @@ export const MK_CUR: Record<MarketKey, Currency> = {
   US: 'USD',
 };
 
+/**
+ * 市场名称 —— 用户需求 6：
+ * 港股卡片叫「港股」（不是「香港」），美股卡片叫「美股」（不是「美国」）。
+ */
 export const MK_NAME: Record<MarketKey, string> = {
   CN: 'A股',
-  HK: '香港',
-  US: '美国',
+  HK: '港股',
+  US: '美股',
 };
 
 export const CUR_NAME: Record<Currency, string> = {

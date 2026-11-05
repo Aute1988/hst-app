@@ -1,0 +1,259 @@
+/**
+ * 资金密码弹层 —— 用户需求 1
+ *
+ * 用途：
+ *   1. **设置 / 修改资金密码**（开户流程、设置页）
+ *   2. **验证资金密码**（资金提取提交时）
+ *
+ * 规则：6 位纯数字（与银行 / 券商资金密码一致）。
+ */
+import React, { useState } from 'react';
+import { View, Text, TextInput, StyleSheet } from 'react-native';
+import { useTheme } from '../theme/ThemeContext';
+import { FONT_SIZE } from '../theme/tokens';
+import { Sheet, SheetButton } from '../components/sheet';
+import { ScalePressable } from '../components/press';
+import { useToast } from '../components/toast';
+import { 显示密码, 隐藏密码 } from '../icons/generated';
+
+/** 资金密码规则：6 位纯数字 */
+export const FUND_PW_LENGTH = 6;
+
+/** 校验资金密码格式 */
+export function isValidFundPassword(pw: string): boolean {
+  return new RegExp(`^\\d{${FUND_PW_LENGTH}}$`).test(pw);
+}
+
+/**
+ * 数字密码输入框（6 位，带明文 / 密文切换）
+ */
+function FundPwField({
+  label,
+  value,
+  onChangeText,
+  show,
+  onToggleShow,
+  error,
+  placeholder,
+}: {
+  label: string;
+  value: string;
+  onChangeText: (v: string) => void;
+  show: boolean;
+  onToggleShow: () => void;
+  error?: boolean;
+  placeholder?: string;
+}) {
+  const { colors, fontScale } = useTheme();
+  return (
+    <View style={[s.fi, { borderBottomColor: colors.line }]}>
+      <Text style={[s.fiLabel, { color: colors.t3, fontSize: FONT_SIZE.bodyLg * fontScale }]}>
+        {label}
+      </Text>
+      <TextInput
+        value={value}
+        onChangeText={(t) => onChangeText(t.replace(/\D/g, '').slice(0, FUND_PW_LENGTH))}
+        placeholder={placeholder}
+        placeholderTextColor={colors.t3}
+        keyboardType="number-pad"
+        maxLength={FUND_PW_LENGTH}
+        secureTextEntry={!show}
+        style={[
+          s.fiInput,
+          {
+            color: error ? '#E5484D' : colors.t1,
+            fontSize: FONT_SIZE.bodyLg * fontScale,
+            fontVariant: ['tabular-nums'],
+            letterSpacing: 4,
+          },
+        ]}
+      />
+      <ScalePressable onPress={onToggleShow} hitSlop={8} scale={0.88}>
+        {show ? (
+          <隐藏密码 size={20} color={colors.t3} />
+        ) : (
+          <显示密码 size={20} color={colors.t3} />
+        )}
+      </ScalePressable>
+    </View>
+  );
+}
+
+/* ------------------------------------------------------------------ *
+ * 设置 / 修改资金密码
+ * ------------------------------------------------------------------ */
+
+export function FundPasswordSheet({
+  visible,
+  onClose,
+  /** 是否已设置（用于标题与文案） */
+  hasPassword,
+  onSuccess,
+}: {
+  visible: boolean;
+  onClose: () => void;
+  hasPassword?: boolean;
+  /** 设置成功回调（把新密码交给调用方保存） */
+  onSuccess?: (password: string) => void;
+}) {
+  const { fontScale } = useTheme();
+  const { showToast } = useToast();
+  const [pw, setPw] = useState('');
+  const [pw2, setPw2] = useState('');
+  const [show, setShow] = useState(false);
+
+  /** 打开时重置表单（React 官方推荐的「渲染期调整 state」模式） */
+  const [lastVisible, setLastVisible] = useState(visible);
+  if (visible !== lastVisible) {
+    setLastVisible(visible);
+    if (visible) {
+      setPw('');
+      setPw2('');
+      setShow(false);
+    }
+  }
+
+  const canSave = isValidFundPassword(pw) && pw === pw2 && pw2.length > 0;
+
+  return (
+    <Sheet
+      visible={visible}
+      onClose={onClose}
+      title={hasPassword ? '修改资金密码' : '设置资金密码'}
+      subtitle="6 位数字，用于资金提取等敏感操作"
+    >
+      <FundPwField
+        label="资金密码"
+        value={pw}
+        onChangeText={setPw}
+        show={show}
+        onToggleShow={() => setShow((v) => !v)}
+        error={pw.length > 0 && !isValidFundPassword(pw)}
+        placeholder="6 位数字"
+      />
+
+      <FundPwField
+        label="确认密码"
+        value={pw2}
+        onChangeText={setPw2}
+        show={show}
+        onToggleShow={() => setShow((v) => !v)}
+        error={pw2.length > 0 && pw2 !== pw}
+        placeholder="再次输入资金密码"
+      />
+
+      {pw2.length > 0 && pw2 !== pw ? (
+        <Text style={[s.err, { color: '#E5484D', fontSize: FONT_SIZE.caption * fontScale }]}>
+          两次输入的密码不一致
+        </Text>
+      ) : null}
+
+      <SheetButton
+        label="确认保存"
+        disabled={!canSave}
+        onPress={() => {
+          onSuccess?.(pw);
+          showToast(hasPassword ? '资金密码已修改' : '资金密码设置成功');
+          onClose();
+        }}
+      />
+    </Sheet>
+  );
+}
+
+/* ------------------------------------------------------------------ *
+ * 验证资金密码（提现提交时）
+ * ------------------------------------------------------------------ */
+
+export function VerifyFundPasswordSheet({
+  visible,
+  onClose,
+  /** 期望的资金密码 */
+  expected,
+  onSuccess,
+}: {
+  visible: boolean;
+  onClose: () => void;
+  /** 期望的资金密码（为空表示尚未设置，则直接放行） */
+  expected?: string;
+  onSuccess?: () => void;
+}) {
+  const { fontScale } = useTheme();
+  const { showToast } = useToast();
+  const [pw, setPw] = useState('');
+  const [show, setShow] = useState(false);
+  const [error, setError] = useState(false);
+
+  /** 打开时重置表单 */
+  const [lastVisible, setLastVisible] = useState(visible);
+  if (visible !== lastVisible) {
+    setLastVisible(visible);
+    if (visible) {
+      setPw('');
+      setShow(false);
+      setError(false);
+    }
+  }
+
+  const submit = () => {
+    /**
+     * ⚠️ 尚未设置资金密码时 —— 允许直接通过
+     *    （老用户升级后没有该字段，不应阻塞提现）。
+     */
+    if (!expected) {
+      onSuccess?.();
+      onClose();
+      return;
+    }
+    if (pw !== expected) {
+      setError(true);
+      showToast('资金密码错误');
+      return;
+    }
+    onSuccess?.();
+    onClose();
+  };
+
+  return (
+    <Sheet
+      visible={visible}
+      onClose={onClose}
+      title="输入资金密码"
+      subtitle="资金提取需要验证资金密码"
+    >
+      <FundPwField
+        label="资金密码"
+        value={pw}
+        onChangeText={(t) => {
+          setPw(t);
+          setError(false);
+        }}
+        show={show}
+        onToggleShow={() => setShow((v) => !v)}
+        error={error}
+        placeholder="6 位数字"
+      />
+
+      {error ? (
+        <Text style={[s.err, { color: '#E5484D', fontSize: FONT_SIZE.caption * fontScale }]}>
+          资金密码不正确，请重新输入
+        </Text>
+      ) : null}
+
+      <SheetButton label="确认提取" disabled={!isValidFundPassword(pw)} onPress={submit} />
+    </Sheet>
+  );
+}
+
+const s = StyleSheet.create({
+  fi: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    height: 52,
+    borderBottomWidth: 1,
+    gap: 10,
+  },
+  fiLabel: { width: 72 },
+  fiInput: { flex: 1, padding: 0, outlineWidth: 0 },
+  err: { marginTop: 8 },
+});

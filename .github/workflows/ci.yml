@@ -1,0 +1,60 @@
+name: CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+    branches: [main, master]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    name: Lint · TypeScript · 双端导出
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+
+      - name: 安装 Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: npm
+
+      - name: 安装依赖
+        run: npm ci
+
+      - name: ESLint 检查
+        run: npx eslint . --ext .ts,.tsx --max-warnings 0
+
+      - name: TypeScript 类型检查
+        run: npx tsc --noEmit
+
+      - name: 边框颜色检查（防 RN 黑色默认边框）
+        run: npm run check:borders
+
+      - name: 导出 Android Bundle
+        run: npx expo export --platform android --output-dir .ci-export-android
+
+      - name: 导出 iOS Bundle
+        run: npx expo export --platform ios --output-dir .ci-export-ios
+
+      - name: 校验产物
+        run: |
+          test -f .ci-export-android/_expo/static/js/android/*.hbc
+          test -f .ci-export-ios/_expo/static/js/ios/*.hbc
+          echo "双端 Bundle 导出成功"
+
+      - name: 上传构建产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: expo-bundles
+          path: |
+            .ci-export-android
+            .ci-export-ios
+          retention-days: 7

@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect } from 'react';
 import { View, Text, ScrollView, StyleSheet } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useNavigation, useRoute, RouteProp } from '@react-navigation/native';
@@ -7,6 +7,7 @@ import { useTheme } from '../theme/ThemeContext';
 import { FONT_SIZE } from '../theme/tokens';
 import { NavBar, Block, SectionHeader, Button } from '../components/ui';
 import { useAppStore } from '../store/useAppStore';
+import { FEATURE_ROUTES } from '../navigation/featureRoutes';
 import type { RootStackParamList } from '../navigation/routes';
 
 type Nav = NativeStackNavigationProp<RootStackParamList>;
@@ -24,27 +25,26 @@ export function FeatureScreen() {
   const name = route.params.name;
 
   const user = useAppStore((s) => s.user);
-  const setUser = useAppStore((s) => s.setUser);
-  const setAccount = useAppStore((s) => s.setAccount);
   const logout = useAppStore((s) => s.logout);
 
   /** 需要登录的功能 */
   const needLogin = ['资金存入', '资金提取', '资金转换', '我的订单', '账户中心', '我的资金'];
 
+  /** 已独立实现的功能页 → 跳转到对应路由 */
+  const DEDICATED = FEATURE_ROUTES;
+
   const handleAction = () => {
     switch (name) {
       case '登录':
       case '注册':
-        setUser({ logged: true, phone: '13800138000', email: 'demo@hst.com', org: '8888' });
-        navigation.goBack();
+        navigation.navigate('Auth');
         break;
       case '退出登录':
         logout();
         navigation.goBack();
         break;
       case '开户':
-        setAccount({ opened: true, openStep: 4, accountType: 'comprehensive', accountNo: '88880001' });
-        navigation.goBack();
+        navigation.navigate('OpenAccount');
         break;
       default:
         break;
@@ -55,14 +55,25 @@ export function FeatureScreen() {
     name === '退出登录'
       ? '确认退出'
       : name === '登录' || name === '注册'
-        ? '登录 / 注册（演示）'
+        ? '登录 / 注册'
         : name === '开户'
-          ? '完成开户（演示）'
+          ? '去开户'
           : '';
+
+  /** 已独立实现的功能页：进入即跳转 */
+  useEffect(() => {
+    const target = DEDICATED[name];
+    if (target) {
+      // 目标路由参数均为 undefined，此处统一按字符串重定向
+      const nav = navigation as unknown as { replace: (route: string) => void };
+      nav.replace(target);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [name]);
 
   return (
     <View style={[st.root, { backgroundColor: colors.bg }]}>
-      <View style={{ paddingTop: insets.top }}>
+      <View style={{ paddingTop: insets.top, backgroundColor: colors.card }}>
         <NavBar title={name} onBack={() => navigation.goBack()} />
       </View>
 

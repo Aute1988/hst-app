@@ -1,0 +1,1328 @@
+[
+ {
+  "file": "组件/市场/05_A股·A股.html",
+  "classes": [
+   "a1",
+   "a2",
+   "blk",
+   "c",
+   "dots",
+   "g-phone",
+   "gi",
+   "grid",
+   "ic2",
+   "icard",
+   "icards",
+   "n",
+   "num",
+   "on",
+   "p",
+   "ring",
+   "s",
+   "sa1",
+   "sa2",
+   "sec-h",
+   "sw",
+   "up",
+   "w"
+  ]
+ },
+ {
+  "file": "组件/市场/06_A股·市场涨跌分布.html",
+  "classes": [
+   "bar",
+   "bars",
+   "blabels",
+   "blk",
+   "dist",
+   "down",
+   "flat",
+   "g-phone",
+   "num",
+   "ratio",
+   "sec-h",
+   "track",
+   "up"
+  ]
+ },
+ {
+  "file": "组件/市场/07_A股·行业板块.html",
+  "classes": [
+   "arr",
+   "blk",
+   "g-phone",
+   "ind",
+   "num",
+   "sec-h",
+   "v"
+  ]
+ },
+ {
+  "file": "组件/市场/08_A股·热门A股.html",
+  "classes": [
+   "CN",
+   "add",
+   "blk",
+   "g-phone",
+   "mk",
+   "nm",
+   "num",
+   "p",
+   "sec-h",
+   "srow",
+   "up"
+  ]
+ },
+ {
+  "file": "组件/市场/09_港股·香港.html",
+  "classes": [
+   "a2",
+   "blk",
+   "c",
+   "g-phone",
+   "gi",
+   "grid",
+   "ic2",
+   "icard",
+   "icards",
+   "n",
+   "num",
+   "p",
+   "s",
+   "sa1",
+   "sa2",
+   "sec-h",
+   "sw",
+   "up",
+   "w"
+  ]
+ },
+ {
+  "file": "组件/市场/10_港股·IPO信息卡.html",
+  "classes": [
+   "blk",
+   "g-phone",
+   "ipo",
+   "kv",
+   "logo",
+   "num"
+  ]
+ },
+ {
+  "file": "组件/市场/11_港股·市场涨跌分布.html",
+  "classes": [
+   "bar",
+   "bars",
+   "blabels",
+   "blk",
+   "dist",
+   "down",
+   "flat",
+   "g-phone",
+   "num",
+   "ratio",
+   "sec-h",
+   "track",
+   "up"
+  ]
+ },
+ {
+  "file": "组件/市场/12_港股·热门港股.html",
+  "classes": [
+   "HK",
+   "add",
+   "blk",
+   "down",
+   "g-phone",
+   "mk",
+   "nm",
+   "num",
+   "p",
+   "sec-h",
+   "srow",
+   "up"
+  ]
+ },
+ {
+  "file": "组件/市场/13_港股·财报日历.html",
+  "classes": [
+   "arr",
+   "blk",
+   "co",
+   "ec",
+   "g-phone",
+   "logo-c",
+   "sec-h"
+  ]
+ },
+ {
+  "file": "组件/市场/14_美股·指数与功能宫格.html",
+  "classes": [
+   "a1",
+   "a2",
+   "blk",
+   "c",
+   "down",
+   "g-phone",
+   "gi",
+   "grid",
+   "ic2",
+   "icard",
+   "icards",
+   "n",
+   "num",
+   "p",
+   "s",
+   "sa1",
+   "sa2",
+   "sec-h",
+   "sw"
+  ]
+ },
+ {
+  "file": "组件/功能页/54_新股IPO·申购.html",
+  "classes": [
+   "CN",
+   "HK",
+   "fbody",
+   "fbtn",
+   "fcard",
+   "fhero",
+   "fp",
+   "frow3",
+   "g-phone",
+   "ih",
+   "ipo-h",
+   "ipo-ht",
+   "ipo-sw",
+   "kv4",
+   "mk",
+   "num",
+   "on",
+   "scroll",
+   "seg"
+  ]
+ },
+ {
+  "file": "组件/功能页/55_战略配售.html",
+  "classes": [
+   "CN",
+   "HK",
+   "fbody",
+   "fbtn",
+   "fcard",
+   "fnote",
+   "fp",
+   "g-phone",
+   "ih",
+   "kv4",
+   "mk",
+   "num",
+   "prog",
+   "scroll"
+  ]
+ },
+ {
+  "file": "组件/功能页/56_大宗交易.html",
+  "classes": [
+   "d",
+   "fbody",
+   "fcard",
+   "fhero",
+   "frow3",
+   "g-phone",
+   "num",
+   "on",
+   "scroll",
+   "seg",
+   "tbl",
+   "th",
+   "tr",
+   "u"
+  ]
+ },
+ {
+  "file": "组件/功能页/57_融资融券.html",
+  "classes": [
+   "fact",
+   "fbody",
+   "fcard",
+   "fhero",
+   "fnote",
+   "frow3",
+   "g-phone",
+   "mini",
+   "num",
+   "on",
+   "scroll",
+   "seg",
+   "tbl",
+   "th",
+   "tr"
+  ]
+ },
+ {
+  "file": "组件/功能页/58_交易大厅.html",
+  "classes": [
+   "b",
+   "clr",
+   "fbody",
+   "fcard",
+   "g-phone",
+   "mini",
+   "num",
+   "on",
+   "pk-s",
+   "s",
+   "scroll",
+   "seg",
+   "tdh-b",
+   "tdh-c",
+   "tdh-h",
+   "tdh-pc",
+   "tdh-r",
+   "tdh-top",
+   "up"
+  ]
+ },
+ {
+  "file": "组件/功能页/59_资金流向.html",
+  "classes": [
+   "clr",
+   "d",
+   "fbody",
+   "fcard",
+   "fp",
+   "fsh",
+   "g-phone",
+   "hbar",
+   "mfh",
+   "mfh-ax",
+   "mfh-c",
+   "mfh-io",
+   "mfh-t",
+   "mfh-v",
+   "mfi",
+   "num",
+   "on",
+   "scroll",
+   "seg",
+   "tbl",
+   "th",
+   "tr",
+   "u",
+   "up"
+  ]
+ },
+ {
+  "file": "组件/功能页/60_资金转换.html",
+  "classes": [
+   "amt",
+   "chip",
+   "exr",
+   "fbody",
+   "fcard",
+   "fnote",
+   "fp",
+   "fsh",
+   "g-phone",
+   "num",
+   "on",
+   "opts",
+   "pbtn",
+   "scroll",
+   "seg"
+  ]
+ },
+ {
+  "file": "组件/功能页/61_资金存入.html",
+  "classes": [
+   "amt",
+   "chip",
+   "fbody",
+   "fcard",
+   "fp",
+   "fsh",
+   "g-phone",
+   "kvr",
+   "num",
+   "on",
+   "opts",
+   "pbtn",
+   "scroll"
+  ]
+ },
+ {
+  "file": "组件/功能页/62_资金提取.html",
+  "classes": [
+   "amt",
+   "chip",
+   "fbody",
+   "fcard",
+   "fp",
+   "fsh",
+   "g-phone",
+   "kvr",
+   "mini",
+   "num",
+   "on",
+   "opts",
+   "pbtn",
+   "scroll",
+   "wd-all"
+  ]
+ },
+ {
+  "file": "组件/功能页/63_我的资金.html",
+  "classes": [
+   "abar",
+   "d",
+   "fact",
+   "fbody",
+   "fcard",
+   "fhero",
+   "frow3",
+   "g-phone",
+   "num",
+   "on",
+   "scroll",
+   "seg",
+   "tbl",
+   "th",
+   "tr",
+   "u"
+  ]
+ },
+ {
+  "file": "组件/功能页/64_我的订单.html",
+  "classes": [
+   "empty",
+   "fbody",
+   "g-phone",
+   "on",
+   "scroll",
+   "seg"
+  ]
+ },
+ {
+  "file": "组件/功能页/65_费用明细.html",
+  "classes": [
+   "fbody",
+   "fcard",
+   "fe-ar",
+   "fe-dt",
+   "fe-it",
+   "fe-rt",
+   "fnote",
+   "fp",
+   "fr",
+   "frow",
+   "g-phone",
+   "kv4",
+   "kvr",
+   "ld-d",
+   "ld-ic",
+   "ld-in",
+   "ld-out",
+   "nm",
+   "num",
+   "on",
+   "scroll",
+   "seg"
+  ]
+ },
+ {
+  "file": "组件/功能页/66_账户中心.html",
+  "classes": [
+   "empty",
+   "fbody",
+   "fbtn",
+   "fcard",
+   "fnote",
+   "form",
+   "fp",
+   "fsh",
+   "g-phone",
+   "on",
+   "scroll",
+   "seg"
+  ]
+ },
+ {
+  "file": "组件/功能页/67_活动中心.html",
+  "classes": [
+   "act",
+   "bn",
+   "fbody",
+   "fcard",
+   "ft",
+   "g-phone",
+   "mini",
+   "scroll"
+  ]
+ },
+ {
+  "file": "组件/功能页/68_消息中心.html",
+  "classes": [
+   "fbody",
+   "fcard",
+   "g-phone",
+   "ih",
+   "msg",
+   "new",
+   "on",
+   "scroll",
+   "seg"
+  ]
+ },
+ {
+  "file": "组件/功能页/69_设置.html",
+  "classes": [
+   "avx",
+   "fbody",
+   "fcard",
+   "fr",
+   "frow",
+   "g-phone",
+   "nm",
+   "on",
+   "pbtn",
+   "scroll",
+   "segs",
+   "tg"
+  ]
+ },
+ {
+  "file": "组件/功能页/70_帮助中心.html",
+  "classes": [
+   "a2",
+   "fact",
+   "faq",
+   "fbody",
+   "fcard",
+   "g-phone",
+   "q2",
+   "scroll",
+   "search-in"
+  ]
+ },
+ {
+  "file": "组件/功能页/71_关于.html",
+  "classes": [
+   "fbody",
+   "fcard",
+   "fr",
+   "frow",
+   "g-phone",
+   "nm",
+   "scroll",
+   "sp-logo"
+  ]
+ },
+ {
+  "file": "组件/功能页/72_盘前盘后榜.html",
+  "classes": [
+   "d",
+   "fbody",
+   "fcard",
+   "g-phone",
+   "num",
+   "on",
+   "scroll",
+   "seg",
+   "tbl",
+   "th",
+   "tr",
+   "u"
+  ]
+ },
+ {
+  "file": "组件/功能页/73_横屏行情.html",
+  "classes": [
+   "d",
+   "fbody",
+   "fcard",
+   "fnote",
+   "g-phone",
+   "hx",
+   "num",
+   "scroll",
+   "tbl",
+   "th",
+   "tr",
+   "u"
+  ]
+ },
+ {
+  "file": "组件/功能页/74_新股IPO·我的.html",
+  "classes": [
+   "empty",
+   "fbody",
+   "fbtn",
+   "fhero",
+   "frow3",
+   "g-phone",
+   "ipo-h",
+   "ipo-ht",
+   "ipo-sw",
+   "num",
+   "on",
+   "scroll",
+   "seg"
+  ]
+ },
+ {
+  "file": "组件/功能页/75_账户中心·USDT地址.html",
+  "classes": [
+   "chip",
+   "empty",
+   "fbody",
+   "fbtn",
+   "fcard",
+   "fnote",
+   "form",
+   "fp",
+   "fsh",
+   "g-phone",
+   "on",
+   "opts",
+   "scroll",
+   "seg"
+  ]
+ },
+ {
+  "file": "组件/功能页/76_资金存入·USDT.html",
+  "classes": [
+   "amt",
+   "chip",
+   "fact",
+   "fbody",
+   "fcard",
+   "fp",
+   "fsh",
+   "g-phone",
+   "kvr",
+   "num",
+   "on",
+   "opts",
+   "pbtn",
+   "scroll",
+   "usdt-addr"
+  ]
+ },
+ {
+  "file": "组件/功能页/77_在线客服.html",
+  "classes": [
+   "bk",
+   "bot",
+   "bub",
+   "chat",
+   "cin",
+   "g-phone",
+   "in",
+   "nav",
+   "qk",
+   "scroll",
+   "sub",
+   "ttl"
+  ]
+ },
+ {
+  "file": "组件/功能页/78_搜索.html",
+  "classes": [
+   "CN",
+   "HK",
+   "US",
+   "add",
+   "cc",
+   "chip",
+   "chips",
+   "down",
+   "g-phone",
+   "hot",
+   "in",
+   "mk",
+   "nm",
+   "num",
+   "ok",
+   "p",
+   "sbox",
+   "scroll",
+   "sec-h",
+   "srow",
+   "sub",
+   "up"
+  ]
+ },
+ {
+  "file": "组件/详情/45_二级导航栏.html",
+  "classes": [
+   "bk",
+   "g-phone",
+   "nav",
+   "rt",
+   "ttl"
+  ]
+ },
+ {
+  "file": "组件/详情/46_个股价格区.html",
+  "classes": [
+   "c",
+   "d",
+   "dt-kv",
+   "dt-p",
+   "dt-st",
+   "dt-top",
+   "g-phone",
+   "num",
+   "p",
+   "u",
+   "up"
+  ]
+ },
+ {
+  "file": "组件/详情/47_K线周期切换.html",
+  "classes": [
+   "g-phone",
+   "ktabs",
+   "on"
+  ]
+ },
+ {
+  "file": "组件/详情/48_分时图.html",
+  "classes": [
+   "chart",
+   "g-phone"
+  ]
+ },
+ {
+  "file": "组件/详情/49_资金流向_流入流出_成交统计.html",
+  "classes": [
+   "blk",
+   "d",
+   "fnote",
+   "g-phone",
+   "num",
+   "on",
+   "sec-h",
+   "segs",
+   "sf-bars",
+   "sf-bb",
+   "sf-hd",
+   "sf-lg",
+   "sf-pie",
+   "sf-r",
+   "sf-ratio",
+   "sf-st",
+   "sf-sub",
+   "sf-sum",
+   "sf-tb",
+   "sf-top",
+   "u"
+  ]
+ },
+ {
+  "file": "组件/详情/50_底部操作栏·个股.html",
+  "classes": [
+   "b-buy",
+   "b-fav",
+   "b-sell",
+   "dt-bot",
+   "g-phone"
+  ]
+ },
+ {
+  "file": "组件/详情/51_日K线图.html",
+  "classes": [
+   "chart",
+   "g-phone"
+  ]
+ },
+ {
+  "file": "组件/详情/52_指数成分股.html",
+  "classes": [
+   "blk",
+   "cons-sw",
+   "d",
+   "g-phone",
+   "num",
+   "on",
+   "sec-h",
+   "tbl",
+   "th",
+   "tr",
+   "u"
+  ]
+ },
+ {
+  "file": "组件/详情/53_底部操作栏·指数.html",
+  "classes": [
+   "b-fav",
+   "dt-bot",
+   "dt-idx",
+   "g-phone"
+  ]
+ },
+ {
+  "file": "组件/我的/24_个人头部（未登录）.html",
+  "classes": [
+   "a1",
+   "av",
+   "car",
+   "car-dt",
+   "car-it",
+   "car-tr",
+   "g-phone",
+   "go",
+   "ic2",
+   "ico",
+   "me-hd",
+   "me-u",
+   "num",
+   "on",
+   "ring"
+  ]
+ },
+ {
+  "file": "组件/我的/25_功能宫格.html",
+  "classes": [
+   "a1",
+   "a2",
+   "g-phone",
+   "gi",
+   "ic2",
+   "mgrid",
+   "ring",
+   "s",
+   "sa1",
+   "sa2",
+   "sw",
+   "w"
+  ]
+ },
+ {
+  "file": "组件/我的/26_主题色板.html",
+  "classes": [
+   "g-phone",
+   "on",
+   "sw",
+   "theme-card"
+  ]
+ },
+ {
+  "file": "组件/我的/27_菜单列表.html",
+  "classes": [
+   "g-phone",
+   "menu"
+  ]
+ },
+ {
+  "file": "组件/我的/35_个人头部（已登录）.html",
+  "classes": [
+   "a1",
+   "av",
+   "avx",
+   "car",
+   "car-dt",
+   "car-it",
+   "car-tr",
+   "g-phone",
+   "go",
+   "ic2",
+   "ico",
+   "me-hd",
+   "me-u",
+   "num",
+   "on",
+   "ring"
+  ]
+ },
+ {
+  "file": "组件/自选/15_登录提示条.html",
+  "classes": [
+   "btn-o",
+   "g-phone",
+   "loginbar"
+  ]
+ },
+ {
+  "file": "组件/自选/16_列表工具栏.html",
+  "classes": [
+   "cols",
+   "g-phone",
+   "ic",
+   "lbar",
+   "sep"
+  ]
+ },
+ {
+  "file": "组件/自选/17_空状态.html",
+  "classes": [
+   "btn-line",
+   "empty",
+   "g-phone",
+   "ill"
+  ]
+ },
+ {
+  "file": "组件/自选/18_自选股列表.html",
+  "classes": [
+   "CN",
+   "HK",
+   "US",
+   "c",
+   "down",
+   "g-phone",
+   "mk",
+   "nm",
+   "num",
+   "p",
+   "srow",
+   "up"
+  ]
+ },
+ {
+  "file": "组件/资讯/20_市场头条.html",
+  "classes": [
+   "g-phone",
+   "headline"
+  ]
+ },
+ {
+  "file": "组件/资讯/21_新闻条目.html",
+  "classes": [
+   "g-phone",
+   "meta",
+   "nitem",
+   "st",
+   "thumb",
+   "tx"
+  ]
+ },
+ {
+  "file": "组件/资讯/22_财报前瞻卡.html",
+  "classes": [
+   "co",
+   "ec",
+   "erp",
+   "g-phone",
+   "h",
+   "kv",
+   "logo-c",
+   "rm"
+  ]
+ },
+ {
+  "file": "组件/资讯/23_新股中心入口.html",
+  "classes": [
+   "g-phone",
+   "ipo-ent"
+  ]
+ },
+ {
+  "file": "组件/资产/36_资产页导航.html",
+  "classes": [
+   "g-phone",
+   "nav",
+   "rt",
+   "th-rt"
+  ]
+ },
+ {
+  "file": "组件/资产/37_资产卡.html",
+  "classes": [
+   "fhero",
+   "frow3",
+   "g-phone",
+   "num",
+   "on",
+   "th-big",
+   "th-hero",
+   "th-r2",
+   "thc",
+   "thcur",
+   "u"
+  ]
+ },
+ {
+  "file": "组件/资产/38_快捷按钮卡.html",
+  "classes": [
+   "a1",
+   "a2",
+   "fcard",
+   "g-phone",
+   "gi",
+   "grid",
+   "ic2",
+   "ring",
+   "s",
+   "sa1",
+   "sw",
+   "th-btns",
+   "w"
+  ]
+ },
+ {
+  "file": "组件/资产/39_持仓分布.html",
+  "classes": [
+   "d",
+   "fcard",
+   "g-phone",
+   "hd2",
+   "hm",
+   "hm-ar",
+   "hm-h",
+   "hm-s",
+   "hm-t",
+   "hm-th",
+   "num",
+   "on",
+   "srt",
+   "u",
+   "up"
+  ]
+ },
+ {
+  "file": "组件/资产/40_当日订单.html",
+  "classes": [
+   "empty",
+   "fcard",
+   "g-phone",
+   "hd2",
+   "on"
+  ]
+ },
+ {
+  "file": "组件/开户/19_开户落地页.html",
+  "classes": [
+   "av",
+   "coin",
+   "cs",
+   "g-phone",
+   "mascot",
+   "num",
+   "oa",
+   "oa-brand",
+   "oa-btn",
+   "oa-hero",
+   "oa-login",
+   "oa-title",
+   "scroll"
+  ]
+ },
+ {
+  "file": "组件/开户/31_开户步骤1·实名认证.html",
+  "classes": [
+   "blk",
+   "fbody",
+   "fnote",
+   "form",
+   "g-phone",
+   "mini",
+   "off",
+   "ok",
+   "on",
+   "pbtn",
+   "scroll",
+   "steps",
+   "upl"
+  ]
+ },
+ {
+  "file": "组件/开户/32_开户步骤2·银行卡绑定.html",
+  "classes": [
+   "fbody",
+   "fnote",
+   "form",
+   "g-phone",
+   "on",
+   "pbtn",
+   "scroll",
+   "steps"
+  ]
+ },
+ {
+  "file": "组件/开户/33_开户步骤3·风险测评.html",
+  "classes": [
+   "blk",
+   "chip",
+   "fbody",
+   "g-phone",
+   "on",
+   "opts",
+   "pbtn",
+   "q",
+   "scroll",
+   "steps"
+  ]
+ },
+ {
+  "file": "组件/开户/34_开户步骤4·完成.html",
+  "classes": [
+   "ck",
+   "fbody",
+   "g-phone",
+   "on",
+   "pbtn",
+   "scroll",
+   "steps",
+   "success"
+  ]
+ },
+ {
+  "file": "组件/导航/02_状态栏.html",
+  "classes": [
+   "g-phone",
+   "num",
+   "r",
+   "statusbar"
+  ]
+ },
+ {
+  "file": "组件/导航/03_一级页头部.html",
+  "classes": [
+   "down",
+   "g-phone",
+   "hd",
+   "hd-icons",
+   "hd-title",
+   "hd-top",
+   "hs",
+   "more",
+   "num",
+   "on",
+   "tab",
+   "tabs",
+   "ticker",
+   "tk",
+   "tk-in",
+   "up"
+  ]
+ },
+ {
+  "file": "组件/导航/04_底部导航（未开户）.html",
+  "classes": [
+   "g-phone",
+   "on",
+   "tabbar",
+   "tb"
+  ]
+ },
+ {
+  "file": "组件/导航/41_底部导航（已开户）.html",
+  "classes": [
+   "g-phone",
+   "on",
+   "tabbar",
+   "tb"
+  ]
+ },
+ {
+  "file": "组件/弹层/28_注册.html",
+  "classes": [
+   "agree",
+   "code",
+   "eye",
+   "fi",
+   "g-phone",
+   "on",
+   "pbtn",
+   "pwm",
+   "sheet",
+   "sub2"
+  ]
+ },
+ {
+  "file": "组件/弹层/29_密码登录.html",
+  "classes": [
+   "agree",
+   "eye",
+   "fi",
+   "g-phone",
+   "lgm",
+   "on",
+   "pbtn",
+   "segs",
+   "sheet",
+   "sub2"
+  ]
+ },
+ {
+  "file": "组件/弹层/30_验证码登录.html",
+  "classes": [
+   "agree",
+   "code",
+   "fi",
+   "g-phone",
+   "lgm",
+   "on",
+   "pbtn",
+   "segs",
+   "sheet",
+   "sub2"
+  ]
+ },
+ {
+  "file": "组件/弹层/42_下单面板·A股限价.html",
+  "classes": [
+   "ask",
+   "b",
+   "bid",
+   "chip",
+   "clr",
+   "fi",
+   "fr",
+   "frow",
+   "g-phone",
+   "kvr",
+   "nm",
+   "num",
+   "ob",
+   "on",
+   "opts",
+   "pbtn",
+   "sheet",
+   "sub2",
+   "ts",
+   "ts-ob",
+   "ts-q",
+   "ts-sd",
+   "ts-step",
+   "ts-stk",
+   "ts-top",
+   "ts-ty",
+   "up"
+  ]
+ },
+ {
+  "file": "组件/弹层/43_下单面板·港股市价.html",
+  "classes": [
+   "ask",
+   "bid",
+   "chip",
+   "clr",
+   "fi",
+   "fr",
+   "frow",
+   "g-phone",
+   "kvr",
+   "nm",
+   "num",
+   "ob",
+   "on",
+   "opts",
+   "pbtn",
+   "s",
+   "sheet",
+   "sub2",
+   "ts",
+   "ts-ob",
+   "ts-q",
+   "ts-sd",
+   "ts-step",
+   "ts-stk",
+   "ts-top",
+   "ts-ty",
+   "up"
+  ]
+ },
+ {
+  "file": "组件/弹层/44_选择股票.html",
+  "classes": [
+   "HK",
+   "clr",
+   "down",
+   "fr",
+   "frow",
+   "g-phone",
+   "mk",
+   "nm",
+   "num",
+   "on",
+   "pk-bk",
+   "pk-l",
+   "pk-on",
+   "pk-s",
+   "pk-t",
+   "sheet",
+   "up"
+  ]
+ },
+ {
+  "file": "组件/弹层/79_新股申购.html",
+  "classes": [
+   "chip",
+   "fq",
+   "g-phone",
+   "ipo-sk",
+   "kv4",
+   "num",
+   "on",
+   "opts",
+   "pbtn",
+   "sheet",
+   "sub2"
+  ]
+ },
+ {
+  "file": "组件/弹层/80_设置头像.html",
+  "classes": [
+   "avp",
+   "g-phone",
+   "on",
+   "pbtn",
+   "sheet",
+   "sub2"
+  ]
+ },
+ {
+  "file": "组件/弹层/81_修改昵称.html",
+  "classes": [
+   "fi",
+   "g-phone",
+   "on",
+   "pbtn",
+   "sheet",
+   "sub2"
+  ]
+ },
+ {
+  "file": "组件/弹层/82_登录密码.html",
+  "classes": [
+   "code",
+   "eye",
+   "fi",
+   "g-phone",
+   "on",
+   "pbtn",
+   "pwm",
+   "sheet",
+   "sub2"
+  ]
+ },
+ {
+  "file": "组件/弹层/83_分享面板.html",
+  "classes": [
+   "g-phone",
+   "on",
+   "pbtn",
+   "share",
+   "sheet",
+   "sub2"
+  ]
+ },
+ {
+  "file": "组件/启动/01_启动页.html",
+  "classes": [
+   "g-phone",
+   "sp-bar",
+   "sp-copy",
+   "sp-foot",
+   "sp-hero",
+   "sp-logo",
+   "sp-skip",
+   "sp-slogan",
+   "splash"
+  ]
+ }
+]

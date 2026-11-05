@@ -1,16 +1,68 @@
-import React, { useState, useMemo, useCallback } from 'react';
-import { View, Text, ScrollView, Pressable, StyleSheet, RefreshControl } from 'react-native';
+/**
+ * 市场页 —— 1:1 对应原型 `index.html` 的 `renderMarket()`
+ *
+ * 原型结构（按市场 Tab 分支）：
+ *   A股 : head(CN) → distHtml(CN) → 行业板块(.ind) → rankList('热门A股')
+ *   港股: head(HK, ['HSI','HSIF','HSTECH','HSCEI']) → 港股IPO卡 → distHtml(HK)
+ *         → rankList('热门港股', 6只) → earnHtml(财报日历)
+ *   美股: head(US) → distHtml(US) → earnHtml(财报日历) → rankList('热门美股')
+ *
+ * head = `.sec-h`(市场名 + 交易状态) + `.icards`(指数卡) + `.grid`(功能宫格 4列)
+ *
+ * 动效：
+ *   .icard:active  translateY(1px) scale(.98)   → ScalePressable(scale .98, translateY 1)
+ *   .gi:active    scale(.94)                  → ScalePressable(scale .94)
+ *   .srow:active  translateY(1px) scale(.98)   → ScalePressable(scale .98, translateY 1)
+ *   .icard .p.flash  fl .6s                    → useFlash
+ *   .tk-in        tk 36s linear infinite       → useMarquee
+ *   .bar i        height .6s                   → useBarHeight
+ */
+import React, { useState, useMemo, useCallback, useRef, useEffect } from 'react';
+import {
+  View,
+  Text,
+  ScrollView,
+  StyleSheet,
+  RefreshControl,
+  PanResponder,
+  useWindowDimensions,
+  type NativeScrollEvent,
+  type NativeSyntheticEvent,
+} from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useNavigation } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { useTheme } from '../theme/ThemeContext';
-import { FONT_SIZE } from '../theme/tokens';
-import { Header, Block, SectionHeader, TabBar } from '../components/ui';
-import { IndexCard, StockRow, Ticker, DistributionChart, SectorRow } from '../components/market';
-import { MK_IDX, DISTRIBUTION, SECTORS, HOT_STOCKS } from '../data/quotes';import { useAppStore } from '../store/useAppStore';
-import { Palette, Search, Mail, 新股IPO, 资金流向, 资金转换, 在线客服 } from '../icons/generated';
+import { cardShadowCss } from '../theme/shadows';
+import { Header, Block, SectionHeader, TabBar, HeaderIcon, MailButton, MoreButton } from '../components/ui';
+import { ScalePressable } from '../components/press';
+import { IndexCard, StockRow, Ticker, DistributionChart, SectorRow, GridIcon } from '../components/market';
+import { ThinHScrollBar } from '../components/scrollbar';
+import { GradientText } from '../components/hero';
+import { MK_IDX, TICKER_CODES, DISTRIBUTION, HOT_STOCKS } from '../data/quotes';
+import { EARNINGS_LIST } from '../data/earnings';
+import { SECTOR_DEFS } from '../data/features';
+import { useAppStore } from '../store/useAppStore';
+import { useMarketClock } from '../hooks/useLiveQuotes';
+import { useAccountGuard } from '../hooks/useAccountGuard';
+import {
+  Palette,
+  Search,
+  新股IPO,
+  资金流向,
+  资金转换,
+  在线客服,
+  战略配售,
+  大宗交易,
+  融资融券,
+  盘前盘后榜,
+  我的新股,
+} from '../icons/generated';
+import { FEATURE_ROUTES } from '../navigation/featureRoutes';
+import { ACCOUNT_REQUIRED_FEATURES, LOGIN_REQUIRED_FEATURES } from '../navigation/featureGuards';
 import type { RootStackParamList } from '../navigation/routes';
 import type { MarketKey } from '../types/market';
+import { TABBAR_CONTENT_PADDING } from '../navigation/RootNavigator';
 
 type Nav = NativeStackNavigationProp<RootStackParamList>;
 
@@ -22,49 +74,241 @@ const LABEL_TO_MKT: Record<string, MarketKey> = {
   美股: 'US',
 };
 
-/** 各市场功能宫格 */
-const GRIDS: Record<MarketKey, { label: string; icon: React.ReactNode }[]> = {
+/**
+ * 原型 `MK_NAME`
+ *
+ * ⚠️ 用户需求 6：港股卡片叫「**港股**」（不是「香港」），美股卡片叫「**美股**」（不是「美国」）。
+ */
+const MK_NAME: Record<MarketKey, string> = { CN: 'A股', HK: '港股', US: '美股' };
+
+/**
+ * 港股 IPO 信息卡统计 —— 原型 `20261102.html` `renderMarket()` 港股分支：
+ *   `<div class="kv"><div>可申购<b class="num">0</b></div><div>公布中签<b class="num">2</b></div>`
+ *   `<div>可暗盘<b class="num">0</b></div><div>今日上市<b class="num">0</b></div></div>`
+ *
+ * ⚠️ 第 1 项是「可**申**购」，不是「可认购」。
+ */
+const IPO_STATS = [
+  { label: '可申购', value: '0' },
+  { label: '公布中签', value: '2' },
+  { label: '可暗盘', value: '0' },
+  { label: '今日上市', value: '0' },
+];
+
+/**
+ * 各市场功能宫格 —— 严格对齐 `20261102.html`（新原型）的静态快照：
+ *   A股 → 新股IPO 我的新股 战略配售 大宗交易 │ 融资融券 资金流向 资金转换 在线客服（4 列 2 行）
+ *   港股 → 新股IPO 资金转换 资金流向 在线客服
+ *   美股 → 盘前盘后榜 资金流向 资金转换 在线客服
+ *
+ * 宫格为 `.grid{display:grid;grid-template-columns:repeat(4,1fr)}`，即每行 4 项。
+ */
+const GRIDS: Record<MarketKey, { label: string; icon: React.ComponentType<any> }[]> = {
   CN: [
-    { label: '新股IPO', icon: <新股IPO size={32} /> },
-    { label: '战略配售', icon: <资金转换 size={32} /> },
-    { label: '大宗交易', icon: <资金流向 size={32} /> },
-    { label: '融资融券', icon: <在线客服 size={32} /> },
-    { label: '交易大厅', icon: <资金转换 size={32} /> },
-    { label: '资金流向', icon: <资金流向 size={32} /> },
-    { label: '资金转换', icon: <资金转换 size={32} /> },
-    { label: '在线客服', icon: <在线客服 size={32} /> },
+    { label: '新股IPO', icon: 新股IPO },
+    { label: '我的新股', icon: 我的新股 },
+    { label: '战略配售', icon: 战略配售 },
+    { label: '大宗交易', icon: 大宗交易 },
+    { label: '融资融券', icon: 融资融券 },
+    { label: '资金流向', icon: 资金流向 },
+    { label: '资金转换', icon: 资金转换 },
+    { label: '在线客服', icon: 在线客服 },
   ],
   HK: [
-    { label: '新股IPO', icon: <新股IPO size={32} /> },
-    { label: '资金流向', icon: <资金流向 size={32} /> },
-    { label: '资金转换', icon: <资金转换 size={32} /> },
-    { label: '在线客服', icon: <在线客服 size={32} /> },
+    { label: '新股IPO', icon: 新股IPO },
+    { label: '资金转换', icon: 资金转换 },
+    { label: '资金流向', icon: 资金流向 },
+    { label: '在线客服', icon: 在线客服 },
   ],
   US: [
-    { label: '盘前盘后榜', icon: <资金流向 size={32} /> },
-    { label: '资金流向', icon: <资金流向 size={32} /> },
-    { label: '资金转换', icon: <资金转换 size={32} /> },
-    { label: '在线客服', icon: <在线客服 size={32} /> },
+    { label: '盘前盘后榜', icon: 盘前盘后榜 },
+    { label: '资金流向', icon: 资金流向 },
+    { label: '资金转换', icon: 资金转换 },
+    { label: '在线客服', icon: 在线客服 },
   ],
 };
+
+/** 港股指数卡顺序（原型 `head('HK',['HSI','HSIF','HSTECH','HSCEI'])`） */
+const HK_IDX = ['HSI', 'HSIF', 'HSTECH', 'HSCEI'];
+
+/** 热门港股 —— 用户要求显示 10 只 */
+const HOT_HK = HOT_STOCKS.HK;
 
 export function MarketScreen() {
   const navigation = useNavigation<Nav>();
   const insets = useSafeAreaInsets();
-  const { colors, fontScale, cycleTheme } = useTheme();
+  const { width: winW } = useWindowDimensions();
+  const { colors, fontScale, cycleTheme, up, headerFg } = useTheme();
   const [tab, setTab] = useState('A股');
   const [refreshing, setRefreshing] = useState(false);
+
+  /** 交易状态时钟（原型 `data-clock`，每秒跳动） */
+  const clock = useMarketClock();
 
   const watchlist = useAppStore((s) => s.watchlist);
   const toggleWatch = useAppStore((s) => s.toggleWatch);
 
-  const mkt = LABEL_TO_MKT[tab];
-  const idxCodes = MK_IDX[mkt];
+  /** 受限功能守卫（对应原型 `needAcct()`） */
+  const guardAccount = useAccountGuard('account');
+  const guardLogin = useAccountGuard('login');
 
-  const tickerCodes = useMemo(
-    () => [...MK_IDX.CN, ...MK_IDX.HK, ...MK_IDX.US],
+  const mkt = LABEL_TO_MKT[tab];
+
+  /** 行情状态说明（对应原型 `mktStatus`） */
+  const MKT_STATUS: Record<MarketKey, string> = {
+    CN: `交易中 ${clock}`,
+    HK: `交易中 ${clock}`,
+    US: '已收盘 10-23 16:00:00 美东时间',
+  };
+
+  /**
+   * 跑马灯指数 —— 严格对齐原型 `index.html:2104` `tickerHtml()`：
+   * SH / SZ / CYB / KC50 / HSI / HSTECH / HSCEI / DJI / IXIC / SPX
+   */
+  const tickerCodes = useMemo(() => TICKER_CODES, []);
+
+  /** 指数卡列表（按市场分支） */
+  const idxCodes = mkt === 'HK' ? HK_IDX : MK_IDX[mkt];
+
+  /**
+   * 港股 IPO 卡的文字色 —— 原型 `.ipo .kv div{ color:#333 }`，
+   * 暗夜主题 `20261102.html` L32622：
+   *   `#app[data-theme=dark] :is(..., .ipo .kv div, ...){ color:#C9D6EA }`
+   *
+   * ⚠️ **不是** `colors.t1`（浅色 #222 / 暗色 #E6EEFA）——
+   *    原型浅色主题是 `#333`，暗色是 `#C9D6EA`（比 `--t1` 更暗一档）。
+   */
+  const ipoKvColor = colors.isDark ? '#C9D6EA' : '#333333';
+
+  /**
+   * 指数卡宽度 —— 对应原型 `.icard { width: calc((100% - 16px)/3) }`
+   *
+   * 原型实测（`20261102.html`，手机宽度 390）：
+   *   `.blk` 宽 374（含 1px 边框）→ 内容宽 372
+   *   `.icards` clientWidth 372（`padding:0 8px 10px`，`box-sizing:border-box`）
+   *   `.icard` 实测宽 113.3 ≈ `(372 - 8×2 - 8×2) / 3` = 113.3
+   *
+   * RN 端 `.icards` 是横向 ScrollView，contentContainer 用 `paddingHorizontal:8`，
+   * 可视宽度 = 屏幕宽 - Block 左右外边距(8×2) - Block 边框(1×2) = 390 - 16 - 2 = 372，
+   * 与原型一致；故同样按 `(372 - 16 - 16) / 3` 计算。
+   */
+  const cardW = Math.floor((winW - 16 - 2 - 16 - 16) / 3);
+
+  /**
+   * 指数卡横向滚动条（原型 `.icards` 未被隐藏滚动条 → 保留 4px 细条）
+   * - `idxViewportW`：`.icards` 可视宽度（= 屏幕宽 - 16 - 2）
+   * - `idxContentW`：内容总宽 = 左右内边距 16 + n×cardW + (n-1)×8
+   */
+  const idxViewportW = winW - 16 - 2;
+  const idxContentW = useMemo(
+    () => 16 + idxCodes.length * cardW + Math.max(0, idxCodes.length - 1) * 8,
+    [idxCodes.length, cardW],
+  );
+  /**
+   * 初始横向偏移 = 8px
+   *
+   * 原型 `.icards` 实测初始 `scrollLeft = 8`：Chrome 的 `scroll-snap-type:x mandatory`
+   * 会把第 1 张卡的**左边缘**吸附到容器左边缘，等效于抵消掉 `padding-left:8px`。
+   * 结果：第 1 张卡与容器左边缘齐平，第 4 张卡露出约 16px。
+   *
+   * RN 的 `contentOffset` 同样需要 8 才能得到一致的初始构图。
+   */
+  const IDX_INIT_OFFSET = 8;
+  const [idxScrollX, setIdxScrollX] = useState(IDX_INIT_OFFSET);
+  /** 当前偏移的 ref（供拖拽计算起点，避免闭包过期） */
+  const idxScrollXRef = useRef(IDX_INIT_OFFSET);
+  const idxScrollRef = useRef<React.ElementRef<typeof ScrollView>>(null);
+  const onIdxScroll = useCallback(
+    (e: NativeSyntheticEvent<NativeScrollEvent>) => {
+      const x = e.nativeEvent.contentOffset.x;
+      idxScrollXRef.current = x;
+      setIdxScrollX(x);
+    },
     [],
   );
+
+  /**
+   * 拖动滚动条滑块 → 驱动指数条滚动（原型 Chrome 原生滚动条支持拖拽滑块）。
+   */
+  const onIdxBarDrag = useCallback(
+    (x: number) => {
+      idxScrollXRef.current = x;
+      idxScrollRef.current?.scrollTo({ x, y: 0, animated: false });
+      setIdxScrollX(x);
+    },
+    [],
+  );
+
+  /**
+   * 点击滚动条两端箭头 → 翻一屏（对应原生滚动条的 button 行为）。
+   */
+  const onIdxBarStep = useCallback(
+    (delta: number) => {
+      const max = Math.max(0, idxContentW - idxViewportW);
+      const next = Math.max(0, Math.min(max, idxScrollXRef.current + delta));
+      idxScrollXRef.current = next;
+      idxScrollRef.current?.scrollTo({ x: next, y: 0, animated: true });
+    },
+    [idxContentW, idxViewportW],
+  );
+
+  /**
+   * ⚠️ 用户需求（本轮）：「可以按住这个上证指数往左右拉动」
+   * —— 即**按住指数卡横向拖动**时，整条指数卡跟着走。
+   *
+   * 实现：`PanResponder` 挂在每张指数卡的**外层 View** 上，
+   * 横向位移直接换算成 ScrollView 的 `scrollTo`。
+   *
+   * ⚠️ **必须用「捕获阶段」抢 responder**（`onMoveShouldSetPanResponderCapture`）：
+   *   指数条是一个**横向 ScrollView**，它会在冒泡阶段抢走 responder，
+   *   导致卡片上的 `onMoveShouldSetPanResponder` **永远不触发**。
+   *   实测：改用普通冒泡时，拖动 140px 只让 scrollLeft 动了 10px（被 ScrollView 接管）。
+   *   改用捕获阶段后，卡片在冒泡前先拿到 responder ⇒ 拖动完全由卡片控制。
+   *
+   * ⚠️ 纵向位移大于横向时不抢（避免影响页面纵向滚动）。
+   *
+   * ⚠️ `PanResponder.create` 放在 `useEffect` 里创建：
+   *   在 `useMemo` 中创建会触发 React Compiler 的
+   *   「Cannot access refs during render」规则（memo 工厂是渲染期作用域）。
+   */
+  const idxPanStart = useRef(0);
+  const [idxPanHandlers, setIdxPanHandlers] = useState<Record<string, unknown>>({});
+  useEffect(() => {
+    const responder = PanResponder.create({
+      onStartShouldSetPanResponder: () => false,
+      /**
+       * ⚠️ 捕获阶段抢 responder —— 见上方说明。
+       */
+      onMoveShouldSetPanResponderCapture: (_e, g) =>
+        Math.abs(g.dx) > 6 && Math.abs(g.dx) > Math.abs(g.dy),
+      onMoveShouldSetPanResponder: () => false,
+      onPanResponderTerminationRequest: () => false,
+      onPanResponderGrant: () => {
+        idxPanStart.current = idxScrollXRef.current;
+      },
+      onPanResponderMove: (_e, g) => {
+        const max = Math.max(0, idxContentW - idxViewportW);
+        const next = Math.max(0, Math.min(max, idxPanStart.current - g.dx));
+        idxScrollXRef.current = next;
+        idxScrollRef.current?.scrollTo({ x: next, y: 0, animated: false });
+        setIdxScrollX(next);
+      },
+    });
+    setIdxPanHandlers(responder.panHandlers as unknown as Record<string, unknown>);
+  }, [idxContentW, idxViewportW]);
+
+  /**
+   * 首次布局后把指数条滚到原型一致的初始位置（scrollLeft = 12）。
+   *
+   * RN 的 `contentOffset` prop 在首帧挂载时**不生效**（Web / Native 均如此），
+   * 必须等布局完成后再调用 `scrollTo`。
+   */
+  useEffect(() => {
+    const t = setTimeout(() => {
+      idxScrollRef.current?.scrollTo({ x: IDX_INIT_OFFSET, y: 0, animated: false });
+    }, 0);
+    return () => clearTimeout(t);
+  }, []);
 
   const onRefresh = useCallback(() => {
     setRefreshing(true);
@@ -76,169 +320,524 @@ export function MarketScreen() {
     [navigation],
   );
 
+  /**
+   * 功能入口统一走 `goToFeature`，避免各入口跳错页。
+   *
+   * ⚠️ **门禁**（原型 `index.html` L2028 / L2171 / L2177 / L2191 / L2209 / L2357 / L2394 / L2416）：
+   *   - `needAcct()`（需已开户）：转入资金 / 转出资金 / 资金转换 / 货币兑换 /
+   *     资产账户(账户中心) / 资金明细 / 手续费明细(费用明细)
+   *   - `needLogin()`（仅需登录）：资产(我的资金) / 订单(我的订单)
+   */
   const openFeature = useCallback(
-    (name: string) => navigation.navigate('Feature', { name }),
-    [navigation],
+    (name: string) => {
+      /** 原型 `F.我的新股 = () => F.新股IPO('我的认购')` */
+      if (name === '我的新股') {
+        navigation.navigate('Ipo', { tab: 'mine' });
+        return;
+      }
+      const go = () => {
+        const route = FEATURE_ROUTES[name];
+        if (route) {
+          navigation.navigate(route as never);
+        } else {
+          navigation.navigate('Feature', { name });
+        }
+      };
+      if (ACCOUNT_REQUIRED_FEATURES.has(name)) {
+        guardAccount(go);
+        return;
+      }
+      if (LOGIN_REQUIRED_FEATURES.has(name)) {
+        guardLogin(go);
+        return;
+      }
+      go();
+    },
+    [guardAccount, guardLogin, navigation],
+  );
+
+  /** 热门股票（按市场分支） */
+  const hotCodes =
+    mkt === 'HK' ? HOT_HK : mkt === 'US' ? HOT_STOCKS.US : HOT_STOCKS.CN;
+
+  /** 热门列表标题 */
+  const hotTitle = mkt === 'HK' ? '热门港股' : mkt === 'US' ? '热门美股' : '热门A股';
+
+  /**
+   * ⚠️ **区块顺序按原型 `20261102.html` `renderMarket()` 逐 tab 分支对齐**：
+   *   港股: head(HK) → IPO 卡 → distHtml(HK) → rankList('热门港股') → earnHtml(财报日历)
+   *   美股: head(US) → distHtml(US) → earnHtml(财报日历) → rankList('热门美股')
+   *   A股 : head(CN) → distHtml(CN) → 行业板块 → rankList('热门A股')
+   *
+   * 即：**港股是「热门」在前、「财报」在后**，与美股相反。
+   */
+  const hotFirst = mkt === 'HK';
+
+  /** 热门列表区块（原型 `rankList`） */
+  const hotSection = (
+    <Block>
+      <SectionHeader title={hotTitle} sub="点击 + 加入自选" />
+      {hotCodes.map((code, i) => (
+        <StockRow
+          key={code}
+          code={code}
+          mode="hot"
+          first={i === 0}
+          onPress={() => openDetail(code)}
+          showAdd
+          watched={watchlist.includes(code)}
+          onAddWatch={() => toggleWatch(code)}
+        />
+      ))}
+    </Block>
+  );
+
+  /** 财报日历区块（原型 `earnHtml`） */
+  const earnSection = (
+    <Block>
+      <SectionHeader
+        title="财报日历"
+        extra="›"
+        onPressExtra={() => openFeature('财报日历')}
+      />
+      <View style={st.earnings}>
+        {/**
+         * 原型 `index.html` `earnHtml()` —— **只显示 2 项**（谷歌A / 微软）：
+         *   `<div onclick="openDetail('GOOGL')">…谷歌A…</div>`
+         *   `<div onclick="openDetail('MSFT')">…微软…</div>`
+         * 科磊（KLAC）只在「资讯 · 财报前瞻」大卡中出现，不在市场页日历里。
+         */}
+        {EARNINGS_LIST.slice(0, 2).map((e, i) => (
+          <ScalePressable
+            key={e.code}
+            onPress={() => openDetail(e.code)}
+            scale={0.98}
+            duration={120}
+            style={[
+              st.earnRow,
+              {
+                borderLeftWidth: i > 0 ? 1 : 0,
+                borderLeftColor: colors.line,
+              },
+            ]}
+          >
+            <View style={st.earnCo}>
+              <View style={st.earnLogo}>
+                {e.logo ? (
+                  <e.logo size={26} color={colors.t1} />
+                ) : (
+                  <Text style={{ color: colors.t1, fontWeight: '700', fontSize: 11 }}>
+                    {e.logoText}
+                  </Text>
+                )}
+              </View>
+              <View>
+                <Text style={[st.earnName, { color: colors.t1, fontSize: 13.5 * fontScale }]}>
+                  {e.name}
+                </Text>
+                <Text style={{ color: colors.t3, fontSize: 12 * fontScale, marginTop: 2 }}>
+                  {e.when.replace('发布', '')}
+                </Text>
+              </View>
+            </View>
+            <Text style={{ color: colors.t2, fontSize: 12 * fontScale }}>
+              预估营收{' '}
+              <Text style={{ color: up, fontWeight: '600' }}>+{e.rev.toFixed(2)}%⬆</Text>
+            </Text>
+          </ScalePressable>
+        ))}
+      </View>
+    </Block>
   );
 
   return (
     <View style={[st.root, { backgroundColor: colors.bg }]}>
-      <View style={{ paddingTop: insets.top }}>
-        <Header
-          title="市场"
-          right={
-            <View style={st.headerIcons}>
-              <Pressable onPress={cycleTheme} hitSlop={8}>
-                <Palette size={24} color={colors.t1} />
-              </Pressable>
-              <Pressable onPress={() => navigation.navigate('Search')} hitSlop={8}>
-                <Search size={24} color={colors.t1} />
-              </Pressable>
-              <Pressable onPress={() => navigation.navigate('Messages')} hitSlop={8}>
-                <Mail size={24} color={colors.t1} />
-              </Pressable>
-            </View>
-          }
-        />
-        <TabBar tabs={MARKET_TABS} value={tab} onChange={setTab} />
-        <Ticker codes={tickerCodes} />
-      </View>
+      {/**
+       * ⚠️ **不要**在 `Header` 外面再加 `paddingTop: insets.top` ——
+       *    留白已由 `Header` 内部的渐变容器承载（渐变铺到屏幕顶边）。
+       *    若在外面加，状态栏那一条会露出 `colors.bg`（灰），
+       *    在渐变头部上方形成一条**灰色断层**。
+       */}
+      <Header
+        title="市场"
+        subtitle="MARKETS"
+        right={
+          <>
+            <HeaderIcon onPress={cycleTheme} accessibilityLabel="切换主题">
+              <Palette size={22} color={headerFg} />
+            </HeaderIcon>
+            <HeaderIcon onPress={() => navigation.navigate('Search')} accessibilityLabel="搜索">
+              <Search size={22} color={headerFg} />
+            </HeaderIcon>
+            <MailButton
+              color={headerFg}
+              onPress={() => navigation.navigate('Messages')}
+            />
+          </>
+        }
+        bottom={
+          <>
+            {/* 原型 `.hd` 内依次为 `.tabs` 与 `.ticker`（index.html:1008） */}
+            <TabBar
+              tabs={MARKET_TABS}
+              value={tab}
+              onChange={setTab}
+              more={
+                <MoreButton
+                  color={headerFg}
+                  onPress={() => navigation.navigate('ChannelManage', { scope: 'market' })}
+                />
+              }
+            />
+            <Ticker codes={tickerCodes} onPressCode={openDetail} />
+          </>
+        }
+      />
 
       <ScrollView
         style={st.scroll}
-        contentContainerStyle={{ paddingBottom: insets.bottom + 16 }}
+        contentContainerStyle={{ paddingBottom: insets.bottom + TABBAR_CONTENT_PADDING }}
         showsVerticalScrollIndicator={false}
         refreshControl={
           <RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={colors.ac} />
         }
       >
-        {/* 指数卡 + 功能宫格 */}
+        {/* ---------------- head：市场名 + 状态 + 指数卡 + 功能宫格 ---------------- */}
         <Block style={st.blockNoMargin}>
-          <View style={st.sectionHeaderRow}>
-            <SectionHeader title={tab} />
+          <SectionHeader title={MK_NAME[mkt]} sub={MKT_STATUS[mkt]} />
+          {/* 原型 `.icards { display:flex; gap:8px; padding:0 12px 10px; overflow-x:auto; scroll-snap-type:x mandatory }`
+              `.icard { flex:none; width:calc((100% - 16px)/3); scroll-snap-align:start }`
+              → 一屏恰好 3 张，第 4 张露出一点提示可横向滚动；
+              吸附间隔为「卡片宽 + 8px 间隙」，保证每张卡对齐吸附。
+
+              ⚠️ 原型 `.icards` **不在**滚动条隐藏名单内
+              （`components.css` L754 的隐藏名单只有 `.scroll/.hs/.pager/.car-tr/.seg/.qk`），
+              因此原型在指数卡下方会绘制一条 4px 细滚动条（强调色 45% 透明度）。
+              RN 端用 `ThinHScrollBar` 自绘等价的 4px 滑块。 */}
+          <View style={st.idxWrap}>
+            <ScrollView
+              ref={idxScrollRef}
+              horizontal
+              showsHorizontalScrollIndicator={false}
+              snapToInterval={cardW + 8}
+              decelerationRate="fast"
+              scrollEventThrottle={16}
+              onScroll={onIdxScroll}
+              contentContainerStyle={st.icardsScroll}
+              style={st.icardsScrollWrap}
+            >
+              {idxCodes.map((code) => (
+                /**
+                 * ⚠️ 用户需求（本轮）：「可以按住这个上证指数往左右拉动」
+                 * ⇒ 每张指数卡外层包一个带 `PanResponder` 的 View，
+                 *   横向拖动直接驱动外层 ScrollView 滚动。
+                 */
+                <View
+                  key={code}
+                  {...idxPanHandlers}
+                  style={{ width: cardW }}
+                >
+                  <IndexCard
+                    code={code}
+                    width={cardW}
+                    onPress={() => openDetail(code)}
+                  />
+                </View>
+              ))}
+            </ScrollView>
+
+            {/**
+             * 原型 `.icards` 下方的 4px 细横向滚动条（仅在内容溢出时出现）。
+             *
+             * ⚠️ 原型的滚动条是 **overlay**（Chrome 实测 `offsetHeight === clientHeight === 89`，
+             * 滚动条浮在 `.icards` 的 `padding-bottom:10px` 区域内，不占据布局高度）。
+             * 故 RN 端用 `position:'absolute'` 贴在指数条底部，而不是另起一行。
+             */}
+            <ThinHScrollBar
+              contentWidth={idxContentW}
+              viewportWidth={idxViewportW}
+              scrollX={idxScrollX}
+              inset={0}
+              onDragTo={onIdxBarDrag}
+              onStep={onIdxBarStep}
+              style={st.idxScrollBar}
+            />
           </View>
-          <ScrollView
-            horizontal
-            showsHorizontalScrollIndicator={false}
-            contentContainerStyle={st.icardsScroll}
-          >
-            {idxCodes.map((code) => (
-              <IndexCard key={code} code={code} onPress={() => openDetail(code)} />
-            ))}
-          </ScrollView>
 
           <View style={st.grid}>
             {GRIDS[mkt].map((item, i) => (
-              <Pressable
+              <GridIcon
                 key={`${item.label}-${i}`}
-                style={({ pressed }) => [st.gridItem, pressed && { opacity: 0.6 }]}
-                onPress={() =>
-                  item.label === '新股IPO'
-                    ? navigation.navigate('Ipo')
-                    : openFeature(item.label)
-                }
-              >
-                <View style={[st.gridIcon, { backgroundColor: colors.tint }]}>{item.icon}</View>
-                <Text
-                  style={[st.gridLabel, { color: colors.t1, fontSize: FONT_SIZE.body * fontScale }]}
-                >
-                  {item.label}
-                </Text>
-              </Pressable>
+                icon={item.icon}
+                label={item.label}
+                onPress={() => openFeature(item.label)}
+              />
             ))}
           </View>
+
         </Block>
 
-        {/* 市场涨跌分布 */}
+        {/* ---------------- 港股 IPO 信息卡 ---------------- */}
+        {mkt === 'HK' ? (
+          <ScalePressable
+            onPress={() => guardAccount(() => navigation.navigate('Ipo'))}
+            scale={0.98}
+            translateY={1}
+            duration={120}
+            /**
+             * 原型 `.blk.ipo` —— 卡片本体：
+             *   `20261102.html` L37169 `.ipo{padding:10px 14px}`
+             *   `20261102.html` L40735 `.blk,.loginbar,.lbar,.mgrid,.menu,.theme-card{margin:12px 12px 0;border-radius:16px}`
+             *   `20261102.html` L87505（`@media (max-width:480px)`）
+             *     `.blk{ margin-left:8px; margin-right:8px }` ← **手机宽度下左右各 8px**
+             *   `20261102.html` L40983 `.blk{box-shadow:var(--sh1),var(--hl);border:1px solid rgba(255,255,255,.6)}`
+             *
+             * ⚠️ RN 的 `Block` 组件默认 `marginHorizontal:12`（对应桌面宽度），
+             *    但原型在 ≤480px（= 手机）时是 **8px**。
+             *    港股 IPO 卡实测：原型 `margin:12px 8px 0` / 宽 374px，
+             *    RN 原为 `margin:12px 12px 0` / 宽 366px。
+             *
+             * ⚠️ 暗色主题边框色：**`var(--line)` = `#1B2740`**。
+             *    原型 L444 `#app[data-theme=dark] :is(.blk,..., .sub>.nav, ...)`
+             *    的 `:is()` 特异度(0,3,0) 高于 L554 的 `(0,2,0)`，
+             *    故最终计算值是 `var(--line)`（Chrome 实测 `rgb(27,39,64)`），
+             *    **不是** `rgba(255,255,255,.05)`。
+             */
+            style={[
+              st.ipoCard,
+              {
+                backgroundColor: colors.card,
+                borderWidth: 1,
+                borderColor: colors.isDark ? colors.line : 'rgba(255,255,255,0.6)',
+                /**
+                 * ⚠️ **不要**用 legacy `shadow*` / `elevation` ——
+                 *    Android 上 `elevation` 会渲染成系统黑色阴影（用户实测反馈）。
+                 */
+                boxShadow: cardShadowCss(colors.isDark),
+              },
+            ]}
+          >
+            {/**
+             * 原型 `.ipo .logo` —— 渐变文字（`background-clip:text`）。
+             * RN 的 `LinearGradient` + `color:'transparent'` 不成立 → 用 `GradientText`（SVG Mask）。
+             *
+             * ⚠️ 原型 `.logo` 的**盒高是 40px**（`font-size:28px` 的行盒），
+             *    RN 需显式给 40（原来给 36 → 卡片高度差 4px）。
+             */}
+            <GradientText
+              colors={undefined}
+              fontSize={28}
+              fontWeight="900"
+              fontStyle="normal"
+              letterSpacing={3}
+              width={96}
+              height={40}
+            >
+              IPO
+            </GradientText>
+            {/**
+             * 原型 `.ipo .kv{ flex:1; display:grid; grid-template-columns:1fr 1fr; gap:0 24px }`
+             * —— **2×2 网格**（不是 flex-wrap 的 4 行）。
+             *
+             * ⚠️ RN 的 `flexWrap:'wrap'` + `width:'48%'` 会排成 **4 行**，
+             *    卡片高度 162px；而原型是 2 行、高 92px（实测差 70px）。
+             *    原因：原型网格列宽 = (248 - 24) / 2 = **112px**，
+             *    而 48% = 119px → 119×2 + 24 = 262 > 248 → 换行。
+             *
+             * 解决：显式拆成 2 个行容器，每行 2 个 `flex:1` 单元格 + `columnGap:24`，
+             * 等价于 `grid-template-columns:1fr 1fr; gap:0 24px`。
+             */}
+            <View style={st.ipoKv}>
+              {[0, 1].map((row) => (
+                <View key={row} style={st.ipoKvRow}>
+                  {IPO_STATS.slice(row * 2, row * 2 + 2).map((s) => (
+                    <View key={s.label} style={st.ipoKvItem}>
+                      <Text style={[st.ipoKvLabel, { color: ipoKvColor }]}>{s.label}</Text>
+                      <Text style={[st.ipoKvValue, { color: ipoKvColor }]}>{s.value}</Text>
+                    </View>
+                  ))}
+                </View>
+              ))}
+            </View>
+          </ScalePressable>
+        ) : null}
+
+        {/* ---------------- 市场涨跌分布 ---------------- */}
         <Block>
           <SectionHeader title="市场涨跌分布" />
           <DistributionChart items={DISTRIBUTION[mkt]} />
         </Block>
 
-        {/* 行业板块 */}
-        <Block>
-          <SectionHeader title="行业板块" extra="›" onPressExtra={() => openFeature('行业板块')} />
-          <View style={st.sectors}>
-            {SECTORS[mkt].map((sector) => (
-              <SectorRow key={sector.name} {...sector} />
-            ))}
-          </View>
-        </Block>
-
-        {/* 热门股票 */}
-        <Block>
-          <SectionHeader title={`热门${tab}`} extra="点击 + 加入自选" />
-          {HOT_STOCKS[mkt].map((code) => (
-            <StockRow
-              key={code}
-              code={code}
-              onPress={() => openDetail(code)}
-              showAdd
-              watched={watchlist.includes(code)}
-              onAddWatch={() => toggleWatch(code)}
+        {/* ---------------- 行业板块（仅 A股，原型 `.ind`） ---------------- */}
+        {mkt === 'CN' ? (
+          <Block>
+            <SectionHeader
+              title="行业板块"
+              extra="›"
+              onPressExtra={() => openFeature('行业板块')}
             />
-          ))}
-        </Block>
+            <View style={st.sectors}>
+              {SECTOR_DEFS.slice(0, 3).map((sector, si) => (
+                <ScalePressable
+                  key={sector.name}
+                  onPress={() => navigation.navigate('Sector')}
+                  scale={0.97}
+                  translateY={1}
+                  duration={120}
+                  /**
+                   * 原型 `components.css` L145：`.ind>div+div { border-left:1px solid var(--line) }`
+                   * —— 仅第 2 项起画左侧 1px 竖分隔线。
+                   */
+                  style={[st.sectorItem, si > 0 ? { borderLeftWidth: 1, borderLeftColor: colors.line } : null]}
+                >
+                  <SectorRow
+                    name={sector.name}
+                    change={sector.change}
+                    leader={sector.leader}
+                    leaderChange={20}
+                  />
+                </ScalePressable>
+              ))}
+            </View>
+          </Block>
+        ) : null}
 
-        {/* 指数一览 */}
-        <Block>
-          <SectionHeader title="指数行情" />
-          {idxCodes.map((code) => (
-            <StockRow key={code} code={code} onPress={() => openDetail(code)} />
-          ))}
-        </Block>
+        {/* ---------------- 热门列表 / 财报日历（顺序按原型逐 tab 对齐） ---------------- */}
+        {/*
+         * 原型 `20261102.html` `renderMarket()`：
+         *   港股: ... + distHtml('HK') + rankList('热门港股',[...]) + earnHtml()
+         *   美股: ... + distHtml('US') + earnHtml() + rankList('热门美股',[...])
+         *   A股 : ... + distHtml('CN') + 行业板块 + rankList('热门A股',[...])
+         *
+         * ⇒ **港股「热门港股」在前、「财报日历」在后**；美股相反。
+         */}
+        {hotFirst ? hotSection : null}
+        {mkt === 'HK' || mkt === 'US' ? earnSection : null}
+        {!hotFirst ? hotSection : null}
       </ScrollView>
     </View>
   );
 }
 
 const st = StyleSheet.create({
-  root: {
-    flex: 1,
-  },
-  headerIcons: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 18,
-  },
-  scroll: {
-    flex: 1,
-  },
-  blockNoMargin: {
-    marginTop: 8,
-  },
-  sectionHeaderRow: {
-    paddingRight: 16,
-  },
+  root: { flex: 1 },
+  /**
+   * 头部图标间距由 `Header` 内部的 `.hd-icons { gap:16px }` 容器负责，
+   * 页面层不再包裹额外容器（否则 gap 会被抵消，图标会挤在一起）。
+   */
+  scroll: { flex: 1 },
+  blockNoMargin: { marginTop: 8 },
+
+  /** 原型 `.icards { display:flex; gap:8px; padding:0 8px 10px }`（手机宽度 ≤480px） */
   icardsScroll: {
-    paddingHorizontal: 12,
+    paddingHorizontal: 8,
     paddingBottom: 10,
+    gap: 8,
+    /**
+     * 交叉轴不拉伸 —— 原型 `.icard { flex:none }`，卡片高度由内容决定（79px）。
+     * RN 横向 ScrollView 默认 `align-items:stretch`，会把卡片撑到容器高。
+     */
+    alignItems: 'flex-start',
   },
+  /** 横向滚动容器自身高度由内容决定 */
+  icardsScrollWrap: { flexGrow: 0 },
+  /** 指数条定位容器（供 overlay 滚动条绝对定位） */
+  idxWrap: { position: 'relative' },
+  /**
+   * 原型的 `.icards` 横向滚动条是 overlay（浮在 `padding-bottom:10px` 区域内，
+   * 不占布局高度）→ RN 端绝对定位贴在指数条底部。
+   */
+  idxScrollBar: {
+    position: 'absolute',
+    left: 0,
+    bottom: 0,
+  },
+
+  /** 原型 `.grid { grid-template-columns:repeat(4,1fr); row-gap:20px; padding:12px 6px 16px }` */
   grid: {
     flexDirection: 'row',
     flexWrap: 'wrap',
+    rowGap: 20,
     paddingHorizontal: 6,
-    paddingBottom: 14,
+    paddingTop: 12,
+    paddingBottom: 16,
   },
-  gridItem: {
-    width: '25%',
+
+  /**
+   * ⚠️ 原型 `.dots`（分页指示点）在**市场页不渲染** ——
+   *    `20261102.html` `renderMarket()` 三个 tab 分支均无 `.dots` 元素；
+   *    `.dots` 仅存在于自选页 `renderWatch()`（L1260 / L1459）。
+   *    用户需求 2 要求删除市场页那个「无效果的小点」，
+   *    故这里**不再保留** `dots` / `dot` 样式条目（原本也从未被引用）。
+   */
+
+  /**
+   * 原型 `.ipo { display:flex; align-items:center; padding:10px 14px }`
+   * （`20261102.html` L37169；`@media (max-width:480px)` 下 `.blk` 左右外边距为 **8px**）
+   */
+  ipoCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingVertical: 10,
+    paddingHorizontal: 14,
+    marginTop: 12,
+    marginHorizontal: 8,
+    borderRadius: 16,
+    overflow: 'hidden',
+  },
+  /** 原型 `.ipo .logo { width:96px; font-size:28px }` —— 由 `GradientText` 承载 */
+  /**
+   * 原型 `.ipo .kv{ flex:1; display:grid; grid-template-columns:1fr 1fr; gap:0 24px }`
+   *
+   * ⚠️ 必须是 **2 列网格**：原型 4 个统计项排成 2×2，卡片高 92px；
+   *    RN 若用 flex-wrap 则排成 4 行，卡片高达 162px（实测差异 70px）。
+   *    原因：原型网格列宽 = (248 - 24) / 2 = **112px**，
+   *    而 `width:'48%'` = 119px → 119×2 + 24 = 262 > 248 → 换行。
+   *
+   * 这里拆成 2 个行容器，每行 2 个 `flex:1` 单元格 + `columnGap:24`，
+   * 等价于 `grid-template-columns:1fr 1fr; gap:0 24px`。
+   */
+  ipoKv: { flex: 1 },
+  ipoKvRow: { flexDirection: 'row', columnGap: 24 },
+  /**
+   * 原型 `.ipo .kv div{ display:flex; justify-content:space-between; padding:8px 0; font-size:13px; color:#333 }`
+   * `20261102.html` L41199 `.ipo .kv div{ border:0 }` ← **无分隔线**
+   */
+  ipoKvItem: {
+    flex: 1,
+    flexDirection: 'row',
+    justifyContent: 'space-between',
     alignItems: 'center',
     paddingVertical: 8,
-    gap: 6,
   },
-  gridIcon: {
-    width: 40,
-    height: 40,
-    borderRadius: 10,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  gridLabel: {
-    textAlign: 'center',
-  },
+  /** 原型 `.ipo .kv div{ font-size:13px }` */
+  ipoKvLabel: { fontSize: 13 },
+  /** 原型 `.ipo .kv div b.num{ font-weight:700; font-size:13px }` */
+  ipoKvValue: { fontSize: 13, fontWeight: '700', fontVariant: ['tabular-nums'], letterSpacing: 0.2 },
+
+  /** 原型 `.ind { display:flex; padding:4px 0 16px }` */
   sectors: {
     flexDirection: 'row',
     paddingVertical: 4,
     paddingBottom: 16,
   },
+  sectorItem: { flex: 1, alignItems: 'center' },
+
+  /** 原型 `.ec { display:flex; padding:4px 0 14px }` */
+  earnings: { flexDirection: 'row', paddingVertical: 4, paddingBottom: 14 },
+  earnRow: {
+    flex: 1,
+    paddingHorizontal: 16,
+    borderLeftWidth: 1,
+  },
+  earnCo: { flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 10 },
+  earnLogo: {
+    width: 30,
+    height: 30,
+    borderRadius: 15,
+    backgroundColor: '#F3F3F3',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  earnName: { fontWeight: '500' },
 });

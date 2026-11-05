@@ -1,0 +1,15 @@
+const rroot = document.querySelector('[data-testid="route-Deposit"]');
+const all = [...rroot.querySelectorAll('*')];
+const txt = (t) => all.filter((e) => e.textContent === t && e.children.length === 0);
+out.fcard = M(root.querySelector('div'), ['padding','margin']);
+out.labels = all.filter((e) => /选择币种|收款账户|转入金额|账户信息/.test(e.textContent||'') && e.children.length===0).map((e)=>M(e,['fontSize','fontWeight','marginBottom','display']));
+out.chips = all.filter((e) => ['HKD','USD','USDT','通道一','通道二','1,000'].includes(e.textContent||'') && e.children.length===0).map((e)=>M(e,['fontSize','fontWeight','lineHeight','display']));
+out.amt = (() => { const e = all.find((x)=>x.tagName==='INPUT'); return e?M(e,['fontSize','fontWeight','padding','width','lineHeight','height','border','background']):null; })();
+out.amtRow = (() => { const e = all.find((x)=>x.tagName==='INPUT'); return e?M(e.parentElement,['display','alignItems','borderBottom','margin','height']):null; })();
+out.pbtn = (() => { const e = all.find((x)=>x.textContent==='提交转入通知'); return e?M(e,['fontSize','textAlign','fontWeight','color']):null; })();
+out.pbtnBox = (() => { const e = all.find((x)=>x.textContent==='提交转入通知'); return e?M(e.parentElement,['display','height','margin','borderRadius','backgroundColor','boxShadow','backgroundImage','width']):null; })();
+out.num = (() => { const e = all.find((x)=>/012-875/.test(x.textContent||'')); return e?M(e,['fontSize','fontWeight','letterSpacing','textAlign','fontVariant']):null; })();
+out.swift = (() => { const e = all.find((x)=>x.textContent==='BKCHHKHH'); return e?M(e,['fontSize','fontWeight','letterSpacing','textAlign']):null; })();
+out.kvrLabel = (() => { const e = all.find((x)=>x.textContent==='SWIFT'); return e?M(e,['fontSize','color','fontWeight']):null; })();
+out.optsRow = (() => { const e = all.find((x)=>x.textContent==='HKD' && x.children.length===0); let p=e; for(let i=0;i<4&&p;i++){p=p.parentElement; if(p&&getComputedStyle(p).display==='flex'&&getComputedStyle(p).flexWrap==='wrap')break;} return p?M(p,['display','flexWrap','gap','margin','height']):null; })();
+out.card = (() => { const e = all.find((x)=>x.textContent==='选择币种'&&x.children.length===0); let p=e; for(let i=0;i<5&&p;i++){p=p.parentElement; if(p&&getComputedStyle(p).borderRadius==='14px')break;} return p?M(p,['padding','margin','borderRadius','boxShadow','height']):null; })();

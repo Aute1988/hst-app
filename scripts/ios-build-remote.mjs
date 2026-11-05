@@ -1,0 +1,293 @@
+#!/usr/bin/env node
+/**
+ * iOS unsigned IPA 远程构建助手（一键：推送 → 云端编译 → 下载 IPA → 删仓库）
+ *
+ * 用法：
+ *   node scripts/ios-build-remote.mjs --repo hst-app [--keep] [--public]
+ *
+ * 环境变量：
+ *   GITHUB_TOKEN   必需。Fine-grained PAT 需要这些权限：
+ *                    - Contents: Read and write
+ *                    - Actions: Read and write
+ *                    - Administration: Read and write（仅用于删仓库）
+ *
+ * 流程：
+ *   1. 创建（或复用）GitHub 仓库 —— 默认 **私有**
+ *   2. git push 当前代码
+ *   3. 触发 workflow_dispatch
+ *   4. 轮询构建状态
+ *   5. 下载 artifact，解出 .ipa 到 release/ios-ipa/
+ *   6. **删除 GitHub 仓库**（--keep 可跳过）
+ *
+ * ⚠️ 第 6 步必须在第 5 步之后：删仓库会连同 artifact 一起删掉。
+ */
+import fs from 'node:fs';
+import path from 'node:path';
+import https from 'node:https';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const API = 'https://api.github.com';
+
+const args = process.argv.slice(2);
+function arg(name) {
+  const i = args.indexOf(name);
+  return i >= 0 ? args[i + 1] : undefined;
+}
+const hasFlag = (name) => args.includes(name);
+
+const REPO = arg('--repo') || 'hst-app';
+const KEEP = hasFlag('--keep');
+const IS_PUBLIC = hasFlag('--public');
+const WORKFLOW = 'build-ios-unsigned.yml';
+const TOKEN = process.env.GITHUB_TOKEN;
+
+if (!TOKEN) {
+  console.error('❌ 缺少环境变量 GITHUB_TOKEN');
+  console.error('   PowerShell: $env:GITHUB_TOKEN = "github_pat_xxx"');
+  process.exit(1);
+}
+
+const OUT_DIR = path.join(ROOT, 'release', 'ios-ipa');
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+/**
+ * 走 `node:https` 而非全局 `fetch`：
+ * Node 24 + undici 在 Windows 上退出时会回收 keep-alive socket，
+ * 触发 libuv 断言崩溃（Assertion failed: !(handle->flags & UV_HANDLE_CLOSING)）。
+ * `node:https` + `Connection: close` 无此问题。
+ */
+function request(url, { method = 'GET', headers = {}, body } = {}) {
+  return new Promise((resolve, reject) => {
+    const u = new URL(url);
+    const payload = body ? Buffer.from(body) : null;
+    const req = https.request(
+      {
+        hostname: u.hostname,
+        path: u.pathname + u.search,
+        method,
+        headers: {
+          ...headers,
+          Connection: 'close',
+          ...(payload ? { 'Content-Length': payload.length } : {}),
+        },
+      },
+      (res) => {
+        const chunks = [];
+        res.on('data', (c) => chunks.push(c));
+        res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, body: Buffer.concat(chunks) }));
+        res.on('error', reject);
+      }
+    );
+    req.on('error', reject);
+    if (payload) req.write(payload);
+    req.end();
+  });
+}
+
+async function api(endpoint, { method = 'GET', body, raw = false } = {}) {
+  const res = await request(`${API}${endpoint}`, {
+    method,
+    headers: {
+      Authorization: `Bearer ${TOKEN}`,
+      Accept: 'application/vnd.github+json',
+      'X-GitHub-Api-Version': '2022-11-28',
+      'User-Agent': 'hst-ios-builder',
+      ...(body ? { 'Content-Type': 'application/json' } : {}),
+    },
+    body: body ? JSON.stringify(body) : undefined,
+  });
+
+  if (raw) {
+    if (res.status < 200 || res.status >= 300) {
+      throw new Error(`${method} ${endpoint} → HTTP ${res.status}: ${res.body.toString().slice(0, 200)}`);
+    }
+    return res.body;
+  }
+
+  const text = res.body.toString('utf8');
+  const json = text ? JSON.parse(text) : null;
+  if (res.status < 200 || res.status >= 300) {
+    const msg = json?.message || text || '未知错误';
+    throw new Error(`${method} ${endpoint} → HTTP ${res.status}: ${msg}`);
+  }
+  return json;
+}
+
+/** 拿到当前 GitHub 用户名 */
+async function getUser() {
+  const me = await api('/user');
+  return me.login;
+}
+
+/** 仓库是否已存在 */
+async function repoExists(owner, repo) {
+  try {
+    await api(`/repos/${owner}/${repo}`);
+    return true;
+  } catch (e) {
+    if (/HTTP 404/.test(e.message)) return false;
+    throw e;
+  }
+}
+
+function git(...gitArgs) {
+  return execFileSync('git', gitArgs, { cwd: ROOT, encoding: 'utf8' }).trim();
+}
+
+/** 读取 remote url；不存在时返回空串（`git remote get-url` 会以非 0 退出） */
+function gitRemoteUrl(name = 'origin') {
+  try {
+    return execFileSync('git', ['remote', 'get-url', name], {
+      cwd: ROOT,
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+    }).trim();
+  } catch {
+    return '';
+  }
+}
+
+async function main() {
+  const owner = await getUser();
+  console.log(`👤 GitHub 账号：${owner}`);
+
+  // ---------- 1. 仓库 ----------
+  const exists = await repoExists(owner, REPO);
+  if (!exists) {
+    console.log(`📦 创建仓库 ${owner}/${REPO}（${IS_PUBLIC ? '公开' : '私有'}）…`);
+    await api('/user/repos', {
+      method: 'POST',
+      body: {
+        name: REPO,
+        private: !IS_PUBLIC,
+        description: '华盛通 iOS unsigned IPA build',
+        auto_init: false,
+      },
+    });
+    // 新仓库默认分支可能不是 master，等 GitHub 初始化
+    await sleep(1500);
+  } else {
+    console.log(`✔ 仓库已存在：${owner}/${REPO}`);
+  }
+
+  // ---------- 2. 推送 ----------
+  const remoteUrl = `https://github.com/${owner}/${REPO}.git`;
+  const currentRemote = gitRemoteUrl('origin');
+  if (!currentRemote.includes(`${owner}/${REPO}`)) {
+    if (currentRemote) git('remote', 'set-url', 'origin', remoteUrl);
+    else git('remote', 'add', 'origin', remoteUrl);
+  }
+  // 避免把 PAT 写进 .git/config
+  git('config', '--local', `http.https://github.com/.extraheader`,
+      `AUTHORIZATION: basic ${Buffer.from(`x-access-token:${TOKEN}`).toString('base64')}`);
+
+  console.log('📤 提交并推送代码…');
+  git('add', '-A');
+  try {
+    git('commit', '-m', `chore: build unsigned ipa (${new Date().toISOString()})`);
+  } catch {
+    console.log('   （无新增改动，跳过 commit）');
+  }
+  git('push', '-u', 'origin', 'HEAD:master');
+
+  // 推送完成，立刻把 token 从 .git/config 抹掉（避免明文残留）
+  try {
+    git('config', '--local', '--unset', 'http.https://github.com/.extraheader');
+  } catch { /* 本来就没有 */ }
+
+  // ---------- 3. 触发 ----------
+  console.log('🚀 触发 workflow_dispatch…');
+  let triggered = false;
+  for (let i = 0; i < 5; i++) {
+    try {
+      await api(`/repos/${owner}/${REPO}/actions/workflows/${WORKFLOW}/dispatches`, {
+        method: 'POST',
+        body: { ref: 'master' },
+      });
+      triggered = true;
+      break;
+    } catch (e) {
+      // 新仓库 workflow 还没被索引，稍等重试
+      console.log(`   重试 ${i + 1}/5：${e.message}`);
+      await sleep(4000);
+    }
+  }
+  if (!triggered) {
+    throw new Error('触发 workflow 失败。可能是 workflow 文件还没被 GitHub 索引，稍后再手动触发即可。');
+  }
+
+  // ---------- 4. 轮询 ----------
+  console.log('⏳ 等待构建（约 15-25 分钟）…');
+  let runId = null;
+  const deadline = Date.now() + 45 * 60 * 1000;
+
+  while (Date.now() < deadline) {
+    await sleep(20000);
+    const runs = await api(
+      `/repos/${owner}/${REPO}/actions/workflows/${WORKFLOW}/runs?per_page=5`
+    );
+    const run = runs.workflow_runs?.[0];
+    if (!run) continue;
+    if (runId !== run.id) {
+      runId = run.id;
+      console.log(`   run #${run.id}  状态：${run.status} / ${run.conclusion || '—'}`);
+    }
+    if (run.status === 'completed') {
+      if (run.conclusion !== 'success') {
+        const logs = await api(`/repos/${owner}/${REPO}/actions/runs/${run.id}/logs`);
+        fs.writeFileSync(path.join(ROOT, 'build-gh-logs.txt'), logs);
+        throw new Error(`构建失败（${run.conclusion}），日志已存到 build-gh-logs.txt`);
+      }
+      console.log('   ✅ 构建成功');
+      break;
+    }
+  }
+  if (!runId) throw new Error('等待构建超时');
+
+  // ---------- 5. 下载 artifact ----------
+  console.log('⬇️  下载 IPA artifact…');
+  const arts = await api(`/repos/${owner}/${REPO}/actions/runs/${runId}/artifacts`);
+  const artifact = arts.artifacts?.find((a) => a.name.includes('ios-unsigned-ipa'));
+  if (!artifact) throw new Error('找不到 artifact（构建可能没上传成功）');
+
+  const zip = await api(`/repos/${owner}/${REPO}/actions/artifacts/${artifact.id}/zip`, { raw: true });
+  const zipPath = path.join(OUT_DIR, 'artifact.zip');
+  fs.mkdirSync(OUT_DIR, { recursive: true });
+  fs.writeFileSync(zipPath, zip);
+  console.log(`   已保存 ${zipPath}（${(zip.length / 1048576).toFixed(1)} MB）`);
+
+  // 解压（Windows 用 tar，macOS/Linux 用 unzip）
+  const r = spawnSync('tar', ['-xf', zipPath, '-C', OUT_DIR], { encoding: 'utf8' });
+  if (r.status !== 0) {
+    spawnSync('unzip', ['-o', zipPath, '-d', OUT_DIR], { encoding: 'utf8' });
+  }
+  fs.rmSync(zipPath, { force: true });
+
+  const ipa = fs.readdirSync(OUT_DIR).filter((f) => f.endsWith('.ipa'));
+  console.log('');
+  console.log('✅ IPA 产物：');
+  for (const f of ipa) {
+    const mb = (fs.statSync(path.join(OUT_DIR, f)).size / 1048576).toFixed(1);
+    console.log(`   ${path.join('release', 'ios-ipa', f)}  (${mb} MB)`);
+  }
+
+  // ---------- 6. 删除仓库 ----------
+  if (KEEP) {
+    console.log('\n🔒 --keep 已指定，保留仓库');
+  } else {
+    console.log('\n🗑️  删除 GitHub 仓库（代码不留存）…');
+    await api(`/repos/${owner}/${REPO}`, { method: 'DELETE' });
+    console.log(`   已删除 ${owner}/${REPO}`);
+  }
+
+  console.log('');
+  console.log('下一步：Windows 上用 Sideloadly 拖入 IPA 安装到 iPhone');
+}
+
+main().catch((e) => {
+  console.error('');
+  console.error('❌ ' + e.message);
+  process.exit(1);
+});

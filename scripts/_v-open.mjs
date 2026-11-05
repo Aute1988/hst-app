@@ -1,0 +1,37 @@
+import { spawn } from 'node:child_process';
+const PORT = 9399;
+const chrome = process.env.CHROME_PATH || 'C:/Program Files/Google/Chrome/Application/chrome.exe';
+const proc = spawn(chrome, ['--headless=new','--disable-gpu','--no-sandbox','--hide-scrollbars',`--remote-debugging-port=${PORT}`,'--window-size=390,844','about:blank'], { stdio: 'ignore' });
+await new Promise((r) => setTimeout(r, 2500));
+const { default: WS } = await import('ws');
+const targets = await (await fetch(`http://127.0.0.1:${PORT}/json/list`)).json();
+const ws = new WS(targets.find((t) => t.type === 'page').webSocketDebuggerUrl);
+let id = 0; const pending = new Map();
+const send = (m, p = {}) => { const i = ++id; ws.send(JSON.stringify({ id: i, method: m, params: p })); return new Promise((r) => pending.set(i, r)); };
+const ev = async (e) => (await send('Runtime.evaluate', { expression: e, returnByValue: true })).result?.result?.value;
+ws.on('message', (raw) => { const m = JSON.parse(raw.toString()); if (m.id && pending.has(m.id)) { pending.get(m.id)(m); pending.delete(m.id); } });
+await new Promise((r) => ws.on('open', r));
+await send('Page.enable'); await send('Runtime.enable');
+await send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
+await send('Page.navigate', { url: 'http://localhost:8082/?route=Open' });
+await new Promise((r) => setTimeout(r, 12000));
+console.log('=== OPEN TEXT ===');
+console.log(await ev(`(() => { const r=document.querySelector('[data-testid="route-Open"]'); return r? (r.innerText||'').slice(0,500):'NO-ROOT'; })()`));
+console.log('=== IMAGES ===');
+console.log(await ev(`(() => {
+  const imgs=[...document.querySelectorAll('img')].map(i=>({src:(i.src||'').slice(-40), w:Math.round(i.getBoundingClientRect().width), h:Math.round(i.getBoundingClientRect().height), top:Math.round(i.getBoundingClientRect().top)}));
+  return JSON.stringify(imgs);
+})()`));
+console.log('=== CUSTOMER SERVICE CLICK ===');
+console.log(await ev(`(() => {
+  const all=[...document.querySelectorAll('*')];
+  const t=all.find(e=>e.children.length===0 && (e.textContent||'').includes('一键联系客服'));
+  if(!t) return 'NO-TEXT';
+  const btn=t.closest('[role="button"]')||t.parentElement;
+  btn.click();
+  return 'clicked';
+})()`));
+await new Promise((r) => setTimeout(r, 4000));
+console.log('=== AFTER CLICK ===');
+console.log(await ev(`(() => { const r=document.body; return (r.innerText||'').slice(0,300); })()`));
+proc.kill(); process.exit(0);

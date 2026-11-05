@@ -38,20 +38,34 @@ hst/
 │  ├─ navigation/
 │  │  ├─ routes.ts           路由类型与 Tab 定义
 │  │  ├─ RootNavigator.tsx   根栈 + 5 个主 Tab
+│  │  ├─ featureRoutes.ts    功能名 → 路由的统一映射
 │  │  └─ BottomTabBar.tsx   自绘底部导航（选中/未选中图标）
 │  ├─ components/
 │  │  ├─ ui.tsx              通用组件：卡片/标题栏/Tab/分段器/按钮/列表行/空状态
-│  │  └─ market.tsx          行情组件：指数卡/行情行/滚动条/涨跌分布/板块/走势线
-│  ├─ screens/               13 个页面
+│  │  ├─ market.tsx          行情组件：指数卡/行情行/滚动条/涨跌分布/板块/走势线
+│  │  ├─ hero.tsx            HeroGradient / GridTexture 渐变与网格纹理
+│  │  ├─ flow.tsx            资金流向图（对应原型 `.flow`）
+│  │  ├─ forms.tsx           表单控件（SegGroup / ChipGroup 等）
+│  │  ├─ sheet.tsx           底部弹层 Sheet / SheetBody / SheetButton
+│  │  ├─ StockPickerSheet.tsx  选择股票弹层
+│  │  ├─ profileSheets.tsx   头像 / 昵称 / 密码 / 分享 弹层
+│  │  └─ toast.tsx           全局轻量 Toast
+│  ├─ screens/               47 个页面（1:1 对应 `组件/` 下 84 个原型）
 │  ├─ store/useAppStore.ts   全局状态（替代原型的全局 S + localStorage）
-│  ├─ data/quotes.ts         行情演示数据与交易规则
+│  ├─ data/
+│  │  ├─ quotes.ts           行情演示数据与交易规则
+│  │  ├─ funds.ts            资金 / 费率 / 活动演示数据
+│  │  ├─ earnings.ts         财报日历数据
+│  │  └─ marketExtra.ts      扩展行情数据
 │  ├─ types/market.ts        行情类型定义
-│  ├─ utils/format.ts        金额/涨跌/百分比格式化
+│  ├─ utils/format.ts        金额/涨跌/百分比/成交量格式化
 │  └─ icons/generated/       62 个自动转换的 SVG 图标组件
 ├─ scripts/
 │  ├─ convert-svg-icons.mjs  SVG → RN 组件自动转换
-│  └─ generate-assets.mjs    应用图标 / 启动图生成
+│  ├─ generate-assets.mjs    应用图标 / 启动图生成
+│  └─ cleanup-unused.mjs     未使用文件清理
 ├─ assets/                   icon / adaptive-icon / splash / favicon
+├─ .github/workflows/ci.yml  Lint + TypeScript + 双端导出校验
 ├─ index.html                原演示原型（保留作参考）
 ├─ 组件/ 样式/ 图标/          原型资源（保留作参考）
 └─ app.json  eas.json  package.json
@@ -61,8 +75,10 @@ hst/
 
 ## 快速开始
 
+> 📖 完整的本地运行 / 打包说明见 **[docs/本地运行指南.md](docs/本地运行指南.md)**
+
 ```bash
-npm install
+npm ci
 
 # 启动开发服务器（用 Expo Go 扫码，或按 a / i 打开模拟器）
 npx expo start
@@ -72,6 +88,46 @@ npx expo prebuild
 npx expo run:android
 npx expo run:ios        # 需要 macOS
 ```
+
+### 三种运行方式
+
+| 方式 | 命令 | 适用场景 |
+|---|---|---|
+| **Expo Go 扫码** | `npx expo start` | 最快，手机直接看效果（零原生环境） |
+| **Web 预览** | `npx expo start --web` | 快速核对布局与文案 |
+| **本机编译** | `npx expo prebuild && npx expo run:android` | 真机调试 / 出 APK、IPA |
+
+### 云端打包（EAS）
+
+```bash
+npm install -g eas-cli
+eas login
+eas build --platform android --profile preview   # APK
+eas build --platform ios --profile preview       # IPA
+```
+
+---
+
+## 打包发布产物
+
+```bash
+npm run package          # 生成 release/*.zip
+npm run package:verify   # 校验产物完整性
+```
+
+生成三个压缩包到 `release/`：
+
+| 包 | 大小 | 内容 | 用途 |
+|---|---|---|---|
+| `hst-app-full-<日期>.zip` | ~163 MB | 源码 **+ node_modules**，解压即用 | 直接交付、拷贝运行 |
+| `hst-app-source-<日期>.zip` | ~1.3 MB | 源码（不含依赖） | 跨平台、CI |
+| `hst-app-bundle-<日期>.zip` | ~2.5 MB | 生产 JS bundle（Android + iOS） | 静态托管 / Expo Updates |
+
+完整包已实测验证：解压后**不装任何依赖**，直接 `npx expo start` 可运行，
+`tsc --noEmit` 通过，双端 bundle 编译通过，且产物 hash 与原项目完全一致。
+
+> ⚠️ 完整包内的 `node_modules` 是 **Windows 版**（含平台相关原生二进制）。
+> 换到 macOS / Linux 请用源码包 + `npm ci`。
 
 ---
 
@@ -168,25 +224,42 @@ eas build --platform all --profile production    # 正式包
 
 ## 当前进度
 
-已完成（骨架阶段）：
+原型 `组件/` 目录下 **84 个 HTML 组件/页面** 已全部 1:1 复刻为 React Native 页面，
+覆盖 47 个 Screen：
 
 - [x] Expo + TypeScript 工程，Android / iOS 均打包通过
 - [x] 5 套主题 + 涨跌配色 + 字号档位，持久化
 - [x] 底部导航（5 Tab，第 3 个随开户状态切换「交易/资产」）
-- [x] 市场页：指数卡、功能宫格、涨跌分布、行业板块、热门股、滚动行情条
-- [x] 自选页：分组、排序、空状态、登录提示条
-- [x] 交易页：币种切换、资产概览、快捷入口、持仓
-- [x] 资讯页：市场头条、新闻列表、新股入口
-- [x] 我的页：头部、宫格、主题色板、菜单
-- [x] 个股/指数详情：价格区、走势图、K线、资金流向、成交统计、成分股
-- [x] 下单面板：买卖、限价/市价、快捷数量、五档盘口
+- [x] 启动页（`SplashScreen`）
+- [x] 市场页：指数卡、功能宫格、涨跌分布、行业板块、热门股、滚动行情条、港股 IPO 卡
+- [x] 自选页：分组、排序、空状态、登录提示条、工具栏
+- [x] 交易页：币种切换、资产概览、快捷入口、持仓、当日订单
+- [x] 资讯页：市场头条、新闻列表、新股入口、财报前瞻卡
+- [x] 我的页：头部、运营轮播、8 宫格、主题色板、菜单列表
+- [x] 个股/指数详情：价格区、走势图、K线周期切换、资金流向、成交统计、成分股、底部操作栏
+- [x] 下单面板：买卖、限价/市价、快捷数量、十档盘口、选择股票弹层
 - [x] 新股中心：申购 / 我的、申购面板
-- [x] 搜索、设置、账户中心、消息中心
+- [x] 搜索页、设置页、账户中心、消息中心、帮助中心、活动中心、在线客服
+- [x] 登录 / 注册弹层（密码登录、验证码登录、注册）
+- [x] 开户落地页 + 开户四步流程（实名认证 / 银行卡绑定 / 风险测评 / 完成）
+- [x] 资金类：我的资金、资金存入、资金提取、资金转换、费用明细
+- [x] 交易类：我的订单、交易大厅、融资融券、战略配售、大宗交易、盘前盘后榜、资金流向
+- [x] 其他：关于页、横屏行情、Toast 提示、设置头像 / 昵称 / 密码 / 分享弹层
 
-待实现（按 PRD 分期）：
+### 质量校验
 
-- [ ] 注册 / 登录弹层、开户四步流程
-- [ ] 资金存入 / 提取 / 转换、费用明细
-- [ ] 融资融券、战略配售、大宗交易、盘前盘后榜
-- [ ] 资金流向、财报日历、横屏行情
-- [ ] 在线客服、活动中心、帮助中心
+```bash
+npx tsc --noEmit                                     # 0 错误
+npx eslint . --ext .ts,.tsx                          # 0 错误 0 警告
+npx expo export --platform android --platform ios     # 双端 Bundle 编译通过
+```
+
+CI 配置见 `.github/workflows/ci.yml`，提交时自动执行上述三项校验。
+
+### 接入真实后端时需替换
+
+1. 用 WebSocket 行情服务替换 `src/data/quotes.ts`
+2. 用真实接口替换 `useAppStore` 中的写操作
+3. 按 PRD「上线前检查清单」替换费率、收款账号、SWIFT、USDT 地址
+4. 服务端强制校验：指数不可交易、两融仅 A股、新股仅 A股/港股、
+   港股美股仅市价单

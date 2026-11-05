@@ -1,81 +1,202 @@
-import React, { useState, useMemo } from 'react';
-import { View, Text, Pressable, TextInput, StyleSheet, FlatList } from 'react-native';
+import React, { useState, useMemo, useEffect, useRef } from 'react';
+import { View, Text, TextInput, StyleSheet, FlatList } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { useNavigation } from '@react-navigation/native';
+import { useNavigation, useRoute, type RouteProp } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { useTheme } from '../theme/ThemeContext';
 import { FONT_SIZE } from '../theme/tokens';
-import { NavBar, Segmented } from '../components/ui';
-import { QUOTES } from '../data/quotes';
+import { Search as SearchIcon } from '../icons/generated';
+import { ALL_QUOTES, ALL_STOCK_CODES } from '../data/quotes';
 import { useAppStore } from '../store/useAppStore';
-import { fx, fmtPercent, direction } from '../utils/format';
+import { FadePressable, ScalePressable } from '../components/press';
+import { StockRow } from '../components/market';
 import type { RootStackParamList } from '../navigation/routes';
-import type { MarketKey } from '../types/market';
-
 type Nav = NativeStackNavigationProp<RootStackParamList>;
 
-const MK_OPTIONS: { label: string; value: MarketKey | 'all' }[] = [
-  { label: '全部', value: 'all' },
-  { label: 'A股', value: 'CN' },
-  { label: '港股', value: 'HK' },
-  { label: '美股', value: 'US' },
+/** 市场名 → 标签 */
+const MKT_LABEL: Record<string, string> = { CN: 'A股', HK: '港股', US: '美股' };
+
+/** 热门搜索（原型 `.hot .chip`） */
+const HOT_SEARCH = [
+  '腾讯控股',
+  '英伟达',
+  '特斯拉',
+  '小米集团-W',
+  '贵州茅台',
+  '美团-W',
+];
+
+/** 猜你想搜（原型 `.srow` 顺序） */
+const SUGGEST = [
+  '300750',
+  '600519',
+  '601318',
+  '00700',
+  '09988',
+  '03690',
+  '01810',
+  '09992',
+  '00388',
+  'AAPL',
+  'NVDA',
+  'TSLA',
+  'MSFT',
+  'GOOGL',
 ];
 
 export function SearchScreen() {
   const navigation = useNavigation<Nav>();
+  const route = useRoute<RouteProp<RootStackParamList, 'Search'>>();
   const insets = useSafeAreaInsets();
-  const { colors, fontScale, up, down } = useTheme();
+  const { colors, fontScale } = useTheme();
   const [keyword, setKeyword] = useState('');
-  const [mk, setMk] = useState<MarketKey | 'all'>('all');
+
+  /**
+   * ⚠️ 用户需求 10：从自选页「A股 / 港股 / 美股」进入搜索时，
+   *    应带上市场筛选（只显示该市场的股票），标题也显示对应市场；
+   *    从「全部」进入则不筛选。
+   */
+  const market = route.params?.market;
 
   const watchlist = useAppStore((s) => s.watchlist);
   const toggleWatch = useAppStore((s) => s.toggleWatch);
 
+  /** 搜索结果：名称 / 代码 / 拼音首字母模糊匹配 */
   const results = useMemo(() => {
     const kw = keyword.trim().toLowerCase();
-    return Object.keys(QUOTES).filter((code) => {
-      const q = QUOTES[code];
-      if (mk !== 'all' && q.mkt !== mk) return false;
-      if (!kw) return true;
-      return q.name.toLowerCase().includes(kw) || q.code.toLowerCase().includes(kw);
-    });
-  }, [keyword, mk]);
+    const base = kw
+      ? Object.keys(ALL_QUOTES).filter((code) => {
+          const q = ALL_QUOTES[code];
+          if (q.idx) return false;
+          return (
+            q.name.toLowerCase().includes(kw) ||
+            q.code.toLowerCase().includes(kw) ||
+            q.name.startsWith(kw)
+          );
+        })
+      : market
+        ? // ⚠️ 带市场筛选时，默认列表取该市场的股票（而非全局 SUGGEST）
+          ALL_STOCK_CODES.filter((code) => ALL_QUOTES[code]?.mkt === market)
+        : SUGGEST;
+    if (!market) return base;
+    return base.filter((code) => ALL_QUOTES[code]?.mkt === market);
+  }, [keyword, market]);
+
+  const showHot = !keyword.trim();
+
+  /**
+   * ⚠️ 用户需求 10：点击「添加自选」进入搜索页时**卡很久**
+   *    （现象：页面先跳过去、再「修复」回来）。
+   *
+   * 根因：`TextInput` 的 `autoFocus` 在**二级页滑入动画进行中**就触发聚焦，
+   *      浏览器为了让被聚焦的输入框可见会**滚动容器**，
+   *      而此时页面还在 `translateX(width)` 偏移中 → 视觉上「跳过去再拉回来」。
+   *
+   * 修复：与原型一致 —— 原型 `openSearch()` 用 `setTimeout(()=>inp.focus(),320)`
+   *      （等滑入动画结束再聚焦）。
+   *      这里同样延迟 320ms 手动 `focus()`，并去掉 `autoFocus`。
+   */
+  const inputRef = useRef<React.ComponentRef<typeof TextInput>>(null);
+  useEffect(() => {
+    const t = setTimeout(() => inputRef.current?.focus(), 320);
+    return () => clearTimeout(t);
+  }, []);
+
+  /** 热门搜索芯片（带市场筛选时只保留该市场的） */
+  const hotList = useMemo(() => {
+    if (!market) return HOT_SEARCH;
+    return HOT_SEARCH.filter((h) =>
+      ALL_STOCK_CODES.some((c) => ALL_QUOTES[c]?.mkt === market && ALL_QUOTES[c].name === h),
+    );
+  }, [market]);
 
   return (
     <View style={[st.root, { backgroundColor: colors.bg }]}>
-      <View style={{ paddingTop: insets.top }}>
-        <NavBar title="搜索" onBack={() => navigation.goBack()} />
-      </View>
-
-      <View style={st.searchBar}>
-        <View style={[st.inputWrap, { backgroundColor: colors.tint }]}>
-          <TextInput
-            value={keyword}
-            onChangeText={setKeyword}
-            placeholder="搜索股票名称 / 代码"
-            placeholderTextColor={colors.t3}
-            style={[st.input, { color: colors.t1, fontSize: FONT_SIZE.bodyLg * fontScale }]}
-            autoFocus
-            returnKeyType="search"
-          />
-          {keyword.length > 0 && (
-            <Pressable onPress={() => setKeyword('')} hitSlop={8}>
-              <Text style={[st.clear, { color: colors.t3 }]}>✕</Text>
-            </Pressable>
-          )}
+      {/**
+       * 搜索框 —— 原型 `.sbox`
+       *
+       * ⚠️ 用户需求 4：搜索框**顶部要留够空白**，
+       *    否则上机（安卓）实测时搜索框会与手机顶部状态栏 / 刘海**重叠**。
+       *
+       * ⚠️⚠️ **留白写法必须与其它二级页完全一致**：
+       *    其它页是 `<View style={{ paddingTop: insets.top, backgroundColor: colors.card }}>` 包住 `NavBar`，
+       *    本页照搬同一个写法（`NavBar` → `.sbox`）。
+       *
+       *    ⚠️ **不要**额外加 `+8`（用户反馈「顶部有一条跟其他不一样的配色」）：
+       *    `insets.top` 在 Web 上 = 0，若再加 8px，这 8px 会露出页面底色
+       *    `colors.bg`（灰），在白色搜索框上方形成一条**灰色断层**，
+       *    而其它二级页的白色栏是**直接顶到屏幕 0 处**的 ⇒ 两页视觉不一致。
+       *
+       *    原型 `20261102.html` L291：`.sbox{ padding:8px 12px; background:#fff }`
+       *    —— 8px 是 `.sbox` **自身**的上下内边距（已在 `st.sbox` 里），
+       *    不是额外的一段外边距。
+       */}
+      <View style={{ paddingTop: insets.top, backgroundColor: colors.card }}>
+        <View style={[st.sbox, { backgroundColor: colors.card }]}>
+          <View style={[st.sboxIn, { backgroundColor: colors.tint }]}>
+            <SearchIcon size={18} color={colors.t3} />
+            <TextInput
+              ref={inputRef}
+              value={keyword}
+              onChangeText={setKeyword}
+              placeholder="搜索股票代码 / 名称 / 拼音"
+              placeholderTextColor={colors.t3}
+              style={[st.input, { color: colors.t1, fontSize: FONT_SIZE.bodyLg * fontScale }]}
+              returnKeyType="search"
+            />
+            {keyword.length > 0 ? (
+              <ScalePressable onPress={() => setKeyword('')} hitSlop={8} scale={0.85}>
+                <Text style={[st.clear, { color: colors.t3 }]}>✕</Text>
+              </ScalePressable>
+            ) : null}
+          </View>
+          <FadePressable onPress={() => navigation.goBack()} hitSlop={8} style={st.ccWrap}>
+            <Text style={[st.cc, { color: colors.t2, fontSize: FONT_SIZE.bodyLg * fontScale }]}>取消</Text>
+          </FadePressable>
         </View>
       </View>
 
-      <View style={{ paddingHorizontal: 16, paddingBottom: 8 }}>
-        <Segmented options={MK_OPTIONS} value={mk} onChange={setMk} />
-      </View>
+      {/* 热门搜索 —— 原型 `.hot` */}
+      {showHot ? (
+        <View style={[st.hot, { backgroundColor: colors.card }]}>
+          <Text style={[st.hotTitle, { color: colors.t1, fontSize: FONT_SIZE.bodyLg * fontScale }]}>
+            热门搜索
+          </Text>
+          <View style={st.chips}>
+            {hotList.map((h) => (
+              <ScalePressable
+                key={h}
+                onPress={() => setKeyword(h)}
+                scale={0.94}
+                style={[st.chip, { backgroundColor: colors.tint }]}
+              >
+                <Text style={{ color: colors.t2, fontSize: FONT_SIZE.body * fontScale }}>{h}</Text>
+              </ScalePressable>
+            ))}
+          </View>
+        </View>
+      ) : null}
 
       <FlatList
         data={results}
         keyExtractor={(item) => item}
         style={st.list}
         contentContainerStyle={{ paddingBottom: insets.bottom + 16 }}
+        showsVerticalScrollIndicator={false}
         keyboardShouldPersistTaps="handled"
+        ListHeaderComponent={
+          results.length > 0 ? (
+            <View style={[st.secH, { backgroundColor: colors.card }]}>
+              <View style={st.secTitleWrap}>
+                <View style={[st.secBar, { backgroundColor: colors.ac }]} />
+                <Text style={[st.secTitle, { color: colors.t1, fontSize: FONT_SIZE.title * fontScale }]}>
+                  {showHot ? '猜你想搜' : '搜索结果'}
+                  {market ? `（${MKT_LABEL[market]}）` : ''}
+                </Text>
+              </View>
+            </View>
+          ) : undefined
+        }
         ListEmptyComponent={
           <View style={st.empty}>
             <Text style={[st.emptyText, { color: colors.t3, fontSize: FONT_SIZE.bodyLg * fontScale }]}>
@@ -84,54 +205,28 @@ export function SearchScreen() {
           </View>
         }
         renderItem={({ item }) => {
-          const q = QUOTES[item];
-          const change = q.p - q.prev;
-          const pct = (change / q.prev) * 100;
-          const dir = direction(change);
-          const c = dir === 'up' ? up : dir === 'down' ? down : colors.t3;
+          const q = ALL_QUOTES[item];
+          if (!q) return null;
           const watched = watchlist.includes(item);
-
+          /**
+           * 原型 `组件/功能页/78_搜索.html` 的搜索结果行复用 `.srow`：
+           *   `<div class="srow up" data-k="300750" onclick="openDetail('300750')">
+            *     <div class="nm"><b>宁德时代</b><small><span class="mk CN">SZ</span>300750</small></div>
+            *     <div class="p num" data-p="300750">388.61</div>
+            *     <button class="add " onclick="event.stopPropagation();toggleWatch('300750',this)">+</button>
+            *   </div>`
+           * —— 注意搜索结果行**没有** `.c` 涨跌幅色块（只有 `.p` 与 `.add` 按钮），
+           *    故这里用 `mode="hot"`（不渲染色块），并保留加自选按钮。
+           */
           return (
-            <Pressable
+            <StockRow
+              code={item}
+              mode="hot"
+              showAdd
+              watched={watched}
+              onAddWatch={() => toggleWatch(item)}
               onPress={() => navigation.navigate('Detail', { code: item })}
-              style={({ pressed }) => [
-                st.row,
-                { backgroundColor: colors.card, borderBottomColor: colors.line },
-                pressed && { opacity: 0.7 },
-              ]}
-            >
-              <View style={st.rowName}>
-                <Text style={[st.rowTitle, { color: colors.t1, fontSize: FONT_SIZE.bodyLg * fontScale }]}>
-                  {q.name}
-                </Text>
-                <Text style={[st.rowCode, { color: colors.t3, fontSize: FONT_SIZE.caption * fontScale }]}>
-                  {q.mkt} {q.code}
-                </Text>
-              </View>
-              <Text
-                style={[
-                  st.rowPrice,
-                  { color: c, fontSize: FONT_SIZE.bodyLg * fontScale, fontVariant: ['tabular-nums'] },
-                ]}
-              >
-                {fx(q.p, q.d)}
-              </Text>
-              <Text
-                style={[
-                  st.rowPct,
-                  { color: c, fontSize: FONT_SIZE.bodyLg * fontScale, fontVariant: ['tabular-nums'] },
-                ]}
-              >
-                {fmtPercent(pct)}
-              </Text>
-              <Pressable
-                onPress={() => toggleWatch(item)}
-                hitSlop={8}
-                style={[st.addBtn, { borderColor: watched ? colors.line : colors.ac }]}
-              >
-                <Text style={{ color: watched ? colors.t3 : colors.ac }}>{watched ? '✓' : '+'}</Text>
-              </Pressable>
-            </Pressable>
+            />
           );
         }}
       />
@@ -141,38 +236,87 @@ export function SearchScreen() {
 
 const st = StyleSheet.create({
   root: { flex: 1 },
-  searchBar: { paddingHorizontal: 16, paddingVertical: 10 },
-  inputWrap: {
+
+  /* `.sbox` */
+  sbox: {
     flexDirection: 'row',
     alignItems: 'center',
-    borderRadius: 20,
-    paddingHorizontal: 14,
-    height: 38,
+    gap: 10,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
   },
-  input: { flex: 1, padding: 0 },
+  sboxIn: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    borderRadius: 18,
+    height: 36,
+    paddingHorizontal: 12,
+  },
+  /**
+   * 原型 `styles.css` L15：`input{ font:inherit; border:0; outline:0; background:none }`
+   *
+   * ⚠️ RN Web 的 `TextInput` 聚焦时，浏览器 UA 默认样式会给一个**黄色 focus 环**
+   *    （用户反馈「一点击中间会有一个黄色的框架出来」）→ 必须显式清掉。
+   */
+  input: { flex: 1, padding: 0, outlineWidth: 0 },
   clear: { fontSize: 14 },
+  ccWrap: { paddingHorizontal: 2 },
+  cc: {},
+
+  /* `.hot` */
+  hot: { paddingHorizontal: 16, paddingVertical: 12 },
+  hotTitle: { marginBottom: 10 },
+  chips: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+  chip: {
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: 14,
+  },
+
+  /* `.sec-h` */
+  secH: { paddingHorizontal: 14, paddingTop: 12, paddingBottom: 8 },
+  secTitleWrap: { flexDirection: 'row', alignItems: 'center' },
+  secBar: { width: 3, borderRadius: 2, height: 16, marginRight: 9 },
+  secTitle: { fontWeight: '600' },
+
+  /* `.srow` */
   list: { flex: 1 },
   row: {
     flexDirection: 'row',
     alignItems: 'center',
-    paddingHorizontal: 16,
-    paddingVertical: 12,
-    borderBottomWidth: StyleSheet.hairlineWidth,
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+    borderBottomWidth: 1,
   },
-  rowName: { flex: 1 },
+  rowName: { flex: 1, minWidth: 0 },
   rowTitle: { fontWeight: '500' },
-  rowCode: { marginTop: 3 },
-  rowPrice: { width: 80, textAlign: 'right', fontWeight: '600' },
-  rowPct: { width: 72, textAlign: 'right' },
+  rowMeta: { flexDirection: 'row', alignItems: 'center', gap: 4, marginTop: 3 },
+  mkTag: {
+    color: '#FFFFFF',
+    fontWeight: '600',
+    lineHeight: 14,
+    paddingHorizontal: 3,
+    borderRadius: 2,
+    overflow: 'hidden',
+  },
+  rowCode: { fontVariant: ['tabular-nums'], letterSpacing: 0.2 },
+  rowPrice: {
+    width: 84,
+    textAlign: 'right',
+    fontWeight: '600',
+  },
   addBtn: {
-    width: 28,
-    height: 28,
-    borderRadius: 14,
+    width: 26,
+    height: 26,
+    borderRadius: 13,
     borderWidth: 1,
     alignItems: 'center',
     justifyContent: 'center',
-    marginLeft: 12,
+    marginLeft: 14,
   },
+
   empty: { alignItems: 'center', paddingVertical: 60 },
   emptyText: {},
 });

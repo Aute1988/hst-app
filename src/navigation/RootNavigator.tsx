@@ -1,6 +1,12 @@
-import React, { useState } from 'react';
-import { View, StyleSheet } from 'react-native';
-import { NavigationContainer, DefaultTheme, DarkTheme } from '@react-navigation/native';
+import React, { useRef, useEffect, useCallback, useState } from 'react';
+import { View, StyleSheet, Platform, Animated, useWindowDimensions } from 'react-native';
+import {
+  NavigationContainer,
+  DefaultTheme,
+  DarkTheme,
+  useNavigation,
+  type NavigationContainerRef,
+} from '@react-navigation/native';
 import { createNativeStackNavigator } from '@react-navigation/native-stack';
 import { useTheme } from '../theme/ThemeContext';
 import { BottomTabBar } from './BottomTabBar';
@@ -17,24 +23,98 @@ import { IpoScreen } from '../screens/IpoScreen';
 import { SettingsScreen } from '../screens/SettingsScreen';
 import { AccountCenterScreen } from '../screens/AccountCenterScreen';
 import { MessagesScreen } from '../screens/MessagesScreen';
+import { MyFundsScreen } from '../screens/MyFundsScreen';
+import { DepositScreen } from '../screens/DepositScreen';
+import { WithdrawScreen } from '../screens/WithdrawScreen';
+import { ConvertScreen } from '../screens/ConvertScreen';
+import { FundOrdersScreen } from '../screens/FundOrdersScreen';
+import { FeeDetailScreen } from '../screens/FeeDetailScreen';
+import { MyOrdersScreen } from '../screens/MyOrdersScreen';
+import { TradingHallScreen } from '../screens/TradingHallScreen';
+import { MarginScreen } from '../screens/MarginScreen';
+import { StrategicPlacementScreen } from '../screens/StrategicPlacementScreen';
+import { BlockTradeScreen } from '../screens/BlockTradeScreen';
+import { PrePostMarketScreen } from '../screens/PrePostMarketScreen';
+import { FundFlowScreen } from '../screens/FundFlowScreen';
+import { CustomerServiceScreen } from '../screens/CustomerServiceScreen';
+import { ActivitiesScreen } from '../screens/ActivitiesScreen';
+import { HelpCenterScreen } from '../screens/HelpCenterScreen';
+import { AuthScreen } from '../screens/AuthScreen';
+import { OpenAccountScreen } from '../screens/OpenAccountScreen';
+import { OpenLandingScreen } from '../screens/OpenLandingScreen';
+import { AboutScreen } from '../screens/AboutScreen';
+import { DocScreen } from '../screens/DocScreen';
+import { LandscapeScreen } from '../screens/LandscapeScreen';
+import { WarrantCenterScreen } from '../screens/WarrantCenterScreen';
+import { CcassScreen } from '../screens/CcassScreen';
+import { RankScreen } from '../screens/RankScreen';
+import { AdrScreen } from '../screens/AdrScreen';
+import { OtcScreen } from '../screens/OtcScreen';
+import { OptionBoardScreen } from '../screens/OptionBoardScreen';
+import { SectorScreen } from '../screens/SectorScreen';
+import { EarningsCalendarScreen } from '../screens/EarningsCalendarScreen';
+import { ChannelManageScreen } from '../screens/ChannelManageScreen';
+import { ManageWatchlistScreen } from '../screens/ManageWatchlistScreen';
+import { ArticleScreen } from '../screens/ArticleScreen';
 import { useAppStore } from '../store/useAppStore';
+import { SubScreenProvider } from '../theme/SubScreenContext';
+import { useWebDeepLink, flushDeepLink } from './webDeepLink';
+import { useSubSlide } from '../hooks/useAnimations';
 import type { RootStackParamList, MainTabKey } from './routes';
 
 const Stack = createNativeStackNavigator<RootStackParamList>();
 
+/**
+ * 一级页内容区底部留白 —— 对应原型 `样式/components.css` L534：
+ *   `.page>.scroll{ padding-bottom:12px }`
+ *
+ * ⚠️ 原型 `.pages{flex:1}` 与 `.tabbar{flex:none}` 是**同层 flex 兄弟节点**
+ *   （`components.css` L41 / L247 / L568），底栏**不覆盖**内容区，
+ *   因此内容区只需预留 12px 的常规留白，**不需要**再叠加底栏高度。
+ *
+ * 早期实现误把底栏当作浮层，预留了 58(条高)+8(下外边距)+16 = 82px，
+ * 导致市场页 / 美股页滚动到底时留白远大于原型 —— 已修正为 12。
+ */
+export const TABBAR_CONTENT_PADDING = 12;
+
 /** 5 个主 Tab 的内容区（自行渲染以控制底部栏） */
 function TabsScreen() {
-  const [tab, setTab] = useState<MainTabKey>('market');
+  /**
+   * ⚠️ 当前 Tab 的**唯一权威来源是 store**（`useAppStore.tab`）。
+   *
+   * 原型 `index.html` 的 `switchTab(t)` 是全局函数，所有页面（频道管理、
+   * `needAcct` 拦截跳转等）都能直接切 Tab；RN 没有全局导航函数，
+   * 故统一收敛到 store，页面侧调用 `setTab('open')` 即可切换。
+   */
+  const tab = useAppStore((s) => s.tab);
   const opened = useAppStore((s) => s.account.opened);
   const setStoreTab = useAppStore((s) => s.setTab);
 
-  const handleChange = (key: MainTabKey) => {
-    setTab(key);
-    setStoreTab(key);
-  };
+  const handleChange = useCallback(
+    (key: MainTabKey) => {
+      setStoreTab(key);
+    },
+    [setStoreTab],
+  );
+
+  /**
+   * 审计工具（`scripts/page-audit.mjs`）通过 `?tab=market` 直达指定主 Tab。
+   * 仅 Web 生效，生产无副作用。
+   */
+  useEffect(() => {
+    if (Platform.OS !== 'web') return;
+    const onTab = (e: Event) => {
+      const key = (e as CustomEvent<string>).detail as MainTabKey;
+      if (['market', 'watch', 'open', 'news', 'me'].includes(key)) {
+        setStoreTab(key);
+      }
+    };
+    window.addEventListener('hst:set-tab', onTab);
+    return () => window.removeEventListener('hst:set-tab', onTab);
+  }, [setStoreTab]);
 
   return (
-    <View style={st.root}>
+    <View style={st.root} testID="route-Tabs">
       <View style={st.content}>
         {tab === 'market' && <MarketScreen />}
         {tab === 'watch' && <WatchScreen />}
@@ -47,8 +127,116 @@ function TabsScreen() {
   );
 }
 
+/**
+ * 二级页包装 —— 对应原型 `push()` 动态插入的 `<div class="sub">`。
+ *
+ * 原型 `样式/components.css` L473：`.sub .blk:after{display:none}`
+ * —— 二级页容器内的 `.blk` 不显示 HUD 四角刻线。
+ *
+ * 这里统一包裹所有非 `Tabs` 路由，避免逐页传参遗漏。
+ *
+ * `testID={'route-' + routeName}` 供**代码级审计工具**（`scripts/dom-diff.mjs`）
+ * 精确定位 RN 侧页面根节点，避免把底层 Tab 页一起比对。
+ *
+ * ⚠️ **转场动效**（原型 `components.css` L260-261）：
+ *   `.sub{ transform:translateX(100%); transition:transform .28s ease }`
+ *   `.sub.in{ transform:none }`
+ * —— 二级页从**右向左覆盖**一级页（用户反馈：现在是瞬间切换）。
+ *   RN 的 `native-stack` 动画只在 iOS/Android 生效，Web 端无动画，
+ *   故这里在 Web 端用 `Animated` 手动补齐（原生端保持系统转场，避免双重动画）。
+ */
+/**
+ * 二级页包装 —— 对应原型 `push()` 动态插入的 `<div class="sub">`。
+ *
+ * ⚠️ **必须缓存组件类型**（用户需求：切换主题/字号/涨跌色时，
+ *    二级页不应重新从左边弹出来一次）。
+ *
+ * 背景：`sub(Component, name)` 每次调用都会**新建**一个函数组件。
+ * 若在 JSX 里直接写 `component={sub(SettingsScreen, 'Settings')}`，
+ * 则每次 `RootNavigator` 重渲染（切换主题 / 字号 / 涨跌色都会触发）
+ * 都会得到一个**新的组件类型** ⇒ React 认为路由组件变了
+ * ⇒ **卸载并重新挂载**整页 ⇒ `.sub` 的滑入动画重播（页面从左边弹出来）。
+ *
+ * 解决：用模块级 `Map` 按 `routeName` 缓存包装组件，
+ * 保证同一路由**永远返回同一个组件类型** ⇒ 只更新 props，不重挂载。
+ */
+const SUB_CACHE = new Map<string, { component: React.ComponentType<never>; inner: unknown }>();
+
+function sub<P extends object>(Component: React.ComponentType<P>, routeName: string) {
+  const cached = SUB_CACHE.get(routeName);
+  /**
+   * ⚠️ 同时校验内层组件的 identity ——
+   *    开发环境热更新（HMR）时组件引用会变，此时必须重建包装组件，
+   *    否则会渲染到旧版本的页面。
+   */
+  if (cached && cached.inner === Component) {
+    return cached.component as React.ComponentType<P>;
+  }
+
+  function SubScreen(props: P) {
+    const { width } = useWindowDimensions();
+    const navigation = useNavigation();
+    /** 是否已推入（Web 端用于驱动滑入动画） */
+    const [entered, setEntered] = useState(false);
+    /** 回退时是否正在播放退出动画 */
+    const [exiting, setExiting] = useState(false);
+
+    /**
+     * 组件挂载即为「推入」。
+     *
+     * 原型 `push()`：`d.classList.add('in')` → `.sub` 的 `transform` 从
+     * `translateX(100%)` 过渡到 `none`（280ms ease）。
+     */
+    useEffect(() => {
+      const t = setTimeout(() => setEntered(true), 16);
+      return () => clearTimeout(t);
+    }, []);
+
+    /**
+     * 回退动画 —— 原型 `pop()`：
+     *   `d.classList.remove('in')` → `.sub` 变回 `translateX(100%)`（向左退出）
+     *   → 300ms 后 `d.remove()`。
+     *
+     * RN 的 `native-stack` 在 Web 端会**立即**卸载被 pop 的路由，
+     * 故这里用 `beforeRemove` 拦截，先播完退出动画再真正出栈。
+     */
+    useEffect(() => {
+      if (Platform.OS !== 'web') return undefined;
+      return navigation.addListener('beforeRemove', (e) => {
+        if (exiting) return;
+        e.preventDefault();
+        setExiting(true);
+        setEntered(false);
+        setTimeout(() => navigation.dispatch(e.data.action), 300);
+      });
+    }, [exiting, navigation]);
+
+    const slide = useSubSlide(entered, width);
+
+    return (
+      <SubScreenProvider>
+        <Animated.View
+          testID={`route-${routeName}`}
+          style={[{ flex: 1 }, Platform.OS === 'web' ? slide : null]}
+        >
+          <Component {...props} />
+        </Animated.View>
+      </SubScreenProvider>
+    );
+  }
+
+  // 缓存包装组件 —— 保证同一路由的组件类型稳定（见上方说明）
+  SUB_CACHE.set(routeName, {
+    component: SubScreen as unknown as React.ComponentType<never>,
+    inner: Component,
+  });
+  return SubScreen;
+}
+
 export function RootNavigator() {
   const { colors, isDark } = useTheme();
+  const navRef = useRef<NavigationContainerRef<RootStackParamList>>(null);
+  useWebDeepLink();
 
   const navTheme = {
     ...(isDark ? DarkTheme : DefaultTheme),
@@ -63,7 +251,11 @@ export function RootNavigator() {
   };
 
   return (
-    <NavigationContainer theme={navTheme}>
+    <NavigationContainer
+      ref={navRef}
+      theme={navTheme}
+      onReady={() => flushDeepLink(navRef)}
+    >
       <Stack.Navigator
         screenOptions={{
           headerShown: false,
@@ -72,14 +264,77 @@ export function RootNavigator() {
         }}
       >
         <Stack.Screen name="Tabs" component={TabsScreen} />
-        <Stack.Screen name="Detail" component={DetailScreen} />
-        <Stack.Screen name="Search" component={SearchScreen} />
-        <Stack.Screen name="Feature" component={FeatureScreen} />
-        <Stack.Screen name="Trade" component={TradeScreen} />
-        <Stack.Screen name="Ipo" component={IpoScreen} />
-        <Stack.Screen name="Settings" component={SettingsScreen} />
-        <Stack.Screen name="AccountCenter" component={AccountCenterScreen} />
-        <Stack.Screen name="Messages" component={MessagesScreen} />
+        <Stack.Screen name="Detail" component={sub(DetailScreen, 'Detail')} />
+        <Stack.Screen name="Search" component={sub(SearchScreen, 'Search')} />
+        <Stack.Screen name="Feature" component={sub(FeatureScreen, 'Feature')} />
+        {/*
+         * `Trade` / `Auth` 在原型中是「底部弹层 `#sheet`」而非二级页 `.sub`
+         * （`index.html`: `openSheet()` → `$('#sheet').innerHTML=html`），
+         * 故不包裹 `SubScreenProvider`，保持 HUD 角标。
+         *
+         * ⚠️ `animation: 'none'` + `contentStyle` 透明：
+         *   1. 原型 `.sheet` 是 `position:absolute; bottom:0` 的**弹层**，
+         *      底层页面**仍然可见**（用户需求 14：弹窗时背景要保留「我的」页面）。
+         *      `native-stack` 的 `transparentModal` 若带 `contentStyle.backgroundColor`
+         *      会铺满一整屏，把底层页面盖住 → 必须设为 `transparent`。
+         *   2. 转场动画由页面内的 `useSheetSlide`（原型 `.sheet` transform .28s）
+         *      统一实现，避免与原生转场**双重动画**。
+         */}
+        <Stack.Screen
+          name="Trade"
+          component={TradeScreen}
+          options={{
+            presentation: 'transparentModal',
+            animation: 'none',
+            contentStyle: { backgroundColor: 'transparent' },
+          }}
+        />
+        <Stack.Screen name="Ipo" component={sub(IpoScreen, 'Ipo')} />
+        <Stack.Screen name="Settings" component={sub(SettingsScreen, 'Settings')} />
+        <Stack.Screen name="AccountCenter" component={sub(AccountCenterScreen, 'AccountCenter')} />
+        <Stack.Screen name="Messages" component={sub(MessagesScreen, 'Messages')} />
+        <Stack.Screen name="MyFunds" component={sub(MyFundsScreen, 'MyFunds')} />
+        <Stack.Screen name="Deposit" component={sub(DepositScreen, 'Deposit')} />
+        <Stack.Screen name="Withdraw" component={sub(WithdrawScreen, 'Withdraw')} />
+        <Stack.Screen name="Convert" component={sub(ConvertScreen, 'Convert')} />
+        {/* ⚠️ 用户需求 1 / 2：充值订单 / 提现订单 */}
+        <Stack.Screen name="FundOrders" component={sub(FundOrdersScreen, 'FundOrders')} />
+        <Stack.Screen name="FeeDetail" component={sub(FeeDetailScreen, 'FeeDetail')} />
+        <Stack.Screen name="MyOrders" component={sub(MyOrdersScreen, 'MyOrders')} />
+        <Stack.Screen name="TradingHall" component={sub(TradingHallScreen, 'TradingHall')} />
+        <Stack.Screen name="Margin" component={sub(MarginScreen, 'Margin')} />
+        <Stack.Screen name="StrategicPlacement" component={sub(StrategicPlacementScreen, 'StrategicPlacement')} />
+        <Stack.Screen name="BlockTrade" component={sub(BlockTradeScreen, 'BlockTrade')} />
+        <Stack.Screen name="PrePostMarket" component={sub(PrePostMarketScreen, 'PrePostMarket')} />
+        <Stack.Screen name="FundFlow" component={sub(FundFlowScreen, 'FundFlow')} />
+        <Stack.Screen name="CustomerService" component={sub(CustomerServiceScreen, 'CustomerService')} />
+        <Stack.Screen name="Activities" component={sub(ActivitiesScreen, 'Activities')} />
+        <Stack.Screen name="HelpCenter" component={sub(HelpCenterScreen, 'HelpCenter')} />
+        <Stack.Screen
+          name="Auth"
+          component={AuthScreen}
+          options={{
+            presentation: 'transparentModal',
+            animation: 'none',
+            contentStyle: { backgroundColor: 'transparent' },
+          }}
+        />
+        <Stack.Screen name="OpenAccount" component={sub(OpenAccountScreen, 'OpenAccount')} />
+        <Stack.Screen name="OpenLanding" component={sub(OpenLandingScreen, 'OpenLanding')} />
+        <Stack.Screen name="About" component={sub(AboutScreen, 'About')} />
+        <Stack.Screen name="Doc" component={sub(DocScreen, 'Doc')} />
+        <Stack.Screen name="Landscape" component={sub(LandscapeScreen, 'Landscape')} />
+        <Stack.Screen name="WarrantCenter" component={sub(WarrantCenterScreen, 'WarrantCenter')} />
+        <Stack.Screen name="Ccass" component={sub(CcassScreen, 'Ccass')} />
+        <Stack.Screen name="Rank" component={sub(RankScreen, 'Rank')} />
+        <Stack.Screen name="Adr" component={sub(AdrScreen, 'Adr')} />
+        <Stack.Screen name="Otc" component={sub(OtcScreen, 'Otc')} />
+        <Stack.Screen name="OptionBoard" component={sub(OptionBoardScreen, 'OptionBoard')} />
+        <Stack.Screen name="Sector" component={sub(SectorScreen, 'Sector')} />
+        <Stack.Screen name="EarningsCalendar" component={sub(EarningsCalendarScreen, 'EarningsCalendar')} />
+        <Stack.Screen name="ChannelManage" component={sub(ChannelManageScreen, 'ChannelManage')} />
+        <Stack.Screen name="ManageWatchlist" component={sub(ManageWatchlistScreen, 'ManageWatchlist')} />
+        <Stack.Screen name="Article" component={sub(ArticleScreen, 'Article')} />
       </Stack.Navigator>
     </NavigationContainer>
   );

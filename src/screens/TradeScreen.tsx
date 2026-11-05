@@ -1,66 +1,246 @@
-import React, { useState } from 'react';
-import { View, Text, ScrollView, Pressable, TextInput, StyleSheet } from 'react-native';
+/**
+ * 下单面板（弹层）—— 对应原型
+ *   组件/弹层/42_下单面板·A股限价.html
+ *   组件/弹层/43_下单面板·港股市价.html
+ *
+ * 原型结构（`index.html` 的 `tsRender()`）：
+ *   .ts-top   .ts-sd(买入/卖出) + .ts-ty(限价单/市价单)
+ *   .frow.ts-stk  股票行（名称+代码 / 点击切换股票 / 最新价 + 涨跌幅）
+ *   .fi  价格（输入 + .ts-step 减/加）
+ *   .fi  数量（输入 + .ts-step 减/加）
+ *   .opts.ts-q  1/4 1/3 1/2 全仓
+ *   .kvr  最大可买入 / 预估金额
+ *   .ob.num.ts-ob  十档盘口（买1 卖1 买2 卖2 …）—— 点击填入价格
+ *   .pbtn  买入/卖出
+ *   .sub2  模拟交易提示
+ *
+ * 交互（与原型 `tsSetP` / `tsStep` / `tsQty` / `tsSubmit` 完全一致）：
+ *   - 盘口点击填价；港美股点击提示「仅支持市价单」
+ *   - 市价单时点击盘口自动切回限价单（A 股）
+ *   - 价格步进：≥100 → 0.1；≥10 → 0.01；否则 0.001
+ *   - 数量步进 ±100
+ *   - 提交前校验：价格/数量 > 0、可买资金、可卖持仓
+ */
+import React, { useMemo, useState } from 'react';
+import {
+  View,
+  Text,
+  Pressable,
+  TextInput,
+  StyleSheet,
+  Modal,
+  ScrollView,
+  KeyboardAvoidingView,
+  Platform,
+  Animated,
+  useWindowDimensions,
+} from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useNavigation, useRoute, RouteProp } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { useTheme } from '../theme/ThemeContext';
-import { FONT_SIZE } from '../theme/tokens';
-import { NavBar, Block, SectionHeader, Segmented } from '../components/ui';
-import { QUOTES, MARKET_RULES } from '../data/quotes';
+import { useToast } from '../components/toast';
+import { StockPickerSheet } from '../components/StockPickerSheet';
+import { ALL_QUOTES, MARKET_RULES, findQuote } from '../data/quotes';
+import { HOLDINGS, WALLET } from '../data/funds';
 import { useAppStore } from '../store/useAppStore';
-import { fx, fmtMoney } from '../utils/format';
+import { fx, fmtMoney, fmtPercent } from '../utils/format';
+import { useLiveQuote } from '../hooks/useLiveQuotes';
+import { useFlash, useMaskFade, useSheetSlide } from '../hooks/useAnimations';
+import { ScalePressable, FadePressable } from '../components/press';
 import type { RootStackParamList } from '../navigation/routes';
 import type { MarketKey } from '../types/market';
 
 type Nav = NativeStackNavigationProp<RootStackParamList>;
 type Rt = RouteProp<RootStackParamList, 'Trade'>;
 
-const MK_OPTIONS: { label: string; value: MarketKey }[] = [
-  { label: 'A股', value: 'CN' },
-  { label: '港股', value: 'HK' },
-  { label: '美股', value: 'US' },
-];
+type OrderType = 'limit' | 'market';
+
+/**
+ * 每手股数（最小交易单位）—— 用户需求 7。
+ *   A 股 100 股 / 港股 100 股 / 美股 1 股（可零股交易）。
+ */
+const LOT_SIZE: Record<MarketKey, number> = {
+  CN: 100,
+  HK: 100,
+  US: 1,
+};
+
+/** 快捷仓位对应的资金 / 持仓占比 */
+const QUICK_FACTION: Record<string, number> = {
+  '1/4': 1 / 4,
+  '1/3': 1 / 3,
+  '1/2': 1 / 2,
+  全仓: 1,
+};
 
 export function TradeScreen() {
   const navigation = useNavigation<Nav>();
   const route = useRoute<Rt>();
   const insets = useSafeAreaInsets();
+  const { height: SCREEN_H } = useWindowDimensions();
   const { colors, fontScale, up, down } = useTheme();
+  const { showToast } = useToast();
 
-  const initial = route.params?.code ? QUOTES[route.params.code] : undefined;
+  /**
+   * ⚠️ 用 `findQuote()`：行业板块的成分股不在主行情表 `QUOTES` 里
+   *   （见 `src/data/sectorStocks.ts`），从个股详情页跳转过来时必须能取到。
+   */
+  const initial = route.params?.code ? findQuote(route.params.code) : undefined;
   const [mk, setMk] = useState<MarketKey>(initial?.mkt ?? 'CN');
   const [side, setSide] = useState<'buy' | 'sell'>(route.params?.side ?? 'buy');
-  const [code] = useState(initial?.code ?? '');
+  const [code, setCode] = useState(initial?.code ?? '');
   const [price, setPrice] = useState(initial ? String(initial.p) : '');
   const [qty, setQty] = useState('100');
-  const [orderType, setOrderType] = useState<'limit' | 'market'>(
+  const [pickerVisible, setPickerVisible] = useState(false);
+  const [orderType, setOrderType] = useState<OrderType>(
     initial && !MARKET_RULES[initial.mkt].limit ? 'market' : 'limit',
   );
 
   const addOrder = useAppStore((s) => s.addOrder);
   const logged = useAppStore((s) => s.user.logged);
+  const opened = useAppStore((s) => s.account.opened);
 
-  const q = QUOTES[code];
+  const q = findQuote(code);
   const rules = MARKET_RULES[mk];
+  const limitEnabled = rules.limit;
+  const isLimit = orderType === 'limit' && limitEnabled;
+  /**
+   * 是否「仅支持市价单」。
+   *
+   * ⚠️ 用户需求 5：**港股 / 美股去掉限价单按钮，只能市价交易**
+   *    （前端提交限价单后由后端延迟 3~10 秒撮合）。
+   *    ⇒ `MARKET_RULES` 里 HK / US 的 `limit` 为 `false`
+   *      ⇒ `marketOnly` 对港美股恒为 `true`。
+   */
+  const marketOnly = !limitEnabled;
 
-  /** 参考价：限价单用输入价，市价单用最新价 */
-  const refPrice = orderType === 'market' ? (q?.p ?? 0) : Number(price) || 0;
+  /** 实时行情（价格随行情跳动并闪烁） */
+  const live = useLiveQuote(code || '');
+  const livePrice = q ? live.p || q.p : 0;
+  const flash = useFlash(livePrice);
+
+  /** 原型 `.mask` 遮罩淡入（.25s）与 `.sheet` 滑入（.28s） */
+  const maskOpacity = useMaskFade(true, 250);
+  const slide = useSheetSlide(true, 280);
+
+  const refPrice = livePrice;
   const amount = refPrice * (Number(qty) || 0);
 
-  /** 可用资金（演示） */
-  const available = mk === 'CN' ? 3885000 : mk === 'HK' ? 1248600 : 486200;
-  /** 可卖数量（演示） */
-  const maxSellable = q ? Math.floor(available / Math.max(q.p, 1)) : 0;
+  /**
+   * ⚠️ 用户需求 7：快捷仓位（1/4 / 1/3 / 1/2 / 全仓）与「最大可买入 / 最大可卖出」
+   *   必须**按可用资金 / 持仓实时推算**，不能写死。
+   *
+   * 口径：
+   *   - 可用资金：与「我的资产」一致（`WALLET`：CNY 20,000 / HKD 25,000 / USD 3,000）
+   *   - 持仓数量：取自 `HOLDINGS`（当前标的的合计持股）
+   *   - 最小交易单位（每手）：A股 100 股 / 港股 100 股 / 美股 1 股
+   *   - 计算结果按「每手」向下取整（A股必须 100 股整数倍）
+   */
+  /** 每手股数（最小交易单位） */
+  const lotSize = LOT_SIZE[mk];
+  /** 可用资金（与资产页口径一致） */
+  const available = WALLET[mk === 'CN' ? 'CNY' : mk === 'HK' ? 'HKD' : 'USD'];
+  /** 当前标的的合计持股（可卖数量来源） */
+  const heldQty = useMemo(
+    () => HOLDINGS.filter((h) => h.code === code).reduce((sum, h) => sum + h.qty, 0),
+    [code],
+  );
 
+  /**
+   * 下单参考价
+   *
+   * ⚠️ 用户需求 5：**A 股的「限价单」也按市价成交**
+   * —— 限价模式下用户输入的价格**只作展示**，不参与计算，
+   *    提交与额度推算一律用**实时价**（`livePrice`）。
+   *    港股 / 美股没有限价入口（`isLimit` 恒为 `false`），同样是市价。
+   */
+  const tradePrice = livePrice;
+
+  /**
+   * 按「每手」向下取整的数量换算。
+   *
+   * ⚠️ 卖出时允许**一次性卖出零股**（A股允许卖出不足 1 手的余额），
+   *    所以卖出场景不做「至少 1 手」的兜底。
+   */
+  const toLot = (rawShares: number) => {
+    if (!(rawShares > 0)) return 0;
+    return Math.floor(rawShares / lotSize) * lotSize;
+  };
+
+  /** 最大可买入（股） */
+  const maxBuyQty = useMemo(() => {
+    if (!(tradePrice > 0)) return 0;
+    const n = toLot(available / tradePrice);
+    // 不足 1 手但资金足够买 1 手 → 取 1 手
+    if (n === 0 && available >= tradePrice * lotSize) return lotSize;
+    return n;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [available, tradePrice, lotSize]);
+
+  /**
+   * 最大可卖出（股）
+   * —— 持仓不足 1 手时，按实际持仓全部卖出（零股可一次性卖出）。
+   */
+  const maxSellQty = (() => {
+    const n = toLot(heldQty);
+    return n === 0 ? heldQty : n;
+  })();
+
+  const ccy = mk === 'CN' ? 'CNY' : mk === 'HK' ? 'HKD' : 'USD';
+  const sideColor = side === 'buy' ? up : down;
+
+  /** 十档盘口（原型：买1 卖1 买2 卖2 …） */
+  const book = useMemo(() => {
+    if (!q) return [];
+    const p = livePrice;
+    const bids = [0.995, 0.99, 0.985, 0.98, 0.975].map((r, i) => ({
+      label: `买${i + 1}`,
+      price: p * r,
+      vol: [60, 92, 86, 44, 24][i],
+      dir: 'bid' as const,
+    }));
+    const asks = [1, 1.005, 1.01, 1.015, 1.02].map((r, i) => ({
+      label: `卖${i + 1}`,
+      price: p * r,
+      vol: [75, 25, 43, 85, 92][i],
+      dir: 'ask' as const,
+    }));
+    return bids.flatMap((b, i) => [b, asks[i]]);
+  }, [q, livePrice]);
+
+  /** 提交（原型 `tsSubmit`） */
   const submit = () => {
     if (!logged) {
-      navigation.navigate('Feature', { name: '登录' });
+      navigation.navigate('Auth');
+      showToast('请先登录');
+      return;
+    }
+    if (!opened) {
+      showToast('请先完成开户');
       return;
     }
     if (!q) return;
-    if (!rules[orderType]) {
-      // 港股/美股仅支持市价单
-      setOrderType('market');
+    /**
+     * ⚠️ 用户需求 5：**A 股的「限价单」也按市价买入 / 卖出**
+     * —— 即使用户在限价单模式下输入了价格，提交时仍以**实时成交价**撮合，
+     *    避免因输入价与市价偏离导致资金/持仓校验失真。
+     *
+     * 港股 / 美股没有限价单入口（`MARKET_RULES[x].limit === false`），
+     *    `isLimit` 恒为 `false` ⇒ 直接走市价。
+     */
+    const p = isLimit ? livePrice : livePrice;
+    const n = Number(qty) || 0;
+    if (!(p > 0 && n > 0)) {
+      showToast('请输入正确的价格和数量');
+      return;
+    }
+    if (side === 'buy' && p * n > available) {
+      showToast(`${ccy} 可用资金不足，可前往资金存入或资金转换`);
+      return;
+    }
+    if (side === 'sell' && n > maxSellQty) {
+      showToast(`可卖数量不足（持仓 ${heldQty} 股）`);
       return;
     }
     addOrder({
@@ -68,407 +248,670 @@ export function TradeScreen() {
       name: q.name,
       market: q.mkt,
       side,
-      type: orderType,
-      price: refPrice,
-      qty: Number(qty) || 0,
-      amount,
+      type: isLimit ? 'limit' : 'market',
+      price: p,
+      qty: n,
+      amount: p * n,
     });
+    showToast(`${isLimit ? '限价单' : '市价单'} ${side === 'buy' ? '买入' : '卖出'}委托已提交，可在「我的订单」查看`);
     navigation.goBack();
   };
 
-  const quickQty = (ratio: number) => {
-    const max = side === 'buy' ? Math.floor(available / Math.max(refPrice, 1)) : maxSellable;
-    setQty(String(Math.floor((max * ratio) / 100) * 100));
+  /**
+   * 快捷仓位（原型 `.ts-q`）—— 用户需求 7：**按可用资金 / 持仓实时推算**。
+   *
+   *   买入：`数量 = floor(可用资金 × 占比 ÷ 价格 ÷ 每手) × 每手`
+   *   卖出：`数量 = floor(持仓 × 占比 ÷ 每手) × 每手`
+   *
+   * ⚠️ 旧实现是**写死值**（A 股恒为 0、港股恒为 100/200），
+   *    导致用户「有 2 万可用资金却算不出数量」⇒ 已改为实时推算。
+   */
+  const quickQty = (label: string) => {
+    const frac = QUICK_FACTION[label] ?? 1;
+    if (side === 'buy') {
+      const budget = available * frac;
+      let n = toLot(budget / (tradePrice || 0));
+      // 不足 1 手但该份额的钱够买 1 手 → 取 1 手
+      if (n === 0 && budget >= tradePrice * lotSize) n = lotSize;
+      setQty(String(n));
+    } else {
+      const n = toLot(heldQty * frac);
+      setQty(String(n === 0 && heldQty > 0 ? heldQty : n));
+    }
   };
 
+  /** 价格步进（原型 `tsStep`） */
+  const stepPrice = (delta: number) => {
+    if (!isLimit) return;
+    const p = livePrice;
+    const st = p >= 100 ? 0.1 : p >= 10 ? 0.01 : 0.001;
+    const next = Math.max(st, (Number(price) || p) + delta * st);
+    setPrice(next.toFixed(q?.d ?? 2));
+  };
+
+  /**
+   * 数量步进（原型 `tsQty`）
+   *
+   * ⚠️ 用户需求 7：步进单位跟随「每手」——
+   *    A 股 / 港股 100 股一档，美股 1 股一档；
+   *    且不能超过「最大可买入 / 可卖出」。
+   *
+   * `delta` 表示「几档」（±1），实际步长 = `delta × 每手`。
+   */
+  const stepQty = (delta: number) => {
+    const cap = side === 'buy' ? maxBuyQty : maxSellQty;
+    const step = lotSize * Math.abs(delta);
+    const cur = Number(qty) || 0;
+    const next = Math.min(Math.max(0, cur + (delta > 0 ? step : -step)), cap);
+    setQty(String(next));
+  };
+
+  /** 点击盘口填价（原型 `tsSetP`） */
+  const setPriceFromBook = (v: number) => {
+    if (marketOnly) {
+      showToast('港股、美股仅支持市价单');
+      return;
+    }
+    if (!isLimit) setOrderType('limit');
+    setPrice(v.toFixed(q?.d ?? 2));
+  };
   return (
-    <View style={[st.root, { backgroundColor: colors.bg }]}>
-      <View style={{ paddingTop: insets.top }}>
-        <NavBar title="下单" onBack={() => navigation.goBack()} />
-      </View>
-
-      <ScrollView
-        style={st.scroll}
-        contentContainerStyle={{ paddingBottom: insets.bottom + 90 }}
-        showsVerticalScrollIndicator={false}
-        keyboardShouldPersistTaps="handled"
-      >
-        {/* 买 / 卖 */}
-        <View style={[st.sideRow, { backgroundColor: colors.card }]}>
-          {(['buy', 'sell'] as const).map((s) => {
-            const active = s === side;
-            const c = s === 'buy' ? up : down;
-            return (
-              <Pressable
-                key={s}
-                onPress={() => setSide(s)}
-                style={[
-                  st.sideItem,
-                  { borderBottomWidth: 2, borderBottomColor: active ? c : 'transparent' },
-                ]}
-              >
-                <Text
-                  style={[
-                    st.sideText,
-                    {
-                      color: active ? c : colors.t3,
-                      fontSize: FONT_SIZE.title * fontScale,
-                      fontWeight: active ? '600' : '400',
-                    },
-                  ]}
-                >
-                  {s === 'buy' ? '买入' : '卖出'}
-                </Text>
-              </Pressable>
-            );
-          })}
-        </View>
-
-        {/* 市场切换 */}
-        <Block>
-          <SectionHeader title="市场" />
-          <View style={{ paddingHorizontal: 16, paddingBottom: 12 }}>
-            <Segmented options={MK_OPTIONS} value={mk} onChange={setMk} />
-          </View>
-
-          {/* 订单类型 */}
-          <View style={st.fieldRow}>
-            <Text style={[st.fieldLabel, { color: colors.t3, fontSize: FONT_SIZE.bodyLg * fontScale }]}>
-              订单类型
-            </Text>
-            <View style={st.typeRow}>
-              {(['limit', 'market'] as const).map((t) => {
-                const enabled = rules[t];
-                const active = orderType === t;
-                return (
-                  <Pressable
-                    key={t}
-                    disabled={!enabled}
-                    onPress={() => setOrderType(t)}
-                    style={[
-                      st.typeChip,
-                      {
-                        borderColor: active ? colors.ac : colors.line,
-                        backgroundColor: active ? colors.tint : 'transparent',
-                        opacity: enabled ? 1 : 0.4,
-                      },
-                    ]}
-                  >
-                    <Text
-                      style={{
-                        color: active ? colors.ac : colors.t3,
-                        fontSize: FONT_SIZE.body * fontScale,
-                      }}
-                    >
-                      {t === 'limit' ? '限价单' : '市价单'}
-                    </Text>
-                  </Pressable>
-                );
-              })}
-            </View>
-          </View>
-
-          {/* 股票 */}
-          <Pressable
-            onPress={() => navigation.navigate('Search')}
-            style={[st.fieldRow, { borderBottomColor: colors.line }]}
-          >
-            <Text style={[st.fieldLabel, { color: colors.t3, fontSize: FONT_SIZE.bodyLg * fontScale }]}>
-              股票
-            </Text>
-            <View style={st.fieldValueWrap}>
-              <Text
-                style={[
-                  st.fieldValue,
-                  { color: q ? colors.t1 : colors.t3, fontSize: FONT_SIZE.bodyLg * fontScale },
-                ]}
-              >
-                {q ? `${q.name} ${q.code}` : '请选择'}
-              </Text>
-              <Text style={{ color: colors.t3 }}>›</Text>
-            </View>
-          </Pressable>
-
-          {/* 价格 */}
-          <View style={[st.fieldRow, { borderBottomColor: colors.line }]}>
-            <Text style={[st.fieldLabel, { color: colors.t3, fontSize: FONT_SIZE.bodyLg * fontScale }]}>
-              价格
-            </Text>
-            {rules.limit ? (
-              <TextInput
-                value={price}
-                onChangeText={setPrice}
-                keyboardType="decimal-pad"
-                style={[
-                  st.input,
-                  { color: colors.t1, fontSize: FONT_SIZE.bodyLg * fontScale },
-                ]}
-                placeholder="0.00"
-                placeholderTextColor={colors.t3}
-              />
-            ) : (
-              <Text style={[st.fieldValue, { color: colors.t3, fontSize: FONT_SIZE.body * fontScale }]}>
-                以市价成交 · 参考价 {q ? fx(q.p, q.d) : '-'}
-              </Text>
-            )}
-          </View>
-
-          {/* 数量 */}
-          <View style={[st.fieldRow, { borderBottomColor: colors.line }]}>
-            <Text style={[st.fieldLabel, { color: colors.t3, fontSize: FONT_SIZE.bodyLg * fontScale }]}>
-              数量
-            </Text>
-            <View style={st.qtyRow}>
-              <Pressable
-                onPress={() => setQty(String(Math.max(0, (Number(qty) || 0) - 100)))}
-                style={[st.qtyBtn, { borderColor: colors.line }]}
-              >
-                <Text style={{ color: colors.t1 }}>−</Text>
-              </Pressable>
-              <TextInput
-                value={qty}
-                onChangeText={setQty}
-                keyboardType="number-pad"
-                style={[
-                  st.qtyInput,
-                  { color: colors.t1, fontSize: FONT_SIZE.bodyLg * fontScale },
-                ]}
-              />
-              <Pressable
-                onPress={() => setQty(String((Number(qty) || 0) + 100))}
-                style={[st.qtyBtn, { borderColor: colors.line }]}
-              >
-                <Text style={{ color: colors.t1 }}>+</Text>
-              </Pressable>
-            </View>
-          </View>
-
-          {/* 快捷比例 */}
-          <View style={st.quickRow}>
-            {[
-              { label: '1/4', ratio: 0.25 },
-              { label: '1/3', ratio: 1 / 3 },
-              { label: '1/2', ratio: 0.5 },
-              { label: '全仓', ratio: 1 },
-            ].map((r) => (
-              <Pressable
-                key={r.label}
-                onPress={() => quickQty(r.ratio)}
-                style={[st.quickChip, { borderColor: colors.line }]}
-              >
-                <Text style={[st.quickChipText, { color: colors.t3, fontSize: FONT_SIZE.body * fontScale }]}>
-                  {r.label}
-                </Text>
-              </Pressable>
-            ))}
-          </View>
-        </Block>
-
-        {/* 可买 / 可卖 / 预估金额 */}
-        <Block>
-          <View style={st.infoRow}>
-            <Text style={[st.infoLabel, { color: colors.t3, fontSize: FONT_SIZE.body * fontScale }]}>
-              最大可{side === 'buy' ? '买' : '卖'}
-            </Text>
-            <Text style={[st.infoValue, { color: colors.t1, fontSize: FONT_SIZE.body * fontScale }]}>
-              {side === 'buy'
-                ? `${fmtMoney(Math.floor(available / Math.max(refPrice, 1)))} 股`
-                : `${maxSellable} 股`}
-            </Text>
-          </View>
-          <View style={st.infoRow}>
-            <Text style={[st.infoLabel, { color: colors.t3, fontSize: FONT_SIZE.body * fontScale }]}>
-              预估金额
-            </Text>
-            <Text
+    <Modal transparent animationType="none" visible onRequestClose={() => navigation.goBack()}>
+      <View style={s.mask}>
+        {/* 原型 `.mask { opacity: 0 → 1; transition: .25s }` */}
+        <Animated.View style={[StyleSheet.absoluteFill, { opacity: maskOpacity }]}>
+          <Pressable style={s.maskFill} onPress={() => navigation.goBack()} />
+        </Animated.View>
+        <KeyboardAvoidingView
+          behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+          /**
+           * ⚠️ 用户需求 5：买卖面板**贴紧底部**。
+           *   `KeyboardAvoidingView` 必须是 `flex: 1` 且底对齐，
+           *   否则弹层会垂直居中（底部留出大片空白）。
+           */
+          style={s.wrap}
+          pointerEvents="box-none"
+        >
+          {/* 原型 `.sheet { transform: translateY(100%) → 0; transition: transform .28s }` */}
+          <Animated.View style={[s.sheetWrap, slide]}>
+            <View
               style={[
-                st.infoValue,
-                { color: colors.t1, fontSize: FONT_SIZE.bodyLg * fontScale, fontWeight: '600' },
+                s.sheet,
+                {
+                  backgroundColor: colors.card,
+                  /**
+                   * ⚠️ 用户需求 5：买卖面板要**贴紧底部** ⇒ 弹层自身不再留底部内边距，
+                   *   底部的安全区留白交给「买入 / 卖出」按钮容器处理。
+                   *
+                   * ⚠️ `maxHeight` **不能**写成百分比：
+                   *    百分比会相对父容器（`sheetWrap`）的高度解析，
+                   *    而 `sheetWrap` 自身高度又由内容决定 ⇒ 循环依赖，
+                   *    导致面板被垂直居中、底部留空。
+                   * ⇒ 改用绝对高度上限（视口的 88%）。
+                   */
+                  paddingBottom: 0,
+                  maxHeight: Math.round(SCREEN_H * 0.88),
+                },
               ]}
             >
-              {fmtMoney(amount)}
-            </Text>
-          </View>
-          <View style={st.infoRow}>
-            <Text style={[st.infoLabel, { color: colors.t3, fontSize: FONT_SIZE.body * fontScale }]}>
-              可用资金
-            </Text>
-            <Text style={[st.infoValue, { color: colors.t1, fontSize: FONT_SIZE.body * fontScale }]}>
-              {fmtMoney(available)}
-            </Text>
-          </View>
-        </Block>
+            <ScrollView
+              showsVerticalScrollIndicator={false}
+              keyboardShouldPersistTaps="handled"
+            >
+              <View style={s.inner}>
+                {/* .ts-top */}
+                <View style={s.tsTop}>
+                  <View style={s.tsSd}>
+                    {(['buy', 'sell'] as const).map((sd) => {
+                      const active = sd === side;
+                      return (
+                        <ScalePressable
+                          key={sd}
+                          onPress={() => setSide(sd)}
+                          scale={0.96}
+                          style={[
+                            s.tsSdItem,
+                            {
+                              backgroundColor: active
+                                ? sd === 'buy'
+                                  ? up
+                                  : down
+                                : colors.isDark
+                                  ? '#18223A'
+                                  : '#F1F3F7',
+                            },
+                          ]}
+                        >
+                          <Text
+                            style={{
+                              color: active ? '#FFFFFF' : colors.t2,
+                              fontSize: 13 * fontScale,
+                              fontWeight: '500',
+                            }}
+                          >
+                            {sd === 'buy' ? '买入' : '卖出'}
+                          </Text>
+                        </ScalePressable>
+                      );
+                    })}
+                  </View>
 
-        {/* 五档盘口 */}
-        {q && (
-          <Block>
-            <SectionHeader title="五档盘口" />
-            <View style={st.orderBook}>
-              {[
-                { label: '卖五', price: q.p * 1.03, vol: 1200 },
-                { label: '卖四', price: q.p * 1.02, vol: 860 },
-                { label: '卖三', price: q.p * 1.01, vol: 2400 },
-                { label: '卖二', price: q.p * 1.005, vol: 540 },
-                { label: '卖一', price: q.p, vol: 1890 },
-              ].map((l) => (
-                <View key={l.label} style={st.bookRow}>
-                  <Text style={[st.bookLabel, { color: down, fontSize: FONT_SIZE.body * fontScale }]}>
-                    {l.label}
-                  </Text>
-                  <Text style={[st.bookPrice, { color: down, fontSize: FONT_SIZE.body * fontScale }]}>
-                    {fx(l.price, q.d)}
-                  </Text>
-                  <Text style={[st.bookVol, { color: colors.t3, fontSize: FONT_SIZE.caption * fontScale }]}>
-                    {l.vol}
-                  </Text>
+                  <View style={s.tsTy}>
+                    {/**
+                     * ⚠️ 用户需求 5：
+                     *   - **A 股**：渲染「限价单 / 市价单」两个胶囊（可切换），
+                     *     但限价单**也按市价成交**（提交时用实时价）。
+                     *   - **港股 / 美股**：**去掉「限价单」按钮**，只渲染「市价单」
+                     *     （前端提交限价单后由后端延迟 3~10 秒撮合）。
+                     *
+                     * `limitEnabled` 来自 `MARKET_RULES[mk].limit`：
+                     *   A 股 `true`，港股 / 美股 `false`。
+                     */}
+                    {(limitEnabled ? (['limit', 'market'] as const) : (['market'] as const)).map((t) => {
+                      const enabled = t === 'market' ? true : limitEnabled;
+                      const active = t === 'market' ? !isLimit : isLimit;
+                      return (
+                        <ScalePressable
+                          key={t}
+                          disabled={!enabled}
+                          onPress={() => setOrderType(t)}
+                          scale={0.96}
+                          accessibilityRole="tab"
+                          accessibilityLabel={t === 'limit' ? '限价单' : '市价单'}
+                          style={[
+                            s.tsTyItem,
+                            {
+                              backgroundColor: active ? colors.ac : colors.isDark ? '#18223A' : '#F1F3F7',
+                              /**
+                               * ⚠️ 用户反馈「限价单和市价单无法切换」——
+                               *    实测功能是通的（点击后激活态互换、价格框变只读），
+                               *    但**视觉反馈太弱**：原型激活态是深灰底白字，
+                               *    在白底页面上与未选中的浅灰区分不明显，
+                               *    用户以为没切换。
+                               * ⇒ 激活态额外加一圈**主题色描边**，强化「已选中」的观感。
+                               */
+                              borderColor: active ? colors.ac : 'transparent',
+                              borderWidth: active ? 1.5 : 0,
+                              opacity: enabled ? 1 : 0.4,
+                            },
+                          ]}
+                        >
+                          <Text
+                            style={{
+                              color: active ? '#FFFFFF' : colors.t2,
+                              fontSize: 13 * fontScale,
+                              fontWeight: active ? '600' : '500',
+                            }}
+                          >
+                            {t === 'limit' ? '限价单' : '市价单'}
+                          </Text>
+                        </ScalePressable>
+                      );
+                    })}
+                  </View>
                 </View>
-              ))}
-              <View style={[st.bookRow, { borderTopColor: colors.line, borderTopWidth: StyleSheet.hairlineWidth }]}>
-                <Text style={[st.bookLabel, { color: colors.t1, fontSize: FONT_SIZE.body * fontScale }]}>
-                  现价
-                </Text>
-                <Text style={[st.bookPrice, { color: colors.t1, fontSize: FONT_SIZE.body * fontScale }]}>
-                  {fx(q.p, q.d)}
-                </Text>
-                <Text />
+
+                {/* .frow.ts-stk */}
+                <ScalePressable
+                  onPress={() => setPickerVisible(true)}
+                  scale={0.99}
+                  translateY={1}
+                  style={[s.tsStk, { borderTopColor: colors.line }]}
+                >
+                  <View style={s.nm}>
+                    <Text style={{ color: colors.t1, fontSize: 14 * fontScale, fontWeight: '500' }}>
+                      {q ? q.name : '点击选择股票'}{' '}
+                      {q ? (
+                        <Text style={{ color: colors.t3, fontSize: 11 * fontScale }}>
+                          {q.code}
+                        </Text>
+                      ) : null}
+                    </Text>
+                    <Text style={{ color: colors.t3, fontSize: 11 * fontScale }}>点击切换股票</Text>
+                  </View>
+                  {q ? (
+                    <View style={s.fr}>
+                      <Animated.Text
+                        style={{
+                          color: live.dir === 'up' ? up : live.dir === 'down' ? down : colors.t3,
+                          fontSize: 13 * fontScale,
+                          fontWeight: '600',
+                          opacity: flash,
+                        }}
+                      >
+                        {fx(livePrice, q.d)}
+                      </Animated.Text>
+                      <Text
+                        style={{
+                          color: live.dir === 'up' ? up : live.dir === 'down' ? down : colors.t3,
+                          fontSize: 10.5 * fontScale,
+                        }}
+                      >
+                        {fmtPercent(live.pct)}
+                      </Text>
+                    </View>
+                  ) : null}
+                </ScalePressable>
+
+                {/* .fi 价格 */}
+                <View style={[s.fi, { borderBottomColor: colors.line }]}>
+                  <Text style={[s.fiLabel, { color: colors.t1, fontSize: 14.5 * fontScale }]}>价格</Text>
+                  <TextInput
+                    value={isLimit ? price : ''}
+                    onChangeText={setPrice}
+                    editable={isLimit}
+                    keyboardType="decimal-pad"
+                    placeholder={`以市价成交 · 参考 ${q ? fx(livePrice, q.d) : '-'}`}
+                    placeholderTextColor={colors.t3}
+                    style={[
+                      s.fiInput,
+                      { color: colors.t1, fontSize: 14.5 * fontScale },
+                    ]}
+                  />
+                  {isLimit ? (
+                    <View style={s.tsStep}>
+                      <ScalePressable
+                        onPress={() => stepPrice(-1)}
+                        scale={0.92}
+                        style={[s.stepBtn, { backgroundColor: colors.isDark ? '#18223A' : '#F1F3F7' }]}
+                      >
+                        <Text style={{ color: colors.t2, fontSize: 16 * fontScale }}>−</Text>
+                      </ScalePressable>
+                      <ScalePressable
+                        onPress={() => stepPrice(1)}
+                        scale={0.92}
+                        style={[s.stepBtn, { backgroundColor: colors.isDark ? '#18223A' : '#F1F3F7' }]}
+                      >
+                        <Text style={{ color: colors.t2, fontSize: 16 * fontScale }}>+</Text>
+                      </ScalePressable>
+                    </View>
+                  ) : null}
+                </View>
+
+                {/* .fi 数量 */}
+                <View style={[s.fi, { borderBottomColor: colors.line }]}>
+                  <Text style={[s.fiLabel, { color: colors.t1, fontSize: 14.5 * fontScale }]}>数量</Text>
+                  <TextInput
+                    value={qty}
+                    onChangeText={setQty}
+                    keyboardType="number-pad"
+                    style={[
+                      s.fiInput,
+                      { color: colors.t1, fontSize: 14.5 * fontScale },
+                    ]}
+                  />
+                  <View style={s.tsStep}>
+                    <ScalePressable
+                      onPress={() => stepQty(-1)}
+                      scale={0.92}
+                      style={[s.stepBtn, { backgroundColor: colors.isDark ? '#18223A' : '#F1F3F7' }]}
+                    >
+                      <Text style={{ color: colors.t2, fontSize: 16 * fontScale }}>−</Text>
+                    </ScalePressable>
+                    <ScalePressable
+                      onPress={() => stepQty(1)}
+                      scale={0.92}
+                      style={[s.stepBtn, { backgroundColor: colors.isDark ? '#18223A' : '#F1F3F7' }]}
+                    >
+                      <Text style={{ color: colors.t2, fontSize: 16 * fontScale }}>+</Text>
+                    </ScalePressable>
+                  </View>
+                </View>
+
+                {/* .opts.ts-q */}
+                <View style={s.tsQ}>
+                  {['1/4', '1/3', '1/2', '全仓'].map((r) => (
+                    <ScalePressable
+                      key={r}
+                      onPress={() => quickQty(r)}
+                      scale={0.96}
+                      style={[
+                        s.chip,
+                        { backgroundColor: colors.isDark ? '#18223A' : '#F1F3F7' },
+                      ]}
+                    >
+                      <Text style={{ color: colors.t1, fontSize: 12.5 * fontScale }}>{r}</Text>
+                    </ScalePressable>
+                  ))}
+                </View>
+
+                {/* .kvr */}
+                <View style={s.kvWrap}>
+                  <View style={s.kvr}>
+                    {/**
+                     * 原型 `components.css` L226-227（`.kvr`）：
+                     *   `<div class="kvr"><b>最大可买入</b><span class="num">0 股（CNY 可用 20,000.00）</span></div>`
+                     * `.kvr>b` 弱色 `#98A1B2`、值右对齐。
+                     *
+                     * ⚠️ 用户需求 7：数值改为**按可用资金 / 持仓实时推算**
+                     *   （旧实现写死 `0 股`，用户有 2 万却看不到正确数量）。
+                     */}
+                    <Text style={{ color: '#98A1B2', fontSize: 12.5 * fontScale }}>
+                      最大可{side === 'buy' ? '买入' : '卖出'}
+                    </Text>
+                    <Text style={{ color: colors.t1, fontSize: 12.5 * fontScale, textAlign: 'right' }}>
+                      {side === 'buy'
+                        ? `${maxBuyQty.toLocaleString('en-US')} 股（${ccy} 可用 ${fmtMoney(available)}）`
+                        : `${maxSellQty.toLocaleString('en-US')} 股（持仓）`}
+                    </Text>
+                  </View>
+                  <View style={s.kvr}>
+                    <Text style={{ color: colors.t3, fontSize: 12.5 * fontScale }}>预估金额</Text>
+                    <Text style={{ color: colors.t1, fontSize: 12.5 * fontScale, textAlign: 'right' }}>
+                      {amount > 0 ? `${fmtMoney(amount)} ${ccy}` : '--'}
+                    </Text>
+                  </View>
+                </View>
+
+                {/* .ob.num.ts-ob */}
+                {book.length > 0 && (
+                  <View
+                    style={[
+                      s.tsOb,
+                      { backgroundColor: colors.isDark ? '#121B30' : '#F7F8FA' },
+                    ]}
+                  >
+                    {/**
+                     * ⚠️ 原型结构（`样式/components.css`）：
+                     * ```
+                     * .ts-ob{ grid-template-columns:1fr 1fr; gap:0 14px }
+                     * ```
+                     * DOM 顺序为 买1, 卖1, 买2, 卖2 …（网格按行填充），
+                     * 视觉上 = **左列买盘 5 档 / 右列卖盘 5 档**。
+                     *
+                     * ⚠️ RN 没有 CSS Grid；用 `flexDirection:'row' + flexWrap:'wrap'`
+                     *    + 百分比宽度模拟，实测在 RNW 下 **wrap 不生效**
+                     *    （10 格全部纵向排列，left 全为 32）。
+                     * ⇒ 改为**显式两列**：`tsObRow` 内放两个 `tsObCol`（各 flex:1，
+                     *    columnGap 14px），每列纵向排 5 格 —— 与原型 1fr 1fr 完全等价。
+                     */}
+                    <View style={s.tsObRow}>
+                      {[0, 1].map((col) => (
+                        <View key={col} style={s.tsObCol}>
+                          {book
+                            .filter((_, i) => i % 2 === col)
+                            .map((b) => (
+                              <FadePressable
+                                key={b.label}
+                                onPress={() => setPriceFromBook(b.price)}
+                                style={s.obCell}
+                              >
+                                {/**
+                                 * ⚠️ 原型 `.ob div{ display:flex; justify-content:space-between }`，
+                                 *    其内是三个 `<span>`（买1 / 价格 / 60k）。
+                                 *
+                                 * ⚠️ RNW 的坑：多个 `<Text>` 直接放在同一个 View 里时，
+                                 *    会被**合并成单个匿名文本节点**（实测 fl:1 1 0%、w=150、h=57），
+                                 *    导致「档位 / 价格 / 量」三段文字挤在一起、互相重叠。
+                                 * ⇒ 必须用一层 **View** 包住，让 3 个 Text 成为
+                                 *    独立的 flex item，space-between 才会生效。
+                                 */}
+                                <View style={s.obRow}>
+                                  <Text
+                                    style={[
+                                      s.obLabel,
+                                      { color: b.dir === 'bid' ? up : down, fontSize: 12.5 * fontScale },
+                                    ]}
+                                  >
+                                    {b.label}
+                                  </Text>
+                                  <Text
+                                    style={[
+                                      s.obPrice,
+                                      { color: b.dir === 'bid' ? up : down, fontSize: 12.5 * fontScale },
+                                    ]}
+                                  >
+                                    {fx(b.price, q!.d)}
+                                  </Text>
+                                  <Text
+                                    style={[
+                                      s.obVol,
+                                      { color: b.dir === 'bid' ? up : down, fontSize: 12.5 * fontScale },
+                                    ]}
+                                  >
+                                    {b.vol}k
+                                  </Text>
+                                </View>
+                              </FadePressable>
+                            ))}
+                        </View>
+                      ))}
+                    </View>
+                  </View>
+                )}
               </View>
-              {[
-                { label: '买一', price: q.p * 0.995, vol: 1420 },
-                { label: '买二', price: q.p * 0.99, vol: 660 },
-                { label: '买三', price: q.p * 0.985, vol: 2100 },
-                { label: '买四', price: q.p * 0.98, vol: 380 },
-                { label: '买五', price: q.p * 0.975, vol: 920 },
-              ].map((l) => (
-                <View key={l.label} style={st.bookRow}>
-                  <Text style={[st.bookLabel, { color: up, fontSize: FONT_SIZE.body * fontScale }]}>
-                    {l.label}
-                  </Text>
-                  <Text style={[st.bookPrice, { color: up, fontSize: FONT_SIZE.body * fontScale }]}>
-                    {fx(l.price, q.d)}
-                  </Text>
-                  <Text style={[st.bookVol, { color: colors.t3, fontSize: FONT_SIZE.caption * fontScale }]}>
-                    {l.vol}
-                  </Text>
-                </View>
-              ))}
-            </View>
-          </Block>
-        )}
-      </ScrollView>
+            </ScrollView>
 
-      {/* 提交按钮（位于盘口下方） */}
-      <View
-        style={[
-          st.submitBar,
-          { backgroundColor: colors.card, borderTopColor: colors.line, paddingBottom: insets.bottom },
-        ]}
-      >
-        <View style={{ flex: 1 }}>
-          <Text style={[st.submitLabel, { color: colors.t3, fontSize: FONT_SIZE.caption * fontScale }]}>
-            {side === 'buy' ? '买入' : '卖出'} {qty || 0} 股
-          </Text>
-          <Text
-            style={[
-              st.submitAmount,
-              { color: colors.t1, fontSize: FONT_SIZE.title * fontScale },
-            ]}
-          >
-            {fmtMoney(amount)}
-          </Text>
-        </View>
-        <Pressable
-          onPress={submit}
-          style={({ pressed }) => [
-            st.submitBtn,
-            { backgroundColor: side === 'buy' ? up : down },
-            pressed && { opacity: 0.85 },
-          ]}
+            {/**
+             * ⚠️ 用户需求 5：买卖按钮**贴紧底部**
+             *   —— 从滚动区移出，固定在弹层底部，
+             *      底部安全区（`insets.bottom`）作为按钮容器的 padding。
+             */}
+            <View
+              style={[
+                s.dock,
+                { paddingBottom: insets.bottom + 12, backgroundColor: colors.card },
+              ]}
+            >
+              <ScalePressable
+                onPress={submit}
+                scale={0.97}
+                duration={120}
+                style={[s.pbtn, { backgroundColor: sideColor }]}
+              >
+                <Text style={s.pbtnText}>
+                  {side === 'buy' ? '买入' : '卖出'} {q ? q.name : ''}
+                </Text>
+              </ScalePressable>
+            </View>
+          </View>
+          </Animated.View>
+        </KeyboardAvoidingView>
+
+        {/* 选择股票弹层 */}
+        <Modal
+          visible={pickerVisible}
+          transparent
+          animationType="none"
+          onRequestClose={() => setPickerVisible(false)}
         >
-          <Text style={[st.submitBtnText, { color: '#FFFFFF' }]}>
-            {side === 'buy' ? '买入' : '卖出'}
-          </Text>
-        </Pressable>
+          <View style={s.mask}>
+            <Pressable style={s.maskFill} onPress={() => setPickerVisible(false)} />
+            <KeyboardAvoidingView
+              behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+              style={[s.wrap, { maxHeight: '92%' }]}
+            >
+              <StockPickerSheet
+                visible
+                onClose={() => setPickerVisible(false)}
+                selected={code}
+                bottomInset={insets.bottom}
+                onSelect={(c) => {
+                  const picked = ALL_QUOTES[c];
+                  setMk(picked.mkt);
+                  setCode(c);
+                  setPrice(String(picked.p));
+                  if (!MARKET_RULES[picked.mkt].limit) setOrderType('market');
+                }}
+              />
+            </KeyboardAvoidingView>
+          </View>
+        </Modal>
       </View>
-    </View>
+    </Modal>
   );
 }
 
-const st = StyleSheet.create({
-  root: { flex: 1 },
-  scroll: { flex: 1 },
-  sideRow: { flexDirection: 'row', marginTop: 8 },
-  sideItem: { flex: 1, alignItems: 'center', paddingVertical: 12 },
-  sideText: {},
-  fieldRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    paddingHorizontal: 16,
-    paddingVertical: 13,
-    borderBottomWidth: StyleSheet.hairlineWidth,
-  },
-  fieldLabel: {},
-  fieldValueWrap: { flexDirection: 'row', alignItems: 'center', gap: 8 },
-  fieldValue: {},
-  input: { flex: 1, textAlign: 'right', padding: 0 },
-  typeRow: { flexDirection: 'row', gap: 8 },
-  typeChip: {
-    paddingHorizontal: 12,
-    paddingVertical: 5,
-    borderRadius: 4,
-    borderWidth: 1,
-  },
-  qtyRow: { flexDirection: 'row', alignItems: 'center', gap: 10 },
-  qtyBtn: {
-    width: 30,
-    height: 30,
-    borderRadius: 15,
-    borderWidth: 1,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  qtyInput: { width: 80, textAlign: 'center', padding: 0 },
-  quickRow: { flexDirection: 'row', gap: 10, padding: 16 },
-  quickChip: {
-    flex: 1,
-    alignItems: 'center',
-    paddingVertical: 7,
-    borderRadius: 4,
-    borderWidth: 1,
-  },
-  quickChipText: {},
-  infoRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    paddingHorizontal: 16,
-    paddingVertical: 9,
-  },
-  infoLabel: {},
-  infoValue: {},
-  orderBook: { paddingHorizontal: 16, paddingBottom: 16 },
-  bookRow: { flexDirection: 'row', alignItems: 'center', paddingVertical: 4 },
-  bookLabel: { width: 50 },
-  bookPrice: { flex: 1, textAlign: 'right' },
-  bookVol: { width: 60, textAlign: 'right' },
-  submitBar: {
+const s = StyleSheet.create({
+  mask: { flex: 1, justifyContent: 'flex-end' },
+  maskFill: {
     position: 'absolute',
+    top: 0,
     left: 0,
     right: 0,
     bottom: 0,
+    backgroundColor: 'rgba(0,0,0,0.45)',
+  },
+  /**
+   * ⚠️ 用户需求 5：买卖面板**贴紧底部**。
+   *
+   * ⚠️ RNW 的 `flex: 1` 简写会被编译成 `flex: 0 0 auto`
+   *    （实测 `getComputedStyle` 得到 `flex: 0 0 auto`），
+   *    导致容器高度塌陷、弹层被垂直居中 ⇒ 这里显式写三个 flex 属性。
+   */
+  wrap: {
+    width: '100%',
+    flexGrow: 1,
+    flexShrink: 1,
+    flexBasis: 0,
+    justifyContent: 'flex-end',
+  },
+  sheet: {
+    borderTopLeftRadius: 16,
+    borderTopRightRadius: 16,
+    paddingHorizontal: 20,
+    paddingTop: 18,
+  },
+  /**
+   * 弹层容器 —— 用户需求 5：买卖面板**贴紧底部**。
+   *   父容器 `s.wrap` 是 `flex:1 + justifyContent:'flex-end'`，
+   *   这里只需 `width:'100%'` 即可被压到屏幕底边。
+   */
+  sheetWrap: { width: '100%' },
+  inner: { paddingBottom: 4 },
+
+  /* .ts-top */
+  tsTop: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginBottom: 6,
+  },
+  tsSd: { flexDirection: 'row', gap: 6 },
+  tsSdItem: {
+    paddingHorizontal: 16,
+    paddingVertical: 6,
+    borderRadius: 16,
+  },
+  tsTy: { flexDirection: 'row', gap: 6 },
+  tsTyItem: {
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: 16,
+  },
+
+  /* .frow.ts-stk */
+  /**
+   * 原型 `components.css` L889：`.ts-stk{ padding:10px 0!important; border-top:0!important }`
+   * —— **无上边框**。
+   */
+  tsStk: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 12,
-    paddingHorizontal: 16,
-    paddingTop: 10,
-    borderTopWidth: StyleSheet.hairlineWidth,
+    gap: 10,
+    paddingVertical: 10,
   },
-  submitLabel: {},
-  submitAmount: { fontWeight: '700', marginTop: 2 },
-  submitBtn: {
-    paddingHorizontal: 40,
-    paddingVertical: 12,
+  nm: { flex: 1, minWidth: 0 },
+  fr: { alignItems: 'flex-end' },
+
+  /* .fi */
+  fi: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    height: 52,
+    gap: 10,
+    borderBottomWidth: 1,
+  },
+  fiLabel: { width: 56 },
+  fiInput: { flex: 1, padding: 0, outlineWidth: 0 },
+  tsStep: { flexDirection: 'row', gap: 6 },
+  stepBtn: {
+    width: 28,
+    height: 28,
     borderRadius: 8,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
-  submitBtnText: { fontWeight: '600', fontSize: FONT_SIZE.bodyLg },
+
+  /* .opts.ts-q */
+  tsQ: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 8,
+    marginTop: 10,
+    marginBottom: 4,
+  },
+  chip: {
+    paddingHorizontal: 14,
+    paddingVertical: 6,
+    borderRadius: 15,
+  },
+
+  /* .kvr */
+  kvWrap: { marginTop: 4 },
+  kvr: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    gap: 12,
+    paddingVertical: 7,
+  },
+
+  /**
+   * `.ob.num.ts-ob`
+   *
+   * 原型 `样式/components.css`：
+   * ```
+   * .ts-ob{ margin:12px 0 0; padding:10px 12px; border-radius:12px;
+   *         background:#F7F8FA; grid-template-columns:1fr 1fr;
+   *         gap:0 14px; font-size:12.5px }
+   * .ts-ob div{ cursor:pointer; padding:3px 0 }
+   * ```
+   */
+  tsOb: {
+    marginTop: 12,
+    paddingVertical: 10,
+    paddingHorizontal: 12,
+    borderRadius: 12,
+  },
+  /** 两列容器（等价原型的 `grid-template-columns:1fr 1fr`） */
+  tsObRow: {
+    flexDirection: 'row',
+    columnGap: 14,
+  },
+  /** 单列（flex:1 ⇒ 等价原型的 `1fr`） */
+  tsObCol: {
+    flex: 1,
+  },
+  /** 单格：纵向 5 格，padding 3px 0（原型 `.ts-ob div`） */
+  obCell: {
+    paddingVertical: 3,
+  },
+  /**
+   * 格内横向排列 —— 原型 `.ob div{ display:flex; justify-content:space-between }`
+   *
+   * ⚠️ 必须有一层 View 承载，否则 RNW 会把多个 `<Text>` 合并成
+   *    单个匿名文本节点，导致三段文字重叠。
+   */
+  obRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+  },
+  obLabel: { fontWeight: '400' },
+  obPrice: { fontWeight: '400', fontVariant: ['tabular-nums'] },
+  obVol: { fontWeight: '400', fontVariant: ['tabular-nums'] },
+
+  /* .pbtn */
+  pbtn: {
+    marginTop: 14,
+    width: '100%',
+    height: 44,
+    borderRadius: 22,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  pbtnText: { color: '#FFFFFF', fontSize: 15.5, fontWeight: '500' },
+
+  /** 贴紧底部的按钮容器（用户需求 5） */
+  dock: { paddingTop: 4 },
 });

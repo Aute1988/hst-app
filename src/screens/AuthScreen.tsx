@@ -1,0 +1,598 @@
+/**
+ * 登录 / 注册 —— 对应原型 `组件/弹层/28_注册.html`、`29_密码登录.html`、`30_验证码登录.html`
+ *
+ * 以透明模态路由呈现（RootNavigator 中 `presentation: 'transparentModal'`）。
+ * 三种模式：密码登录 / 验证码登录 / 注册
+ * 演示：验证码自动填充 123456；机构码 4~12 位字母或数字。
+ */
+import React, { useEffect, useRef, useState } from 'react';
+import {
+  View,
+  Text,
+  Pressable,
+  TextInput,
+  StyleSheet,
+  KeyboardAvoidingView,
+  Platform,
+  Animated,
+} from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { useNavigation } from '@react-navigation/native';
+import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
+import { useTheme } from '../theme/ThemeContext';
+import { FONT_SIZE } from '../theme/tokens';
+import { cardShadowCss, glowShadowCss } from '../theme/shadows';
+import { useAppStore } from '../store/useAppStore';
+import { 显示密码, 隐藏密码 } from '../icons/generated';
+import { SheetBody } from '../components/sheet';
+import { ScalePressable } from '../components/press';
+import { PasswordMeter } from '../components/forms';
+import { useMaskFade, useSheetSlide } from '../hooks/useAnimations';
+import { useKeyboardHeight } from '../hooks/useKeyboardHeight';
+import type { RootStackParamList } from '../navigation/routes';
+
+type Nav = NativeStackNavigationProp<RootStackParamList>;
+
+type Mode = 'password' | 'code' | 'register';
+
+/** 机构码校验：4~12 位字母或数字 */
+function isValidOrg(org: string): boolean {
+  return /^[A-Za-z0-9]{4,12}$/.test(org.trim());
+}
+
+/** 邮箱校验 */
+function isValidEmail(email: string): boolean {
+  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim());
+}
+
+/**
+ * 密码强度：0 无 / 1 弱 / 2 中 / 3 强
+ *
+ * 严格对齐原型 `index.html` 的 `pwMeter(pre)`：
+ *   `let sc=0; if(v.length>=8)sc++; if(/[A-Za-z]/.test(v)&&/\d/.test(v))sc++;
+ *    if(/[^A-Za-z0-9]/.test(v)||v.length>=12)sc++;`
+ *
+ * ⚠️ 原型的 3 段判定与「至少 8 位且含字母和数字」**不同**：
+ *   - 第 1 段：长度 ≥ 8
+ *   - 第 2 段：同时含字母与数字（**不要求大小写都有**）
+ *   - 第 3 段：含特殊字符 **或** 长度 ≥ 12
+ */
+export function pwStrength(pw: string): number {
+  if (!pw) return 0;
+  let score = 0;
+  if (pw.length >= 8) score += 1;
+  if (/[A-Za-z]/.test(pw) && /\d/.test(pw)) score += 1;
+  if (/[^A-Za-z0-9]/.test(pw) || pw.length >= 12) score += 1;
+  return Math.min(3, score);
+}
+
+export function AuthScreen() {
+  const navigation = useNavigation<Nav>();
+  const insets = useSafeAreaInsets();
+  const { colors, fontScale } = useTheme();
+  /**
+   * ⚠️ 用户需求 3：系统键盘会覆盖输入弹窗 → 读取真实键盘高度做避让。
+   */
+  const keyboardHeight = useKeyboardHeight();
+
+  const setUser = useAppStore((s) => s.setUser);
+  const user = useAppStore((s) => s.user);
+
+  const [mode, setMode] = useState<Mode>('password');
+  const [org, setOrg] = useState(user.org || '');
+  const [email, setEmail] = useState(user.email || '');
+  const [phone] = useState(user.phone || '');
+  const [password, setPassword] = useState('');
+  const [confirmPw, setConfirmPw] = useState('');
+  const [code, setCode] = useState('');
+  const [agreed, setAgreed] = useState(true);
+  const [showPw, setShowPw] = useState(false);
+  const [showConfirmPw, setShowConfirmPw] = useState(false);
+  const [countdown, setCountdown] = useState(0);
+  /** 是否正在播放关闭（缩回）动效 */
+  const [closing, setClosing] = useState(false);
+  /** 关闭动效只触发一次 */
+  const closingRef = useRef(false);
+
+  /** 验证码倒计时 */
+  useEffect(() => {
+    if (countdown <= 0) return;
+    const timer = setTimeout(() => setCountdown((c) => c - 1), 1000);
+    return () => clearTimeout(timer);
+  }, [countdown]);
+
+  /**
+   * ⚠️ 用户需求：「只有注册的时候需要填写机构吗，登录的时候不用。」
+   * ⇒ 机构码**只在注册模式**显示且必填；
+   *   登录（密码 / 验证码）**不再展示、也不再校验**机构码。
+   */
+  const needOrg = mode === 'register';
+  const orgValid = needOrg ? isValidOrg(org) : true;
+  const emailValid = isValidEmail(email);
+  const pwValid = password.length >= 8 && /[A-Za-z]/.test(password) && /\d/.test(password);
+
+  /** 当前模式下按钮是否可点 */
+  const canSubmit = (() => {
+    if (!agreed) return false;
+    if (mode === 'register') {
+      return orgValid && emailValid && pwValid && password === confirmPw;
+    }
+    if (mode === 'code') {
+      return emailValid && code.trim().length >= 4;
+    }
+    return emailValid && password.length >= 6;
+  })();
+
+  const close = () => {
+    /**
+     * ⚠️ 用户需求：登录/注册弹层**关闭时也要有动效** —— 从下往上滑出的逆过程
+     *    （从上往下缩回去）。
+     *
+     * 原型 `components.css` L320-322：
+     *   `.mask { opacity: 0 → 1; transition: .25s }`
+     *   `.sheet{ transform: translateY(100%) → none; transition: transform .28s }`
+     * ⇒ 关闭时 `.sheet` 应回到 `translateY(100%)`（向下缩回屏幕外），
+     *   `.mask` 淡出。
+     *
+     * 之前直接 `navigation.goBack()` → 弹层瞬间消失，没有收场动效。
+     */
+    if (closingRef.current) return;
+    closingRef.current = true;
+    setClosing(true);
+  };
+
+  /** 关闭动效播完后再真正退出路由 */
+  useEffect(() => {
+    if (!closing) return;
+    const timer = setTimeout(() => {
+      if (navigation.canGoBack()) navigation.goBack();
+    }, 260);
+    return () => clearTimeout(timer);
+  }, [closing, navigation]);
+
+  /**
+   * 弹层动效 —— 对应原型 `components.css` L320-322：
+   *   `.mask { opacity: 0 → 1; transition: .25s }`
+   *   `.sheet{ transform: translateY(100%) → none; transition: transform .28s }`
+   *
+   * ⚠️ `closing === true` 时把 `visible` 传 false ⇒
+   *    `useSheetSlide` 回到 0（向下缩回）、`useMaskFade` 淡出遮罩。
+   */
+  const maskOpacity = useMaskFade(!closing, 250);
+  const slide = useSheetSlide(!closing, 280);
+
+  /** 提交登录 / 注册 */
+  const submit = () => {
+    if (!canSubmit) return;
+    /**
+     * ⚠️ 用户需求：机构码**只在注册时填写**。
+     * ⇒ 登录时不提交 org，避免把已注册的机构码清空。
+     */
+    setUser({
+      logged: true,
+      ...(needOrg ? { org: org.trim().toUpperCase() } : {}),
+      email: email.trim(),
+      phone: phone.trim(),
+    });
+    // 注册成功后直接进入开户流程（PRD：注册 → 自动进入开户）
+    if (mode === 'register') {
+      navigation.replace('OpenAccount');
+      return;
+    }
+    close();
+  };
+
+  const sendCode = () => {
+    if (!orgValid || !emailValid) return;
+    setCountdown(60);
+  };
+
+  const title = mode === 'register' ? '注册账户' : '邮箱登录';
+  const sub =
+    mode === 'register'
+      ? '机构客户专属通道 · 设置登录密码完成注册'
+      : '机构客户专属通道 · 登录后查看实时行情';
+  return (
+    <View style={s.mask}>
+      {/**
+       * 原型 `.mask{ opacity:0 → 1; transition:.25s }`
+       * `components.css` L320-321
+       */}
+      <Animated.View style={[StyleSheet.absoluteFill, { opacity: maskOpacity }]}>
+        <Pressable style={s.maskFill} onPress={close} />
+      </Animated.View>
+      <KeyboardAvoidingView
+        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+        style={s.wrap}
+        pointerEvents="box-none"
+      >
+        {/**
+         * 原型 `.sheet{ transform: translateY(100%) → none; transition: transform .28s }`
+         * `components.css` L322
+         * —— 登录/注册弹层从**下往上滑出**（用户反馈：现在是瞬间切换）。
+         */}
+        <Animated.View style={[s.sheetWrap, slide]}>
+          <SheetBody
+            title={title}
+            subtitle={sub}
+            bottomInset={insets.bottom}
+            /**
+             * ⚠️ 用户需求 3：「系统键盘会把输入弹窗覆盖」
+             * ⇒ 传入真实键盘高度，把弹层内容区顶上去。
+             *   （Android + Modal 下 `KeyboardAvoidingView` 不可靠，见 `useKeyboardHeight`）
+             */
+            keyboardHeight={keyboardHeight}
+          >
+          {/* 登录方式切换 */}
+          {mode !== 'register' && (
+            <View
+              style={[
+                s.segs,
+                {
+                  /**
+                   * 原型 `components.css` L680-682：`.segs{ background:#F1F3F7 }`
+                   * L880：`#app[data-theme=dark] :is(.pk-s,.pk-t){ background:#18223A }`
+                   */
+                  backgroundColor: colors.isDark ? '#18223A' : '#F1F3F7',
+                },
+              ]}
+            >
+              {(
+                [
+                  { label: '密码登录', value: 'password' as const },
+                  { label: '验证码登录', value: 'code' as const },
+                ]
+              ).map((o) => {
+                const active = o.value === mode;
+                return (
+                  <ScalePressable
+                    key={o.value}
+                    onPress={() => setMode(o.value)}
+                    scale={0.96}
+                    duration={100}
+                    style={[
+                      s.segItem,
+                      active && {
+                        backgroundColor: colors.card,
+                        /**
+                         * 原型 `.segs span.on{ background:#fff; color:var(--ink);
+                         *                         box-shadow:var(--sh1); font-weight:600 }`
+                         *
+                         * ⚠️ **必须用 `boxShadow`** —— legacy `shadow*` + `elevation`
+                         *    在 Android 上会渲染成系统黑色阴影（用户实测反馈）。
+                         */
+                        boxShadow: cardShadowCss(colors.isDark),
+                      },
+                    ]}
+                  >
+                    <Text
+                      style={{
+                        color: active ? colors.t1 : '#677085',
+                        fontSize: 12,
+                        fontWeight: active ? '600' : '400',
+                      }}
+                    >
+                      {o.label}
+                    </Text>
+                  </ScalePressable>
+                );
+              })}
+            </View>
+          )}
+
+          {/**
+           * 机构码 —— ⚠️ 用户需求：**只在注册时显示**，登录（密码/验证码）不需要。
+           */}
+          {needOrg && (
+            <View style={[s.fi, { borderBottomColor: '#EEEEEE' }]}>
+              <Text style={[s.fiLabel, { fontSize: 14.5 * fontScale }]}>
+                机构码
+              </Text>
+              <TextInput
+                value={org}
+                onChangeText={(t) => setOrg(t.toUpperCase())}
+                placeholder="请输入机构码"
+                placeholderTextColor={colors.t3}
+                maxLength={12}
+                autoCapitalize="characters"
+                autoCorrect={false}
+                style={[
+                  s.fiInput,
+                  {
+                    color: orgValid || !org ? colors.t1 : '#E5484D',
+                    fontSize: 14.5 * fontScale,
+                  },
+                ]}
+              />
+            </View>
+          )}
+
+          {/* 邮箱 */}
+          <View style={[s.fi, { borderBottomColor: '#EEEEEE' }]}>
+            <Text style={[s.fiLabel, { fontSize: 14.5 * fontScale }]}>
+              邮箱
+            </Text>
+            <TextInput
+              value={email}
+              onChangeText={setEmail}
+              placeholder="请输入邮箱地址"
+              placeholderTextColor={colors.t3}
+              keyboardType="email-address"
+              autoCapitalize="none"
+              autoCorrect={false}
+              style={[
+                s.fiInput,
+                {
+                  color: emailValid || !email ? colors.t1 : '#E5484D',
+                  fontSize: 14.5 * fontScale,
+                },
+              ]}
+            />
+          </View>
+
+          {/* 验证码（验证码登录 / 注册） */}
+          {(mode === 'code' || mode === 'register') && (
+            <View style={[s.fi, { borderBottomColor: '#EEEEEE' }]}>
+              <Text style={[s.fiLabel, { fontSize: 14.5 * fontScale }]}>
+                验证码
+              </Text>
+              <TextInput
+                value={code}
+                onChangeText={setCode}
+                placeholder="6位邮箱验证码"
+                placeholderTextColor={colors.t3}
+                keyboardType="number-pad"
+                maxLength={6}
+                style={[
+                  s.fiInput,
+                  { color: colors.t1, fontSize: 14.5 * fontScale },
+                ]}
+              />
+              <ScalePressable onPress={sendCode} disabled={countdown > 0} scale={0.9} hitSlop={8}>
+                <Text
+                  style={{
+                    color: countdown > 0 ? colors.t3 : colors.ac,
+                    fontSize: FONT_SIZE.body * fontScale,
+                  }}
+                >
+                  {countdown > 0 ? `${countdown}s` : '获取验证码'}
+                </Text>
+              </ScalePressable>
+            </View>
+          )}
+
+          {/* 密码 */}
+          {mode !== 'code' && (
+            <View style={[s.fi, { borderBottomColor: '#EEEEEE' }]}>
+              <Text style={[s.fiLabel, { fontSize: 14.5 * fontScale }]}>
+                密码
+              </Text>
+              <TextInput
+                value={password}
+                onChangeText={setPassword}
+                placeholder={mode === 'register' ? '8~20位，含字母和数字' : '请输入登录密码'}
+                placeholderTextColor={colors.t3}
+                maxLength={20}
+                secureTextEntry={!showPw}
+                autoCapitalize="none"
+                style={[
+                  s.fiInput,
+                  { color: colors.t1, fontSize: 14.5 * fontScale },
+                ]}
+              />
+              <ScalePressable onPress={() => setShowPw((v) => !v)} scale={0.9} hitSlop={8}>
+                {showPw ? (
+                  <隐藏密码 size={20} color={colors.t3} />
+                ) : (
+                  <显示密码 size={20} color={colors.t3} />
+                )}
+              </ScalePressable>
+            </View>
+          )}
+
+          {/* 密码强度（原型 `.pwm`）—— 复用 `forms.tsx` 的 `PasswordMeter` */}
+          {mode === 'register' && (
+            <PasswordMeter
+              score={pwStrength(password) as 0 | 1 | 2 | 3}
+              empty={!password}
+            />
+          )}
+
+          {/* 确认密码 */}
+          {mode === 'register' && (
+            <View style={[s.fi, { borderBottomColor: '#EEEEEE' }]}>
+              <Text style={[s.fiLabel, { fontSize: 14.5 * fontScale }]}>
+                确认密码
+              </Text>
+              <TextInput
+                value={confirmPw}
+                onChangeText={setConfirmPw}
+                placeholder="再次输入密码"
+                placeholderTextColor={colors.t3}
+                maxLength={20}
+                secureTextEntry={!showConfirmPw}
+                autoCapitalize="none"
+                style={[
+                  s.fiInput,
+                  {
+                    color: confirmPw && confirmPw !== password ? '#E5484D' : colors.t1,
+                    fontSize: 14.5 * fontScale,
+                  },
+                ]}
+              />
+              <ScalePressable onPress={() => setShowConfirmPw((v) => !v)} scale={0.9} hitSlop={8}>
+                {showConfirmPw ? (
+                  <隐藏密码 size={20} color={colors.t3} />
+                ) : (
+                  <显示密码 size={20} color={colors.t3} />
+                )}
+              </ScalePressable>
+            </View>
+          )}
+
+          {/* 忘记密码 */}
+          {mode === 'password' && (
+            <ScalePressable onPress={() => setMode('code')} scale={0.96} style={s.forgot} hitSlop={8}>
+              <Text style={{ color: '#8A93A3', fontSize: 12 * fontScale }}>
+                忘记密码
+              </Text>
+            </ScalePressable>
+          )}
+
+          {/* 协议 */}
+          <ScalePressable onPress={() => setAgreed((v) => !v)} scale={0.98} style={s.agree}>
+            <View
+              style={[
+                s.checkbox,
+                {
+                  borderColor: agreed ? colors.ac : colors.line,
+                  backgroundColor: agreed ? colors.ac : 'transparent',
+                },
+              ]}
+            >
+              {agreed && (
+                <Text style={{ color: '#FFFFFF', fontSize: 11, lineHeight: 14 }}>✓</Text>
+              )}
+            </View>
+            <Text style={{ color: colors.t3, fontSize: FONT_SIZE.caption * fontScale, flex: 1 }}>
+              我已阅读并同意
+              <Text style={{ color: colors.ac }}>《用户协议》</Text>
+              <Text style={{ color: colors.ac }}>《隐私政策》</Text>
+            </Text>
+          </ScalePressable>
+
+          {/* 主按钮 */}
+          <ScalePressable
+            onPress={submit}
+            disabled={!canSubmit}
+            scale={0.97}
+            duration={120}
+            style={[
+              s.primaryBtn,
+              {
+                backgroundColor: colors.ac,
+                opacity: canSubmit ? 1 : 0.45,
+                /**
+                 * ⚠️ **必须用 `boxShadow`** —— legacy `shadow*` + `elevation`
+                 *    在 Android 上会渲染成系统黑色阴影（用户实测反馈）。
+                 */
+                boxShadow: canSubmit ? glowShadowCss(colors.glow, 6, 14) : 'none',
+              },
+            ]}
+          >
+            <Text style={[s.primaryText, { color: colors.card }]}>
+              {mode === 'register' ? '注册并登录' : '登录'}
+            </Text>
+          </ScalePressable>
+
+          {/* 切换注册 / 登录 */}
+          <ScalePressable
+            onPress={() => setMode(mode === 'register' ? 'password' : 'register')}
+            scale={0.98}
+            style={s.switchRow}
+          >
+            <Text style={{ color: colors.t3, fontSize: FONT_SIZE.body * fontScale }}>
+              {mode === 'register' ? '已有账户？' : '还没有账户？'}
+              <Text style={{ color: colors.ac, fontWeight: '600' }}>
+                {mode === 'register' ? '立即登录' : '立即注册'}
+              </Text>
+            </Text>
+          </ScalePressable>
+
+          {/**
+           * ⚠️ 用户需求：删除「机构码 4~12 位字母或数字（如 HS8888），验证码 123456」这句提示。
+           *    （验证码演示提示仍保留在验证码按钮自身的文案里。）
+           */}
+        </SheetBody>
+        </Animated.View>
+      </KeyboardAvoidingView>
+    </View>
+  );
+}
+
+const s = StyleSheet.create({
+  /**
+   * ⚠️ 根容器**不能**自带半透明黑底 ——
+   *    否则遮罩层（`Animated.View` + `maskFill`）的淡入动效看不出来，
+   *    且用户需求 14 要求「弹窗时**保留底层页面背景**」，
+   *    故根容器透明，遮罩由内部 `maskFill` 提供。
+   */
+  mask: { flex: 1, justifyContent: 'flex-end' },
+  maskFill: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    bottom: 0,
+    backgroundColor: 'rgba(0,0,0,0.45)',
+  },
+  wrap: { width: '100%', maxHeight: '92%' },
+  /** 弹层容器（配合 `useSheetSlide` 做自下而上滑入） */
+  sheetWrap: { width: '100%' },
+  /**
+   * 原型 `components.css` L680-682（`.segs`）+ L871（`.pk-t`）：
+   *   `.segs{ display:flex; background:#F1F3F7; border-radius:8px; padding:2px; flex:none }`
+   *   `.pk-t{ display:flex; gap:2px; margin:10px 0 4px; padding:2px; border-radius:9px; background:#F1F3F7 }`
+   *   `#app[data-theme=dark] :is(.pk-s,.pk-t){ background:#18223A }`
+   *
+   * 登录/注册弹层复用 `.segs.lgm`，最终态：**容器圆角 8、背景 #F1F3F7、内边距 2、
+   * 上边距 10、下边距 4**。
+   */
+  segs: {
+    flexDirection: 'row',
+    borderRadius: 8,
+    padding: 2,
+    marginTop: 10,
+    marginBottom: 4,
+  },
+  /**
+   * 原型 `.segs span{ padding:4px 10px; font-size:12px; border-radius:6px; color:#677085 }`
+   * `.segs span.on{ background:#fff; color:var(--ink); box-shadow:var(--sh1); font-weight:600 }`
+   */
+  segItem: {
+    flex: 1,
+    alignItems: 'center',
+    paddingVertical: 4,
+    paddingHorizontal: 10,
+    borderRadius: 6,
+  },
+  /**
+   * 原型 `components.css` L319 / L507：
+   *   `.fi{ display:flex; align-items:center; height:52px; border-bottom:1px solid #eee; gap:10px; font-size:16px }`
+   *   `.fi{ font-size:14.5px } .fi input{ font-size:14.5px }`
+   * 标签：`<span style="width:64px;color:#8A93A3">机构码</span>` —— 固定灰，不随主题变化。
+   */
+  fi: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    height: 52,
+    borderBottomWidth: 1,
+    gap: 10,
+  },
+  /** 标签色固定 `#8A93A3`（原型硬编码），不随主题变化 */
+  fiLabel: { width: 64, color: '#8A93A3' },
+  fiInput: { flex: 1, padding: 0, outlineWidth: 0 },
+  /** 原型 `font-size:12px; margin-top:10px`，色 `#8A93A3` */
+  forgot: { alignSelf: 'flex-end', paddingVertical: 10, fontSize: 12, color: '#8A93A3' },
+  agree: { flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: 14 },
+  checkbox: {
+    width: 16,
+    height: 16,
+    borderRadius: 3,
+    borderWidth: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  /** 原型 `.pbtn{ display:block; margin:24px 16px; height:44px; width:calc(100% - 32px); border-radius:24px }` */
+  primaryBtn: {
+    marginTop: 18,
+    height: 44,
+    borderRadius: 24,
+    alignItems: 'center',
+    justifyContent: 'center',
+    width: '100%',
+    alignSelf: 'stretch',
+  },
+  primaryText: { fontSize: 15.5, fontWeight: '600' },
+  switchRow: { alignItems: 'center', marginTop: 14 },
+});

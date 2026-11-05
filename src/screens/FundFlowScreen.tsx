@@ -1,0 +1,425 @@
+/**
+ * 资金流向 —— 对应原型 `组件/功能页/59_资金流向.html`
+ *
+ * 市场切换（A股 / 港股 / 美股）→ 周期切换（今日 / 5日 / 20日）
+ * 内容：大盘主力净流入 + 累计走势 + 大盘指数 + 资金分布 + 行业板块 + 个股排行
+ */
+import React, { useMemo, useState } from 'react';
+import { View, Text, ScrollView, StyleSheet } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { useNavigation } from '@react-navigation/native';
+import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
+import Svg, { Path, Line, Defs, LinearGradient, Stop } from 'react-native-svg';
+import { useTheme } from '../theme/ThemeContext';
+import { NavBar } from '../components/ui';
+import {FieldLabel, HBar, SegRow} from '../components/forms';
+import { ScalePressable } from '../components/press';
+import { FUND_FLOW, INDEX_FLOW, STOCK_FLOW } from '../data/marketExtra';
+import { ALL_QUOTES } from '../data/quotes';
+import { fx, fmtPercent, direction } from '../utils/format';
+import { cardShadowCss } from '../theme/shadows';
+import type { RootStackParamList } from '../navigation/routes';
+import type { MarketKey } from '../types/market';
+
+type Nav = NativeStackNavigationProp<RootStackParamList>;
+
+type Period = '今日' | '5日' | '20日';
+
+const MK_OPTIONS: { label: string; value: MarketKey }[] = [
+  { label: 'A股', value: 'CN' },
+  { label: '港股', value: 'HK' },
+  { label: '美股', value: 'US' },
+];
+
+const PERIOD_OPTIONS: { label: string; value: Period }[] = [
+  { label: '今日', value: '今日' },
+  { label: '5日', value: '5日' },
+  { label: '20日', value: '20日' },
+];
+
+/** 周期系数：5日 / 20日 的数值放大 */
+const PERIOD_FACTOR: Record<Period, number> = { '今日': 1, '5日': 3.2, '20日': 7.6 };
+
+/**
+ * 生成确定性的累计走势曲线（模拟日内分时累计净流入）。
+ * 用固定种子保证同一市场/周期下曲线一致。
+ */
+function buildTrend(seed: number, points = 48): number[] {
+  const out: number[] = [];
+  let v = 0;
+  for (let i = 0; i < points; i += 1) {
+    const wave =
+      Math.sin((i + seed) * 0.62) * 0.55 +
+      Math.sin((i + seed) * 0.23) * 0.32 +
+      Math.sin((i + seed) * 1.37) * 0.13;
+    v += wave * 0.7;
+    out.push(v);
+  }
+  return out;
+}
+
+export function FundFlowScreen() {
+  const navigation = useNavigation<Nav>();
+  const insets = useSafeAreaInsets();
+  const { colors, fontScale, up, down } = useTheme();
+
+  const [mk, setMk] = useState<MarketKey>('CN');
+  const [period, setPeriod] = useState<Period>('今日');
+
+  const flow = FUND_FLOW[mk];
+  const factor = PERIOD_FACTOR[period];
+  const net = flow.net * factor;
+  const netColor = net >= 0 ? up : down;
+
+  /** 走势曲线 */
+  const trend = useMemo(() => {
+    const seed = mk.charCodeAt(0) + period.length * 7;
+    const raw = buildTrend(seed);
+    const max = Math.max(...raw.map(Math.abs), 1);
+    return raw.map((v) => (v / max) * 46 + 48);
+  }, [mk, period]);
+
+  /** 折线路径（320 x 96 视口） */
+  const chart = useMemo(() => {
+    const W = 320;
+    const H = 96;
+    const step = W / (trend.length - 1);
+    const pts = trend.map((y, i) => `${(i * step).toFixed(1)},${y.toFixed(1)}`);
+    const line = `M${pts.join(' L')}`;
+    const area = `${line} L${W},${H} L0,${H} Z`;
+    return { line, area, W, H };
+  }, [trend]);
+
+  const distMax = Math.max(...flow.distribution.map((d) => Math.abs(d.value)), 1);
+  const sectorMax = Math.max(...flow.sectors.map((s) => Math.abs(s.value)), 1);
+
+  return (
+    <View style={[st.root, { backgroundColor: colors.bg }]}>
+      <View style={{ paddingTop: insets.top, backgroundColor: colors.card }}>
+        <NavBar
+          title={`${flow.name}资金流向`}
+          onBack={() => navigation.goBack()}
+        />
+      </View>
+
+      <ScrollView
+        style={st.scroll}
+        contentContainerStyle={{ paddingBottom: insets.bottom + 24 }}
+        showsVerticalScrollIndicator={false}
+      >
+        {/* 市场 + 周期切换 */}
+        <SegRow options={MK_OPTIONS} value={mk} onChange={setMk} />
+        <SegRow options={PERIOD_OPTIONS} value={period} onChange={setPeriod} style={{ paddingTop: 8 }} />
+
+        {/* 大盘主力净流入 */}
+        <View style={[st.card, st.cardFp, { backgroundColor: colors.card, boxShadow: cardShadowCss(colors.isDark) }]}>
+          <View style={st.headRow}>
+            <Text style={{ color: '#677085', fontSize: 12.5 * fontScale }}>
+              { flow.name }大盘主力净流入（{ flow.cur }）
+            </Text>
+            <View style={[st.periodTag, { backgroundColor: colors.tint }]}>
+              <Text style={{ color: colors.ac, fontSize: 11 * fontScale }}>{period}</Text>
+            </View>
+          </View>
+
+          <Text
+            style={[
+              st.netAmount,
+              { color: netColor, fontSize: 30 * fontScale, fontVariant: ['tabular-nums'], letterSpacing: 0.2 },
+            ]}
+          >
+            {net >= 0 ? '+' : ''}
+            {net.toFixed(2)}
+          </Text>
+
+          <View style={st.ioRow}>
+            {[
+              { label: '主力流入', value: flow.inflow * factor, color: up },
+              { label: '主力流出', value: flow.outflow * factor, color: down },
+              { label: mk === 'CN' ? '北向资金' : mk === 'HK' ? '南向资金' : 'ETF资金净流入', value: flow.northbound * factor, color: flow.northbound >= 0 ? up : down },
+              {
+                label: mk === 'CN' ? '融资余额变动' : mk === 'HK' ? '卖空成交额' : '期权看涨/看跌比',
+                value: flow.marginChange * factor,
+                color: flow.marginChange >= 0 ? up : down,
+                /**
+                 * 原型 `20261102.html` L2110：
+                 *   `${MF.m==='US'?`<b>${ext[1].toFixed(2)}</b>`:cl(ext[1],sgn(ext[1]))}`
+                 * ⇒ **美股的「期权看涨/看跌比」是中性比率值**：
+                 *    不带正负号、不着涨跌色（用 `--ink` 主文字色）。
+                 *    A股/港股的「融资余额变动 / 卖空成交额」才带符号与涨跌色。
+                 */
+                neutral: mk === 'US',
+              },
+            ].map((it) => (
+              <View key={it.label} style={{ flex: 1 }}>
+                <Text numberOfLines={1} style={{ color: '#98A1B2', fontSize: 10.5 * fontScale }}>
+                  {it.label}
+                </Text>
+                <Text
+                  style={{
+                    color: it.neutral ? colors.ink : it.color,
+                    fontSize: 13 * fontScale,
+                    fontWeight: '600',
+                    marginTop: 2,
+                    fontVariant: ['tabular-nums'], letterSpacing: 0.2,
+                  }}
+                >
+                  {it.neutral
+                    ? it.value.toFixed(2)
+                    : `${it.value >= 0 ? '+' : ''}${it.value.toFixed(2)}`}
+                </Text>
+              </View>
+            ))}
+          </View>
+
+          {/* 累计走势 */}
+          <Svg width="100%" height={96} viewBox={`0 0 ${chart.W} ${chart.H}`} preserveAspectRatio="none">
+            <Defs>
+              <LinearGradient id="mfg" x1="0" x2="0" y1="0" y2="1">
+                <Stop offset="0" stopColor={netColor} stopOpacity={0.22} />
+                <Stop offset="1" stopColor={netColor} stopOpacity={0} />
+              </LinearGradient>
+            </Defs>
+            <Line
+              x1="0"
+              x2={chart.W}
+              y1={48}
+              y2={48}
+              stroke="rgba(120,135,165,0.35)"
+              strokeDasharray="3 3"
+            />
+            <Path d={chart.area} fill="url(#mfg)" />
+            <Path d={chart.line} stroke={netColor} strokeWidth={1.6} fill="none" />
+          </Svg>
+          <View style={st.axisRow}>
+            <Text style={{ color: '#A3ABBA', fontSize: 10 * fontScale }}>09:30</Text>
+            <Text style={{ color: '#A3ABBA', fontSize: 10 * fontScale }}>
+              {period === '今日' ? '资金累计走势' : `${period}累计走势`}
+            </Text>
+            <Text style={{ color: '#A3ABBA', fontSize: 10 * fontScale }}>
+              {mk === 'CN' ? '15:00' : '16:00'}
+            </Text>
+          </View>
+        </View>
+
+        {/* 大盘指数 —— 原型 `.mfi > div { padding:10px 8px; border-radius:10px; background:var(--tint) }` */}
+        <View style={[st.card, st.cardFp, { backgroundColor: colors.card, boxShadow: cardShadowCss(colors.isDark) }]}>
+          {/* 原型 `.fsh{ margin-bottom:8px }`（20261102.html L648）—— 用默认 8px，不要覆盖成 10 */}
+          <FieldLabel>大盘指数</FieldLabel>
+          <View style={st.idxRow}>
+            {INDEX_FLOW[mk].map((it) => {
+              const q = ALL_QUOTES[it.code];
+              if (!q) return null;
+              const change = q.p - q.prev;
+              const pct = (change / q.prev) * 100;
+              const dir = direction(change);
+              const c = dir === 'up' ? up : dir === 'down' ? down : colors.t3;
+              return (
+                <ScalePressable
+                  key={it.code}
+                  onPress={() => navigation.navigate('Detail', { code: it.code })}
+                  scale={0.98}
+                  duration={120}
+                  translateY={1}
+                  style={[st.idxItem, { backgroundColor: colors.tint }]}
+                >
+                  <Text
+                    numberOfLines={1}
+                    style={{ color: colors.t1, fontSize: 12.5 * fontScale, fontWeight: '600' }}
+                  >
+                    {q.name}
+                  </Text>
+                  <View style={st.idxQuote}>
+                    <Text style={{ color: c, fontSize: 11 * fontScale, fontVariant: ['tabular-nums'], letterSpacing: 0.2 }}>
+                      {fx(q.p, q.d)}
+                    </Text>
+                    <Text style={{ color: c, fontSize: 11 * fontScale, fontVariant: ['tabular-nums'], letterSpacing: 0.2 }}>
+                      {fmtPercent(pct)}
+                    </Text>
+                  </View>
+                  <Text style={{ color: '#98A1B2', fontSize: 10.5 * fontScale }}>
+                    主力{' '}
+                    <Text style={{ color: it.main >= 0 ? up : down, fontWeight: '600' }}>
+                      {it.main >= 0 ? '+' : ''}
+                      {(it.main * factor).toFixed(2)}
+                    </Text>
+                  </Text>
+                </ScalePressable>
+              );
+            })}
+          </View>
+        </View>
+
+        {/* 资金分布 —— 原型 `.fcard.fp > .fsh`（标题与条目有间距） */}
+        <View style={[st.card, st.cardFp, { backgroundColor: colors.card, boxShadow: cardShadowCss(colors.isDark) }]}>
+          <FieldLabel>资金分布（{flow.cur}）</FieldLabel>
+          {flow.distribution.map((d) => (
+            <HBar
+              key={d.label}
+              label={d.label}
+              value={`${d.value >= 0 ? '+' : ''}${(d.value * factor).toFixed(2)}`}
+              ratio={(Math.abs(d.value) / distMax) * 100}
+              color={d.value >= 0 ? up : down}
+            />
+          ))}
+        </View>
+
+        {/* 行业板块主力净流入 —— 原型 `.fcard.fp > .fsh` */}
+        <View style={[st.card, st.cardFp, { backgroundColor: colors.card, boxShadow: cardShadowCss(colors.isDark) }]}>
+          <FieldLabel>行业板块主力净流入（{flow.cur}）</FieldLabel>
+          {flow.sectors.map((s) => (
+            <HBar
+              key={s.name}
+              label={s.name}
+              value={`${s.value >= 0 ? '+' : ''}${(s.value * factor).toFixed(2)}`}
+              ratio={(Math.abs(s.value) / sectorMax) * 100}
+              color={s.value >= 0 ? up : down}
+            />
+          ))}
+        </View>
+
+        {/* 个股主力净流入 */}
+        <View style={[st.card, { backgroundColor: colors.card, paddingVertical: 14, boxShadow: cardShadowCss(colors.isDark) }]}>
+          <View style={{ paddingHorizontal: 14 }}>
+            <FieldLabel style={{ marginBottom: 10 }}>
+              {flow.name}个股主力净流入
+            </FieldLabel>
+          </View>
+          <View style={st.tblHead}>
+            {[
+              { t: '股票', flex: 1.6 },
+              { t: '最新价', flex: 1, align: 'right' as const },
+              { t: '涨跌幅', flex: 1, align: 'right' as const },
+              { t: '主力净流入', flex: 1.1, align: 'right' as const },
+            ].map((c) => (
+              <Text
+                key={c.t}
+                style={{
+                  flex: c.flex,
+                  color: '#98A1B2',
+                  fontSize: 11 * fontScale,
+                  textAlign: c.align ?? 'left',
+                }}
+              >
+                {c.t}
+              </Text>
+            ))}
+          </View>
+          {STOCK_FLOW[mk].map((it) => {
+            const q = ALL_QUOTES[it.code];
+            if (!q) return null;
+            const change = q.p - q.prev;
+            const pct = (change / q.prev) * 100;
+            const dir = direction(change);
+            const c = dir === 'up' ? up : dir === 'down' ? down : colors.t3;
+            const main = it.main * factor;
+            return (
+              <ScalePressable
+                key={it.code}
+                onPress={() => navigation.navigate('Detail', { code: it.code })}
+                scale={0.98}
+                duration={120}
+                translateY={1}
+                style={[st.tblRow, { borderTopColor: colors.rowLine }]}
+              >
+                <View style={{ flex: 1.6 }}>
+                  <Text
+                    numberOfLines={1}
+                    style={{ color: colors.t1, fontSize: 12.5 * fontScale, fontWeight: '400' }}
+                  >
+                    {q.name}
+                  </Text>
+                  <Text style={{ color: '#98A1B2', fontSize: 10.5 * fontScale, marginTop: 2 }}>
+                    {q.code}
+                  </Text>
+                </View>
+                <Text
+                  style={{
+                    flex: 1,
+                    color: colors.t1,
+                    textAlign: 'right',
+                    fontSize: 12.5 * fontScale,
+                    fontVariant: ['tabular-nums'], letterSpacing: 0.2,
+                  }}
+                >
+                  {fx(q.p, q.d)}
+                </Text>
+                <Text
+                  style={{
+                    flex: 1,
+                    color: c,
+                    textAlign: 'right',
+                    fontSize: 12.5 * fontScale,
+                    fontVariant: ['tabular-nums'], letterSpacing: 0.2,
+                  }}
+                >
+                  {fmtPercent(pct)}
+                </Text>
+                <Text
+                  style={{
+                    flex: 1.1,
+                    color: main >= 0 ? up : down,
+                    textAlign: 'right',
+                    fontSize: 12.5 * fontScale,
+                    fontWeight: '600',
+                    fontVariant: ['tabular-nums'], letterSpacing: 0.2,
+                  }}
+                >
+                  {main >= 0 ? '+' : ''}
+                  {main.toFixed(2)}亿
+                </Text>
+              </ScalePressable>
+            );
+          })}
+        </View>
+      </ScrollView>
+    </View>
+  );
+}
+
+const st = StyleSheet.create({
+  root: { flex: 1 },
+  scroll: { flex: 1 },
+  filterWrap: { paddingHorizontal: 12, paddingTop: 12 },
+  chipRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+  /** 原型 `.fcard { margin:10px 12px 0; background:#fff; border-radius:14px; overflow:hidden }` */
+  card: {
+    marginHorizontal: 12,
+    marginTop: 10,
+    borderRadius: 14,
+  },
+  /** 原型 `.fp { padding:14px }` */
+  cardFp: { padding: 14 },
+  /** 原型 `.mfh-t { display:flex; justify-content:space-between; align-items:center; font-size:12.5px; color:#677085 }` */
+  headRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
+  /** 原型 `.mfh-t small { font-size:11px; padding:1px 8px; border-radius:9px; background:var(--tint); color:var(--ac) }` */
+  periodTag: { paddingHorizontal: 8, paddingVertical: 1, borderRadius: 9 },
+  /** 原型 `.mfh-v { font-size:30px; font-weight:700; margin:6px 0 10px; letter-spacing:.3px }` */
+  netAmount: { fontWeight: '700', marginTop: 6, marginBottom: 10, letterSpacing: 0.3 },
+  /** 原型 `.mfh-io { display:grid; grid-template-columns:repeat(4,1fr); gap:6px; font-size:13px }` */
+  ioRow: { flexDirection: 'row', gap: 6 },
+  /** 原型 `.mfh-ax { display:flex; justify-content:space-between; font-size:10px; color:#A3ABBA; margin-top:4px }` */
+  axisRow: { flexDirection: 'row', justifyContent: 'space-between', marginTop: 4 },
+  /** 原型 `.mfi { display:grid; grid-template-columns:repeat(3,1fr); gap:8px }` */
+  idxRow: { flexDirection: 'row', gap: 8 },
+  /** 原型 `.mfi>div { padding:10px 8px; border-radius:10px; background:var(--tint); display:flex; flex-direction:column; gap:3px }` */
+  idxItem: {
+    flex: 1,
+    paddingVertical: 10,
+    paddingHorizontal: 8,
+    borderRadius: 10,
+    gap: 3,
+  },
+  /** 原型 `.mfi span { font-size:11px; display:flex; justify-content:space-between }` */
+  idxQuote: { flexDirection: 'row', justifyContent: 'space-between' },
+  /** 原型 `.tbl .tr { display:grid; grid-template-columns:var(--cols); align-items:center; gap:6px; padding:10px 14px; font-size:12.5px; border-top:1px solid rgba(120,135,165,.1) }` */
+  tblHead: { flexDirection: 'row', gap: 6, paddingVertical: 9, paddingHorizontal: 14 },
+  tblRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingVertical: 10,
+    paddingHorizontal: 14,
+    borderTopWidth: 1,
+  },
+});

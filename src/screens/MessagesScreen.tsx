@@ -1,99 +1,80 @@
-import React, { useState } from 'react';
-import { View, Text, ScrollView, Pressable, StyleSheet } from 'react-native';
+/**
+ * 消息中心 —— 对应原型 `index.html` 的 `F.消息 / msTab / msRead / msAll`
+ *
+ * 原型结构：
+ *   .seg#msSeg    分段：全部 / 交易 / 系统 / 活动
+ *   .fcard        消息卡片容器
+ *   .msg          消息行（`.new` 为未读，左侧红点）
+ *     .ih  b(标题) small(时间) em(分类)
+ *     p    正文
+ *   .empty        空状态
+ *
+ * 消息来源：订单状态推进时由 store 推送（委托审核通过 / 委托成交通知）。
+ */
+import React, { useMemo, useState } from 'react';
+import { View, Text, ScrollView, StyleSheet } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useNavigation } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { useTheme } from '../theme/ThemeContext';
-import { FONT_SIZE } from '../theme/tokens';
-import { NavBar, Segmented } from '../components/ui';
+import { NavBar } from '../components/ui';
+import { SegRow, FCard } from '../components/forms';
+import { ScalePressable } from '../components/press';
+import { useAppStore, type AppMessage } from '../store/useAppStore';
 import type { RootStackParamList } from '../navigation/routes';
 
 type Nav = NativeStackNavigationProp<RootStackParamList>;
 
-type Tab = 'trade' | 'system' | 'activity';
+type Tab = 'all' | 'trade' | 'system' | 'activity';
 
-const TABS = [
-  { label: '交易', value: 'trade' as const },
-  { label: '系统', value: 'system' as const },
-  { label: '活动', value: 'activity' as const },
+const TABS: { label: string; value: Tab }[] = [
+  { label: '全部', value: 'all' },
+  { label: '交易', value: 'trade' },
+  { label: '系统', value: 'system' },
+  { label: '活动', value: 'activity' },
 ];
 
-interface Msg {
-  id: string;
-  tab: Tab;
-  title: string;
-  body: string;
-  time: string;
-  unread: boolean;
-}
-
-const MESSAGES: Msg[] = [
-  {
-    id: 'm1',
-    tab: 'trade',
-    title: '订单审核通过',
-    body: '您的 A股 限价买单已审核通过，当前状态：待成交。',
-    time: '今天 10:24',
-    unread: true,
-  },
-  {
-    id: 'm2',
-    tab: 'trade',
-    title: '订单已成交',
-    body: '贵州茅台（600519）买入 10 股已成交，成交价 1458.00。',
-    time: '今天 09:58',
-    unread: true,
-  },
-  {
-    id: 'm3',
-    tab: 'system',
-    title: '风险测评即将到期',
-    body: '您的风险测评有效期剩余 30 天，请及时重新测评。',
-    time: '昨天 16:20',
-    unread: false,
-  },
-  {
-    id: 'm4',
-    tab: 'activity',
-    title: '入金送股活动',
-    body: '首次入金满 1 万港元即可领取腾讯 1 股，活动进行中。',
-    time: '10-28 12:00',
-    unread: false,
-  },
-];
+const CAT_LABEL: Record<AppMessage['cat'], string> = {
+  trade: '交易',
+  system: '系统',
+  activity: '活动',
+};
 
 export function MessagesScreen() {
   const navigation = useNavigation<Nav>();
   const insets = useSafeAreaInsets();
-  const { colors, fontScale } = useTheme();
-  const [tab, setTab] = useState<Tab>('trade');
-  const [read, setRead] = useState<string[]>([]);
+  const { colors, fontScale, up } = useTheme();
 
-  const list = MESSAGES.filter((m) => m.tab === tab);
-  const unreadCount = MESSAGES.filter((m) => m.unread && !read.includes(m.id)).length;
+  const messages = useAppStore((s) => s.messages);
+  const readMsgs = useAppStore((s) => s.readMsgs);
+  const readMessage = useAppStore((s) => s.readMessage);
+  const readAllMessages = useAppStore((s) => s.readAllMessages);
 
-  const markAll = () => setRead(MESSAGES.map((m) => m.id));
+  const [tab, setTab] = useState<Tab>('all');
+
+  const list = useMemo(
+    () => (tab === 'all' ? messages : messages.filter((m) => m.cat === tab)),
+    [messages, tab],
+  );
+
+  const unreadCount = messages.filter((m) => !readMsgs.includes(m.id)).length;
 
   return (
     <View style={[st.root, { backgroundColor: colors.bg }]}>
-      <View style={{ paddingTop: insets.top }}>
+      <View style={{ paddingTop: insets.top, backgroundColor: colors.card }}>
         <NavBar
           title="消息中心"
           onBack={() => navigation.goBack()}
           right={
             unreadCount > 0 ? (
-              <Pressable onPress={markAll} hitSlop={8}>
-                <Text style={[st.markAll, { color: colors.ac, fontSize: FONT_SIZE.body * fontScale }]}>
+              <ScalePressable onPress={readAllMessages} scale={0.92} duration={120} hitSlop={8}>
+                <Text style={[st.markAll, { color: colors.t2, fontSize: 14 * fontScale }]}>
                   全部已读
                 </Text>
-              </Pressable>
+              </ScalePressable>
             ) : undefined
           }
         />
-      </View>
-
-      <View style={{ paddingHorizontal: 16, paddingVertical: 8 }}>
-        <Segmented options={TABS} value={tab} onChange={setTab} />
       </View>
 
       <ScrollView
@@ -101,65 +82,141 @@ export function MessagesScreen() {
         contentContainerStyle={{ paddingBottom: insets.bottom + 16 }}
         showsVerticalScrollIndicator={false}
       >
+        {/* 原型 `<div class="seg" id="msSeg"></div>` —— 位于 `.fbody` 内 */}
+        <SegRow options={TABS} value={tab} onChange={setTab} />
+
         {list.length === 0 ? (
           <View style={st.empty}>
-            <Text style={{ color: colors.t3, fontSize: FONT_SIZE.bodyLg * fontScale }}>暂无消息</Text>
+            <Text style={{ color: colors.t3, fontSize: 16 * fontScale }}>暂无消息</Text>
           </View>
         ) : (
-          list.map((m) => {
-            const unread = m.unread && !read.includes(m.id);
-            return (
-              <Pressable
-                key={m.id}
-                onPress={() => setRead((r) => [...r, m.id])}
-                style={({ pressed }) => [
-                  st.msgItem,
-                  { backgroundColor: colors.card, borderBottomColor: colors.line },
-                  pressed && { opacity: 0.7 },
-                ]}
-              >
-                <View style={st.msgTop}>
-                  <View style={st.msgTitleWrap}>
-                    {unread && <View style={[st.unreadDot, { backgroundColor: colors.ac }]} />}
+          <FCard>
+            {list.map((m, mi) => {
+              const unread = !readMsgs.includes(m.id);
+              return (
+                <ScalePressable
+                  key={m.id}
+                  onPress={() => readMessage(m.id)}
+                  scale={0.995}
+                  duration={120}
+                  style={[
+                    st.msg,
+                    { borderTopColor: colors.rowLine },
+                    /**
+                     * 原型 `.msg:first-child{ border-top:0 }`
+                     */
+                    mi === 0 && { borderTopWidth: 0 },
+                  ]}
+                >
+                  {unread ? (
+                    <View style={[st.unreadDot, { backgroundColor: up }]} />
+                  ) : null}
+                  <View style={st.ih}>
+                    {/**
+                     * 原型 `<b style="font-size:14px">${m.t}</b>`
+                     * ⚠️ `<b>` 默认 font-weight:bold（700），不可用 500。
+                     *   `.ih b{ font-size:15px }` 被内联 `font-size:14px` 覆盖。
+                     */}
                     <Text
                       style={[
-                        st.msgTitle,
-                        { color: colors.t1, fontSize: FONT_SIZE.bodyLg * fontScale },
+                        st.ihTitle,
+                        { color: colors.t1, fontSize: 14 * fontScale, lineHeight: 20 },
                       ]}
                     >
                       {m.title}
                     </Text>
+                    {/* 原型 `.ih small{ color:#98A1B2; font-size:11px }` */}
+                    <Text
+                      style={[
+                        st.ihTime,
+                        { color: '#98A1B2', fontSize: 11 * fontScale, lineHeight: 16 },
+                      ]}
+                    >
+                      {mdhm(m.ts)}
+                    </Text>
+                    {/**
+                     * 原型 `.ih em{ margin-left:auto; font-style:normal; font-size:11px;
+                     *                 color:var(--ac); background:var(--tint);
+                     *                 padding:2px 8px; border-radius:10px; white-space:nowrap }`
+                     */}
+                    <View style={[st.ihCat, { backgroundColor: colors.tint }]}>
+                      <Text style={{ color: colors.ac, fontSize: 11 * fontScale, lineHeight: 16 }}>
+                        {CAT_LABEL[m.cat]}
+                      </Text>
+                    </View>
                   </View>
-                  <Text style={[st.msgTime, { color: colors.t3, fontSize: FONT_SIZE.caption * fontScale }]}>
-                    {m.time}
+                  {/**
+                   * 原型 `.msg p{ font-size:12.5px; color:#677085; margin-top:4px; line-height:1.5 }`
+                   * → 行高 12.5 × 1.5 = 18.75px
+                   */}
+                  <Text
+                    style={[
+                      st.msgBody,
+                      { color: '#677085', fontSize: 12.5 * fontScale, lineHeight: 18.75 },
+                    ]}
+                  >
+                    {m.body}
                   </Text>
-                </View>
-                <Text style={[st.msgBody, { color: colors.t2, fontSize: FONT_SIZE.body * fontScale }]}>
-                  {m.body}
-                </Text>
-              </Pressable>
-            );
-          })
+                </ScalePressable>
+              );
+            })}
+          </FCard>
         )}
       </ScrollView>
     </View>
   );
 }
 
+/**
+ * 原型消息时间：`toLocaleString('zh-CN',{month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit'})`
+ *
+ * ⚠️ `zh-CN` 的短格式用 **`/`** 分隔（`11/01 18:27`），不是 `-`。
+ */
+function mdhm(ts: number): string {
+  const d = new Date(ts);
+  const p = (n: number) => String(n).padStart(2, '0');
+  return `${p(d.getMonth() + 1)}/${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+}
+
 const st = StyleSheet.create({
   root: { flex: 1 },
   scroll: { flex: 1 },
-  markAll: { fontWeight: '500' },
-  msgItem: {
-    paddingHorizontal: 16,
-    paddingVertical: 14,
-    borderBottomWidth: StyleSheet.hairlineWidth,
+  /** 原型 `.nav .rt{ font-size:14px; color:#666; font-weight:400 }` */
+  markAll: { fontWeight: '400' },
+
+  /* .msg —— 原型 `padding:12px 14px 12px 18px; border-top:1px solid rgba(120,135,165,.1)` */
+  msg: {
+    paddingHorizontal: 14,
+    paddingVertical: 12,
+    paddingLeft: 18,
+    borderTopWidth: 1,
   },
-  msgTop: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
-  msgTitleWrap: { flexDirection: 'row', alignItems: 'center', gap: 6, flex: 1 },
-  unreadDot: { width: 7, height: 7, borderRadius: 4 },
-  msgTitle: { fontWeight: '600', flexShrink: 1 },
-  msgTime: {},
-  msgBody: { marginTop: 6, lineHeight: 20 },
-  empty: { alignItems: 'center', paddingVertical: 60 },
+  /** 原型 `.msg.new:before{ left:7px; top:19px; width:6px; height:6px; border-radius:50% }` */
+  unreadDot: {
+    position: 'absolute',
+    left: 7,
+    top: 19,
+    width: 6,
+    height: 6,
+    borderRadius: 3,
+  },
+
+  /* .ih —— 原型 `display:flex; align-items:center; gap:6px` */
+  ih: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  ihTitle: { fontWeight: '700', flexShrink: 1 },
+  ihTime: {},
+  /** 原型 `.ih em{ margin-left:auto; padding:2px 8px; border-radius:10px }` */
+  ihCat: {
+    marginLeft: 'auto',
+    paddingHorizontal: 8,
+    paddingVertical: 2,
+    borderRadius: 10,
+    overflow: 'hidden',
+  },
+
+  /** 原型 `.msg p{ margin-top:4px }` */
+  msgBody: { marginTop: 4 },
+
+  /** 原型 `.empty{ text-align:center; padding:60px 0 80px; color:#999; font-size:16px }` */
+  empty: { alignItems: 'center', paddingTop: 60, paddingBottom: 80 },
 });

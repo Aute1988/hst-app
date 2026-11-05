@@ -1,0 +1,90 @@
+# Codemagic —— 云端 macOS 编译 unsigned IPA
+#
+# 用途：与 .github/workflows/build-ios-unsigned.yml 等价的备选通道。
+#       免费个人版每月 500 分钟 macOS M2 额度。
+#
+# 用法：
+#   1. 注册 https://codemagic.io → Add application → Other → 填仓库 HTTPS/SSH 地址
+#   2. 把本文件放在仓库根目录（已在根目录）
+#   3. Codemagic 页面 → Start new build → 选 workflow ios-unsigned
+#
+# ⚠️ 注意：公开仓库意味着源码公开，确认不含密钥后再用。
+
+name: 华盛通 iOS 构建
+
+type: iOS
+platform: ios
+
+workflows:
+  ios-unsigned:
+    name: iOS 未签名 IPA
+    max_build_duration: 60
+    instance_type: mac_mini_m2
+
+    environment:
+      node: v22.13.0
+      xcode: latest
+      cocoapods: default
+
+    scripts:
+      - name: 安装依赖
+        script: npm ci
+
+      - name: 生成 iOS 原生工程
+        script: npx expo prebuild --platform ios --clean --no-install
+
+      - name: 安装 CocoaPods 依赖
+        script: cd ios && pod install
+
+      - name: 探测 workspace 与 scheme
+        script: |
+          set -euo pipefail
+          WORKSPACE=$(find ios -maxdepth 1 -name '*.xcworkspace' | head -n 1)
+          if [ -z "$WORKSPACE" ]; then
+            echo "❌ 找不到 .xcworkspace（pod install 后应该才生成）" >&2
+            exit 1
+          fi
+          SCHEME=$(basename "${WORKSPACE%.xcworkspace}")
+          # 若同名 scheme 不存在，取第一个非 Pods/Tests 的 scheme
+          xcodebuild -workspace "$WORKSPACE" -list -json > "$CM_BUILD_DIR/xcodebuild-list.json" 2>/dev/null || true
+          FIRST=$(node scripts/ios-pick-scheme.mjs "$SCHEME" < "$CM_BUILD_DIR/xcodebuild-list.json")
+          [ -n "$FIRST" ] && SCHEME="$FIRST"
+          echo "IOS_WORKSPACE=$WORKSPACE" >> "$CM_BUILD_DIR/ios-env.sh"
+          echo "IOS_SCHEME=$SCHEME" >> "$CM_BUILD_DIR/ios-env.sh"
+          echo "workspace = $WORKSPACE"
+          echo "scheme    = $SCHEME"
+
+      - name: xcodebuild archive（跳过签名）
+        script: |
+          source "$CM_BUILD_DIR/ios-env.sh"
+          set -euo pipefail
+          xcodebuild archive \
+            -workspace "$IOS_WORKSPACE" \
+            -scheme "$IOS_SCHEME" \
+            -sdk iphoneos \
+            -configuration Release \
+            -archivePath "$CM_BUILD_DIR/build/${IOS_SCHEME}.xcarchive" \
+            -derivedDataPath "$CM_BUILD_DIR/build/DerivedData" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            2>&1 | tee "$CM_BUILD_DIR/xcodebuild.log"
+
+      - name: 打包 unsigned IPA
+        script: |
+          source "$CM_BUILD_DIR/ios-env.sh"
+          set -euo pipefail
+          APP_PATH=$(find "$CM_BUILD_DIR/build/${IOS_SCHEME}.xcarchive/Products/Applications" -maxdepth 1 -name '*.app' | head -n 1)
+          if [ -z "$APP_PATH" ]; then
+            echo "❌ archive 里找不到 .app" >&2
+            exit 1
+          fi
+          mkdir -p "$CM_BUILD_DIR/build/Payload" "$CM_BUILD_DIR/out"
+          cp -R "$APP_PATH" "$CM_BUILD_DIR/build/Payload/"
+          cd "$CM_BUILD_DIR/build/Payload"
+          zip -qry "$CM_BUILD_DIR/out/${IOS_SCHEME}-unsigned.ipa" .
+          ls -lh "$CM_BUILD_DIR/out/${IOS_SCHEME}-unsigned.ipa"
+
+    artifacts:
+      - out/*.ipa
+      - xcodebuild.log

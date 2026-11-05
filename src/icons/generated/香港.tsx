@@ -6,18 +6,34 @@ import React from 'react';
 import Svg, { Circle, G, Path } from 'react-native-svg';
 
 export interface 香港Props {
-  /** 图标尺寸（正方形） */
+  /** 图标尺寸（正方形图标使用） */
   size?: number;
-  /** 图标主色，影响 currentColor 与继承色 */
+  /** 宽度（非正方形图标使用，优先级高于 size） */
+  width?: number;
+  /** 高度（非正方形图标使用，优先级高于 size） */
+  height?: number;
+  /**
+   * 图标主色（currentColor 语义）。
+   * 对应原型 `.ic2{color:var(--icink)}` —— 暗夜主题应为 #E8EDF5。
+   * 留空则自动取主题令牌（--icink）。
+   */
   color?: string;
   style?: React.ComponentProps<typeof Svg>['style'];
 }
 
-export function 香港({ size = 32, color = '#14171F', style }: 香港Props) {
+export function 香港({
+  size = 32,
+  width,
+  height,
+  color = '#14171F',
+  style,
+}: 香港Props) {
+  const w = width ?? size;
+  const h = height ?? size;
   return (
     <Svg
-      width={size}
-      height={size}
+      width={w}
+      height={h}
       viewBox="0 0 20 20"
       fill="none"
       color={color}

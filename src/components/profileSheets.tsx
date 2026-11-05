@@ -1,0 +1,535 @@
+/**
+ * 个人资料相关弹层
+ *
+ * 对应原型：
+ *   `组件/弹层/80_设置头像.html`  -> AvatarSheet
+ *   `组件/弹层/81_修改昵称.html`  -> NicknameSheet
+ *   `组件/弹层/82_登录密码.html`  -> PasswordSheet
+ *   `组件/弹层/83_分享面板.html`  -> ShareSheet
+ */
+import React, { useEffect, useMemo, useState } from 'react';
+import { View, Text, TextInput, StyleSheet } from 'react-native';
+import { useTheme } from '../theme/ThemeContext';
+import { FONT_SIZE } from '../theme/tokens';
+import { Sheet, SheetButton } from '../components/sheet';
+import { ScalePressable } from '../components/press';
+import { useToast } from '../components/toast';
+import { 显示密码, 隐藏密码 } from '../icons/generated';
+
+/* ------------------------------------------------------------------ *
+ * 预设头像
+ * ------------------------------------------------------------------ */
+
+export const AVATARS = [
+  { ch: '华', from: '#FF8A3D', to: '#FF5A3C' },
+  { ch: '牛', from: '#2F6BFF', to: '#36D1FF' },
+  { ch: '稳', from: '#0B7A4B', to: '#3FA877' },
+  { ch: '金', from: '#C08A2A', to: '#F1D184' },
+  { ch: '星', from: '#6A4BFF', to: '#C38BFF' },
+  { ch: '投', from: '#1F2633', to: '#4A5366' },
+];
+
+/* ------------------------------------------------------------------ *
+ * 设置头像
+ * ------------------------------------------------------------------ */
+
+export function AvatarSheet({
+  visible,
+  onClose,
+  value,
+  onChange,
+}: {
+  visible: boolean;
+  onClose: () => void;
+  value?: number;
+  onChange: (index: number) => void;
+}) {
+  const { colors, fontScale } = useTheme();
+  const { showToast } = useToast();
+  const [picked, setPicked] = useState(value ?? 0);
+  /** 头像网格容器宽度（用于让 6 个备选自适应排进同一行） */
+  const [avpW, setAvpW] = useState(0);
+
+  /**
+   * 单个备选头像的边长。
+   * 公式：(容器宽 - 5×gap) / 6 ⇒ 6 个刚好排满一行。
+   * 上限 48px（避免大屏上过大），下限 32px。
+   */
+  const avpSize = useMemo(() => {
+    if (avpW <= 0) return 44;
+    const gap = 6;
+    const size = (avpW - gap * (AVATARS.length - 1)) / AVATARS.length;
+    return Math.max(32, Math.min(48, Math.floor(size)));
+  }, [avpW]);
+
+  /** 打开时同步外部值（React 官方推荐的「渲染期调整 state」模式） */
+  const [lastAvatar, setLastAvatar] = useState({ visible, value });
+  if (visible !== lastAvatar.visible || value !== lastAvatar.value) {
+    setLastAvatar({ visible, value });
+    if (visible) setPicked(value ?? 0);
+  }
+
+  const pick = (i: number) => {
+    setPicked(i);
+    onChange(i);
+    showToast('头像已更新');
+    onClose();
+  };
+
+  return (
+    <Sheet
+      visible={visible}
+      onClose={onClose}
+      title="设置头像"
+      subtitle="选择预设头像，或从相册上传"
+    >
+      {/**
+       * ⚠️ 用户需求：六个备选头像必须在**同一行**。
+       *
+       * 实测（390px 视口）：弹层内容宽 350px，
+       * 原实现 6×52px + 5×gap10px = 362px > 350px ⇒ 第 6 个换行。
+       *
+       * 修复：改为按**容器宽度自适应**——每格宽 = (容器宽 - 5×gap) / 6，
+       * 保证任意屏宽下 6 个都能排进一行（并设 48px 上限，避免过大屏上过大）。
+       */}
+      <View
+        style={s.avpGrid}
+        onLayout={(e) => setAvpW(e.nativeEvent.layout.width)}
+      >
+        {AVATARS.map((a, i) => {
+          const active = i === picked;
+          const size = avpSize;
+          return (
+            <ScalePressable
+              key={a.ch}
+              onPress={() => pick(i)}
+              scale={0.92}
+              duration={150}
+              style={[
+                s.avpItem,
+                {
+                  width: size,
+                  height: size,
+                  borderRadius: size / 2,
+                  backgroundColor: a.from,
+                  borderColor: active ? colors.ac : 'transparent',
+                  borderWidth: active ? 2 : 0,
+                },
+              ]}
+            >
+              <Text
+                style={[
+                  s.avpText,
+                  {
+                    /**
+                     * 字号跟随圆形自适应，并**封顶**在半径以内
+                     * （大字体档位下也不至于溢出圆形）。
+                     */
+                    fontSize: Math.min(size * 0.34 * fontScale, size * 0.42),
+                  },
+                ]}
+              >
+                {a.ch}
+              </Text>
+            </ScalePressable>
+          );
+        })}
+      </View>
+
+      <ScalePressable
+        onPress={() => {
+          showToast('相册上传');
+          onClose();
+        }}
+        scale={0.97}
+        duration={120}
+        style={[s.uploadBtn, { backgroundColor: colors.ac }]}
+      >
+        <Text style={[s.uploadText, { color: colors.card }]}>从相册选择</Text>
+      </ScalePressable>
+    </Sheet>
+  );
+}
+
+/* ------------------------------------------------------------------ *
+ * 修改昵称
+ * ------------------------------------------------------------------ */
+
+export function NicknameSheet({
+  visible,
+  onClose,
+  value,
+  onChange,
+}: {
+  visible: boolean;
+  onClose: () => void;
+  value?: string;
+  onChange: (nickname: string) => void;
+}) {
+  const { colors, fontScale } = useTheme();
+  const { showToast } = useToast();
+  const [text, setText] = useState(value ?? '');
+
+  /** 打开时同步外部值（React 官方推荐的「渲染期调整 state」模式） */
+  const [lastNick, setLastNick] = useState({ visible, value });
+  if (visible !== lastNick.visible || value !== lastNick.value) {
+    setLastNick({ visible, value });
+    if (visible) setText(value ?? '');
+  }
+
+  /** 2~16 位，支持中英文、数字、下划线 */
+  const valid = /^[一-龥A-Za-z0-9_]{2,16}$/.test(text.trim());
+  const canSave = valid && text.trim() !== (value ?? '');
+
+  return (
+    <Sheet
+      visible={visible}
+      onClose={onClose}
+      title="修改昵称"
+      subtitle="2~16 个字符，支持中英文、数字和下划线"
+    >
+      <View style={[s.fi, { borderBottomColor: colors.line }]}>
+        <TextInput
+          value={text}
+          onChangeText={setText}
+          placeholder="HS8888 · demo"
+          placeholderTextColor={colors.t3}
+          maxLength={16}
+          autoFocus
+          style={[
+            s.fiInput,
+            {
+              color: text && !valid ? '#E5484D' : colors.t1,
+              fontSize: FONT_SIZE.bodyLg * fontScale,
+            },
+          ]}
+        />
+        <Text style={{ color: colors.t3, fontSize: 12 * fontScale }}>
+          {text.length}/16
+        </Text>
+      </View>
+
+      {text && !valid ? (
+        <Text style={[s.err, { color: '#E5484D', fontSize: FONT_SIZE.caption * fontScale }]}>
+          昵称需为 2~16 位中英文、数字或下划线
+        </Text>
+      ) : null}
+
+      <SheetButton
+        label="保存"
+        disabled={!canSave}
+        onPress={() => {
+          onChange(text.trim());
+          showToast('昵称已保存');
+          onClose();
+        }}
+      />
+    </Sheet>
+  );
+}
+
+/* ------------------------------------------------------------------ *
+ * 设置 / 修改登录密码
+ * ------------------------------------------------------------------ */
+
+export function PasswordSheet({
+  visible,
+  onClose,
+  email,
+  hasPassword,
+  onSuccess,
+}: {
+  visible: boolean;
+  onClose: () => void;
+  email?: string;
+  hasPassword?: boolean;
+  onSuccess?: () => void;
+}) {
+  const { colors, fontScale } = useTheme();
+  const { showToast } = useToast();
+  const [code, setCode] = useState('');
+  const [password, setPassword] = useState('');
+  const [confirm, setConfirm] = useState('');
+  const [showPw, setShowPw] = useState(false);
+  const [countdown, setCountdown] = useState(0);
+
+  useEffect(() => {
+    if (countdown <= 0) return;
+    const t = setTimeout(() => setCountdown((c) => c - 1), 1000);
+    return () => clearTimeout(t);
+  }, [countdown]);
+
+  /** 打开时重置表单（React 官方推荐的「渲染期调整 state」模式） */
+  const [lastPwVisible, setLastPwVisible] = useState(visible);
+  if (visible !== lastPwVisible) {
+    setLastPwVisible(visible);
+    if (visible) {
+      setCode('');
+      setPassword('');
+      setConfirm('');
+      setCountdown(0);
+    }
+  }
+
+  const masked = email ? maskEmail(email) : '你的邮箱';
+
+  /** 密码强度 0/1/2/3 */
+  const strength = (() => {
+    if (!password) return 0;
+    let score = 0;
+    if (password.length >= 8) score += 1;
+    if (/[a-z]/.test(password) && /[A-Z]/.test(password)) score += 1;
+    if (/\d/.test(password) && /[^A-Za-z0-9]/.test(password)) score += 1;
+    return Math.min(3, score);
+  })();
+
+  const pwValid = password.length >= 8 && /[A-Za-z]/.test(password) && /\d/.test(password);
+  const canSave = code.length >= 4 && pwValid && password === confirm;
+
+  return (
+    <Sheet
+      visible={visible}
+      onClose={onClose}
+      title={hasPassword ? '修改登录密码' : '设置登录密码'}
+      subtitle={
+        hasPassword ? '修改后请使用新密码登录' : '设置后可使用 邮箱 + 密码 登录'
+      }
+    >
+      <View style={[s.fi, { borderBottomColor: colors.line }]}>
+        <Text style={[s.fiLabel, { color: colors.t3, fontSize: FONT_SIZE.bodyLg * fontScale }]}>
+          验证码
+        </Text>
+        <TextInput
+          value={code}
+          onChangeText={setCode}
+          placeholder={`发送至 ${masked}`}
+          placeholderTextColor={colors.t3}
+          keyboardType="number-pad"
+          maxLength={6}
+          style={[s.fiInput, { color: colors.t1, fontSize: FONT_SIZE.bodyLg * fontScale }]}
+        />
+        <ScalePressable
+          onPress={() => setCountdown(60)}
+          disabled={countdown > 0}
+          hitSlop={8}
+          scale={0.92}
+        >
+          <Text
+            style={{
+              color: countdown > 0 ? colors.t3 : colors.ac,
+              fontSize: FONT_SIZE.body * fontScale,
+            }}
+          >
+            {countdown > 0 ? `${countdown}s` : '获取验证码'}
+          </Text>
+        </ScalePressable>
+      </View>
+
+      <View style={[s.fi, { borderBottomColor: colors.line }]}>
+        <Text style={[s.fiLabel, { color: colors.t3, fontSize: FONT_SIZE.bodyLg * fontScale }]}>
+          新密码
+        </Text>
+        <TextInput
+          value={password}
+          onChangeText={setPassword}
+          placeholder="8~20位，含字母和数字"
+          placeholderTextColor={colors.t3}
+          maxLength={20}
+          secureTextEntry={!showPw}
+          autoCapitalize="none"
+          style={[s.fiInput, { color: colors.t1, fontSize: FONT_SIZE.bodyLg * fontScale }]}
+        />
+        <ScalePressable onPress={() => setShowPw((v) => !v)} hitSlop={8} scale={0.88}>
+          {showPw ? (
+            <隐藏密码 size={20} color={colors.t3} />
+          ) : (
+            <显示密码 size={20} color={colors.t3} />
+          )}
+        </ScalePressable>
+      </View>
+
+      <View style={s.pwm}>
+        {[0, 1, 2].map((i) => {
+          const color =
+            strength === 0
+              ? colors.line
+              : strength === 1
+                ? '#E5484D'
+                : strength === 2
+                  ? '#E8A33A'
+                  : colors.ac;
+          return (
+            <View
+              key={i}
+              style={[
+                s.pwmSeg,
+                { backgroundColor: i < strength ? color : colors.isDark ? '#18223A' : '#E6E9EF' },
+              ]}
+            />
+          );
+        })}
+        <Text style={{ color: colors.t3, fontSize: 11 * fontScale, width: 34, textAlign: 'right' }}>
+          {strength === 0 ? '' : strength === 1 ? '弱' : strength === 2 ? '中' : '强'}
+        </Text>
+      </View>
+
+      <View style={[s.fi, { borderBottomColor: colors.line }]}>
+        <Text style={[s.fiLabel, { color: colors.t3, fontSize: FONT_SIZE.bodyLg * fontScale }]}>
+          确认密码
+        </Text>
+        <TextInput
+          value={confirm}
+          onChangeText={setConfirm}
+          placeholder="再次输入新密码"
+          placeholderTextColor={colors.t3}
+          maxLength={20}
+          secureTextEntry={!showPw}
+          autoCapitalize="none"
+          style={[
+            s.fiInput,
+            {
+              color: confirm && confirm !== password ? '#E5484D' : colors.t1,
+              fontSize: FONT_SIZE.bodyLg * fontScale,
+            },
+          ]}
+        />
+        <ScalePressable onPress={() => setShowPw((v) => !v)} hitSlop={8} scale={0.88}>
+          {showPw ? (
+            <隐藏密码 size={20} color={colors.t3} />
+          ) : (
+            <显示密码 size={20} color={colors.t3} />
+          )}
+        </ScalePressable>
+      </View>
+
+      <SheetButton
+        label="确认设置"
+        disabled={!canSave}
+        onPress={() => {
+          onSuccess?.();
+          showToast(hasPassword ? '密码已修改' : '登录密码设置成功');
+          onClose();
+        }}
+      />
+    </Sheet>
+  );
+}
+
+/* ------------------------------------------------------------------ *
+ * 分享面板
+ * ------------------------------------------------------------------ */
+
+const SHARE_TARGETS = [
+  { key: 'wechat', ch: '微', label: '微信', color: '#07C160' },
+  { key: 'moments', ch: '圈', label: '朋友圈', color: '#1AAD19' },
+  { key: 'qq', ch: 'Q', label: 'QQ', color: '#12B7F5' },
+  { key: 'weibo', ch: '博', label: '微博', color: '#E6162D' },
+  { key: 'link', ch: '链', label: '复制链接', color: '#6B7487' },
+  { key: 'poster', ch: '图', label: '生成海报', color: '#C08A2A' },
+];
+
+export function ShareSheet({
+  visible,
+  onClose,
+  title = '华盛通',
+  onShare,
+}: {
+  visible: boolean;
+  onClose: () => void;
+  title?: string;
+  onShare?: (target: string, label: string) => void;
+}) {
+  const { colors, fontScale } = useTheme();
+  const { showToast } = useToast();
+
+  const share = (key: string, label: string) => {
+    onShare?.(key, label);
+    showToast(
+      key === 'link'
+        ? '链接已复制'
+        : key === 'poster'
+          ? '海报已保存到相册'
+          : `已分享到${label}`,
+    );
+    onClose();
+  };
+
+  return (
+    <Sheet visible={visible} onClose={onClose} title="分享到" subtitle={title}>
+      <View style={s.shareGrid}>
+        {SHARE_TARGETS.map((t) => (
+          <ScalePressable
+            key={t.key}
+            onPress={() => share(t.key, t.label)}
+            scale={0.92}
+            duration={150}
+            style={s.shareItem}
+          >
+            <View style={[s.shareIcon, { backgroundColor: t.color }]}>
+              <Text style={[s.shareCh, { fontSize: 17 * fontScale }]}>{t.ch}</Text>
+            </View>
+            <Text style={{ color: colors.t3, fontSize: 12 * fontScale }}>{t.label}</Text>
+          </ScalePressable>
+        ))}
+      </View>
+
+      <SheetButton label="取消" tone="muted" onPress={onClose} />
+    </Sheet>
+  );
+}
+
+/* ------------------------------------------------------------------ *
+ * 工具
+ * ------------------------------------------------------------------ */
+
+function maskEmail(email: string): string {
+  const [name, domain] = email.split('@');
+  if (!domain) return email;
+  const head = name.slice(0, 2);
+  return `${head}***@${domain}`;
+}
+
+const s = StyleSheet.create({
+  /**
+   * 头像网格 —— 6 个备选必须同一行（用户需求）
+   * gap 6px，每格宽由 `avpSize` 自适应计算。
+   */
+  avpGrid: { flexDirection: 'row', flexWrap: 'nowrap', gap: 6 },
+  avpItem: {
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  avpText: { color: '#FFFFFF', fontWeight: '700' },
+  uploadBtn: {
+    marginTop: 18,
+    height: 44,
+    borderRadius: 22,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  uploadText: { fontSize: FONT_SIZE.bodyLg, fontWeight: '500' },
+
+  fi: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    height: 52,
+    borderBottomWidth: 1,
+    gap: 10,
+  },
+  fiLabel: { width: 64 },
+  fiInput: { flex: 1, padding: 0, outlineWidth: 0 },
+  err: { marginTop: 8 },
+  pwm: { flexDirection: 'row', alignItems: 'center', gap: 4, paddingTop: 6 },
+  pwmSeg: { flex: 1, height: 3, borderRadius: 2 },
+
+  shareGrid: { flexDirection: 'row', flexWrap: 'wrap' },
+  shareItem: { width: '33.33%', alignItems: 'center', gap: 6, marginBottom: 16 },
+  shareIcon: {
+    width: 46,
+    height: 46,
+    borderRadius: 14,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  shareCh: { color: '#FFFFFF', fontWeight: '700' },
+});

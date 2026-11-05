@@ -1,0 +1,262 @@
+/**
+ * 资金存入 —— 对应原型 `组件/功能页/61_资金存入.html`
+ *
+ * 流程：选择币种（HKD / USD / USDT） → 银行通道一~四 或 USDT 网络 → 转入金额 → 账户信息 → 提交转入通知
+ */
+import React, { useMemo, useState } from 'react';
+import { View, Text, ScrollView, StyleSheet } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { useNavigation } from '@react-navigation/native';
+import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
+import { useTheme } from '../theme/ThemeContext';
+import { FONT_SIZE } from '../theme/tokens';
+import { NavBar } from '../components/ui';
+import { ScalePressable } from '../components/press';
+import { Chip, FieldLabel, AmountInput, KeyValueRow, Note, FCard } from '../components/forms';
+import { PrimaryButton } from '../components/hero';
+import {
+  DEPOSIT_CHANNELS,
+  USDT_DEPOSIT_INFO,
+  USDT_NETWORKS,
+  type UsdtNetwork,
+} from '../data/funds';
+import { fmtMoney } from '../utils/format';
+import { useAppStore } from '../store/useAppStore';
+import type { RootStackParamList } from '../navigation/routes';
+
+type Nav = NativeStackNavigationProp<RootStackParamList>;
+
+type DepositCur = 'HKD' | 'USD' | 'USDT';
+
+const CUR_OPTIONS: { label: string; value: DepositCur }[] = [
+  { label: 'HKD', value: 'HKD' },
+  { label: 'USD', value: 'USD' },
+  { label: 'USDT', value: 'USDT' },
+];
+
+const QUICK_AMOUNTS = ['1,000', '5,000', '10,000', '50,000'];
+
+export function DepositScreen() {
+  const navigation = useNavigation<Nav>();
+  const insets = useSafeAreaInsets();
+  const { colors, fontScale } = useTheme();
+  const user = useAppStore((s) => s.user);
+  /** ⚠️ 用户需求 1：提交充值时生成充值订单 */
+  const addDepositOrder = useAppStore((s) => s.addDepositOrder);
+
+  const [cur, setCur] = useState<DepositCur>('HKD');
+  const [channelId, setChannelId] = useState(DEPOSIT_CHANNELS[0].id);
+  const [net, setNet] = useState<UsdtNetwork>('TRC20');
+  const [amount, setAmount] = useState('');
+
+  const isUsdt = cur === 'USDT';
+
+  /**
+   * 收款通道 —— 原型 `组件/功能页/61_资金存入.html` 的 `#dpB` 是**固定 4 个通道**（与币种无关）：
+   *   `<span class="chip on" data-v="通道一">通道一</span> … 通道四`
+   * （规范 12.1：每币种均需 4 条通道）
+   */
+  const channels = DEPOSIT_CHANNELS;
+
+  const channel = useMemo(
+    () => channels.find((c) => c.id === channelId) ?? channels[0],
+    [channels, channelId],
+  );
+
+  const usdtInfo = USDT_DEPOSIT_INFO[net];
+
+  const amountNum = Number(amount.replace(/,/g, '')) || 0;
+  const minAmount = isUsdt ? usdtInfo.min : 0;
+  const belowMin = isUsdt && amountNum > 0 && amountNum < minAmount;
+
+  const submit = () => {
+    if (belowMin) return;
+    /**
+     * ⚠️ 用户需求 1：提交充值 → 生成一条**充值订单**（初始「审核中」）
+     * —— 5 秒后自动变为「已到账」（见 store 的 `addDepositOrder`）。
+     */
+    addDepositOrder({
+      currency: cur,
+      amount: amountNum,
+      fee: 0,
+      method: isUsdt ? 'usdt' : 'bank',
+      network: isUsdt ? net : undefined,
+    });
+    navigation.goBack();
+  };
+
+  return (
+    <View style={[st.root, { backgroundColor: colors.bg }]}>
+      <View style={{ paddingTop: insets.top, backgroundColor: colors.card }}>
+        <NavBar
+          title="资金存入"
+          onBack={() => navigation.goBack()}
+          /**
+           * ⚠️ 用户需求 1：充值页右上角添加「我的订单」按钮
+           * —— 点击可查看所有充值订单。
+           *
+           * 原型 `.nav .rt{ position:absolute; right:14px; font-size:14px; color:#666;
+           *           font-weight:400; cursor:pointer }`
+           */
+          right={
+            <ScalePressable
+              onPress={() => navigation.navigate('FundOrders', { kind: 'deposit' })}
+              scale={0.94}
+              duration={120}
+              hitSlop={8}
+              accessibilityRole="button"
+              accessibilityLabel="我的订单"
+            >
+              <Text style={{ color: colors.t2, fontSize: 14 * fontScale }}>我的订单</Text>
+            </ScalePressable>
+          }
+        />
+      </View>
+
+      <ScrollView
+        style={st.scroll}
+        contentContainerStyle={{ paddingBottom: insets.bottom + 24 }}
+        showsVerticalScrollIndicator={false}
+        keyboardShouldPersistTaps="handled"
+      >
+        {/* 选择币种 */}
+        <FCard padded>
+          <FieldLabel>选择币种</FieldLabel>
+          <View style={st.chipRow}>
+            {CUR_OPTIONS.map((o) => (
+              <Chip
+                key={o.value}
+                label={o.label}
+                active={o.value === cur}
+                onPress={() => {
+                  setCur(o.value);
+                  setAmount('');
+                }}
+              />
+            ))}
+          </View>
+
+          {/* 收款账户通道（USDT 走网络） */}
+          {!isUsdt && (
+            <View style={st.section}>
+              <FieldLabel>收款账户</FieldLabel>
+              <View style={st.chipRow}>
+                {channels.map((c) => (
+                  <Chip
+                    key={c.id}
+                    label={c.label}
+                    active={c.id === channel?.id}
+                    onPress={() => setChannelId(c.id)}
+                  />
+                ))}
+              </View>
+            </View>
+          )}
+
+          {/* USDT 充值网络 */}
+          {isUsdt && (
+            <View style={st.section}>
+              <FieldLabel>充值网络</FieldLabel>
+              <View style={st.chipRow}>
+                {USDT_NETWORKS.map((n) => (
+                  <Chip
+                    key={n}
+                    label={n}
+                    active={n === net}
+                    onPress={() => setNet(n)}
+                  />
+                ))}
+              </View>
+            </View>
+          )}
+
+          {/* 转入金额 */}
+          <View style={st.section}>
+            <FieldLabel>转入金额</FieldLabel>
+            <AmountInput value={amount} onChangeText={setAmount} marginTop={0} />
+            <View style={st.chipRow}>
+              {QUICK_AMOUNTS.map((a) => (
+                <Chip
+                  key={a}
+                  label={a}
+                  onPress={() => setAmount(a.replace(/,/g, ''))}
+                />
+              ))}
+            </View>
+            {belowMin && (
+              <Text style={[st.errText, { color: '#E5484D', fontSize: FONT_SIZE.caption * fontScale }]}>
+                最小充值金额 {minAmount} {cur}
+              </Text>
+            )}
+          </View>
+        </FCard>
+
+        {/* 账户信息 */}
+        <FCard padded>
+          <FieldLabel>账户信息</FieldLabel>
+          {isUsdt ? (
+            <>
+              <KeyValueRow label="充值网络" value={net} />
+              <KeyValueRow
+                label="充值地址"
+                value={<Text style={[st.mono, { color: colors.t1 }]}>{usdtInfo.address}</Text>}
+              />
+              <KeyValueRow label="最小充值" value={`${minAmount} USDT`} />
+              <KeyValueRow label="到账时间" value={usdtInfo.arrival} />
+            </>
+          ) : channel ? (
+            <>
+              <KeyValueRow label="收款通道" value={channel.label} />
+              <KeyValueRow label="收款银行" value={channel.bank} />
+              <KeyValueRow label="账户名" value={channel.accountName} />
+              {/**
+               * 原型：`${DP_ACC[onv('dpB')]||'012-875-0'}-${(S.org||'0000').slice(-4)}88`
+               * —— 完整账号 = 账号前缀 + `-` + 机构码后 4 位 + `88`
+               *
+               * ⚠️ 原型是 `<span class="num">` → letter-spacing .2px + tabular-nums，
+               *    字号继承 `.kvr` 的 12.5px（**不是** 14px）。
+               */}
+              <KeyValueRow
+                label="账号"
+                num
+                value={`${channel.accountPrefix}-${(user.org || '0000').slice(-4)}88`}
+              />
+              <KeyValueRow label="SWIFT" num value={channel.swift} />
+              <KeyValueRow label="币种" value={cur} />
+              <KeyValueRow label="到账时间" value={channel.arrival} />
+            </>
+          ) : null}
+        </FCard>
+
+        {isUsdt && (
+          <Note>
+            请务必使用 {net} 网络转账，转入其他网络将导致资产无法找回；充值地址仅支持该网络。
+          </Note>
+        )}
+
+        {/* 提交 */}
+        <PrimaryButton
+          label="提交转入通知"
+          onPress={submit}
+          disabled={amountNum <= 0 || belowMin}
+        />
+
+        {amountNum > 0 && !belowMin && (
+          <Text style={[st.hint, { color: colors.t3, fontSize: FONT_SIZE.caption * fontScale }]}>
+            本次转入金额 {fmtMoney(amountNum)} {cur}
+          </Text>
+        )}
+      </ScrollView>
+    </View>
+  );
+}
+
+const st = StyleSheet.create({
+  root: { flex: 1 },
+  scroll: { flex: 1 },
+  section: { marginTop: 14 },
+  chipRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+  mono: { fontVariant: ['tabular-nums'], letterSpacing: 0.2, textAlign: 'right' },
+  errText: { marginTop: 8 },
+  hint: { marginTop: 10, textAlign: 'center' },
+});

@@ -65,6 +65,15 @@ export function fmtQty(n: number): string {
   return n.toLocaleString('en-US');
 }
 
+/** 成交量格式化：5474000 → 547.4万 */
+export function fmtVolume(n: number): string {
+  if (!Number.isFinite(n)) return '-';
+  const abs = Math.abs(n);
+  if (abs >= 1e8) return `${(n / 1e8).toFixed(2)}亿`;
+  if (abs >= 1e4) return `${(n / 1e4).toFixed(1)}万`;
+  return n.toLocaleString('en-US');
+}
+
 /** 百分比（不带正负号） */
 export function pct(n: number, d = 2): string {
   return `${fx(n, d)}%`;

@@ -1,0 +1,10 @@
+const all = [...document.querySelectorAll('[data-testid="route-EarningsCalendar"] *')];
+const find = (txt) => all.filter((e) => e.textContent === txt && e.children.length === 0);
+out.dayLabel = find('今天')[0] ? S(find('今天')[0], ['display','fontSize','lineHeight','marginBottom','textAlign','fontWeight']) : null;
+out.dayNum = all.filter((e) => e.children.length===0 && /^\d+$/.test(e.textContent||'')).slice(0,3).map((e)=>S(e,['display','fontSize','fontWeight','lineHeight','textAlign']));
+out.revLabel = find('预估营收')[0] ? S(find('预估营收')[0], ['display','fontSize','lineHeight','color','marginBottom']) : null;
+out.revVal = all.filter((e)=>/^\+\d+\.\d+%$/.test(e.textContent||'')).slice(0,2).map((e)=>S(e,['display','fontSize','fontWeight','lineHeight','color']));
+out.name = find('谷歌A')[0] ? S(find('谷歌A')[0],['display','fontSize','fontWeight','lineHeight']) : null;
+out.sub = all.filter((e)=>(e.textContent||'').includes('预估EPS')).slice(0,1).map((e)=>S(e,['display','fontSize','color','lineHeight','marginTop']));
+out.mini = find('提醒')[0] ? S(find('提醒')[0],['display','fontSize','color','lineHeight']) : null;
+out.rowParent = (() => { const e = find('谷歌A')[0]; let p=e; for(let i=0;i<6 && p;i++){ p=p.parentElement; if(p && getComputedStyle(p).display==='flex' && getComputedStyle(p).gap==='10px') break; } return p?S(p,['display','alignItems','gap','padding','borderTopWidth']):null; })();

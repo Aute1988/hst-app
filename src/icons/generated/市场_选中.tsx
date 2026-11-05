@@ -6,25 +6,41 @@ import React from 'react';
 import Svg, { Path, Rect } from 'react-native-svg';
 
 export interface 市场_选中Props {
-  /** 图标尺寸（正方形） */
+  /** 图标尺寸（正方形图标使用） */
   size?: number;
-  /** 图标主色，影响 currentColor 与继承色 */
+  /** 宽度（非正方形图标使用，优先级高于 size） */
+  width?: number;
+  /** 高度（非正方形图标使用，优先级高于 size） */
+  height?: number;
+  /**
+   * 图标主色（currentColor 语义）。
+   * 对应原型 `.ic2{color:var(--icink)}` —— 暗夜主题应为 #E8EDF5。
+   * 留空则自动取主题令牌（--icink）。
+   */
   color?: string;
   style?: React.ComponentProps<typeof Svg>['style'];
 }
 
-export function 市场_选中({ size = 32, color = '#14171F', style }: 市场_选中Props) {
+export function 市场_选中({
+  size = 32,
+  width,
+  height,
+  color = '#14171F',
+  style,
+}: 市场_选中Props) {
+  const w = width ?? size;
+  const h = height ?? size;
   return (
     <Svg
-      width={size}
-      height={size}
+      width={w}
+      height={h}
       viewBox="0 0 32 32"
       fill="none"
       color={color}
       style={style}
     >
       
-      <Rect x={3} y={3} width={26} height={26} rx={4} fill={'#2A2A2E'}/><Path d={'M12 22v-6M16 22V11M20 22v-8'} stroke={'#fff'} strokeWidth={2.2} strokeLinecap={'round'}/>
+      <Rect x={3} y={3} width={26} height={26} rx={4} fill={color}/><Path d={'M12 22v-6M16 22V11M20 22v-8'} stroke={'#fff'} strokeWidth={2.2} strokeLinecap={'round'}/>
     </Svg>
   );
 }

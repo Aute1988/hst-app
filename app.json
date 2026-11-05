@@ -3,7 +3,7 @@
     "name": "华盛通",
     "slug": "hst-app",
     "version": "1.0.0",
-    "orientation": "portrait",
+    "orientation": "default",
     "icon": "./assets/icon.png",
     "scheme": "hst",
     "userInterfaceStyle": "automatic",
@@ -15,7 +15,8 @@
     },
     "ios": {
       "supportsTablet": true,
-      "bundleIdentifier": "com.hst.app",
+      "bundleIdentifier": "com.huashengtong.app",
+      "buildNumber": "1",
       "infoPlist": {
         "CFBundleDisplayName": "华盛通",
         "ITSAppUsesNonExemptEncryption": false
@@ -34,6 +35,7 @@
     },
     "plugins": [
       "expo-splash-screen",
+      "expo-screen-orientation",
       [
         "expo-build-properties",
         {

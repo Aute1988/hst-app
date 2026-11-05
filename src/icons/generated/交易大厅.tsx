@@ -3,28 +3,67 @@
  * 来源：图标/功能图标/交易大厅.svg
  */
 import React from 'react';
-import Svg, { Circle, Path, Rect } from 'react-native-svg';
+import Svg, { Path, Rect } from 'react-native-svg';
+import { useIconSemantics } from '../IconContext';
 
 export interface 交易大厅Props {
-  /** 图标尺寸（正方形） */
+  /** 图标尺寸（正方形图标使用） */
   size?: number;
-  /** 图标主色，影响 currentColor 与继承色 */
+  /** 宽度（非正方形图标使用，优先级高于 size） */
+  width?: number;
+  /** 高度（非正方形图标使用，优先级高于 size） */
+  height?: number;
+  /**
+   * 图标主色（currentColor 语义）。
+   * 对应原型 `.ic2{color:var(--icink)}` —— 暗夜主题应为 #E8EDF5。
+   * 留空则自动取主题令牌（--icink）。
+   */
   color?: string;
+  /** 语义红 —— 原型 var(--icr)：#F4511E / 鎏金 #E2502A（默认取主题值） */
+  icR?: string;
+  /** 语义绿 —— 原型 var(--icg)：#0B7A4B（默认取主题值） */
+  icG?: string;
+  /** 语义白 —— 原型 var(--icw)：#FFFFFF / 暗夜 #0F1729（默认取主题值） */
+  icW?: string;
   style?: React.ComponentProps<typeof Svg>['style'];
 }
 
-export function 交易大厅({ size = 32, color = '#14171F', style }: 交易大厅Props) {
+export function 交易大厅({
+  size = 32,
+  width,
+  height,
+  color: colorProp = undefined,
+  icR: icRProp,
+  icG: icGProp,
+  icW: icWProp,
+  style,
+}: 交易大厅Props) {
+  const w = width ?? size;
+  const h = height ?? size;
+  /**
+   * 语义色默认取主题令牌（--icr / --icg / --icw），
+   * 保证暗夜 / 鎏金主题下图标配色与原型完全一致。
+   */
+  const sem = useIconSemantics();
+  const icR = icRProp ?? sem.icR;
+  const icG = icGProp ?? sem.icG;
+  const icW = icWProp ?? sem.icW;
+  /**
+   * `currentColor`（--icink）默认取主题令牌 ——
+   * 暗夜主题应为 #E8EDF5，若写死 #14171F 会变成「黑图标黑底」。
+   */
+  const color = colorProp ?? sem.icInk;
   return (
     <Svg
-      width={size}
-      height={size}
+      width={w}
+      height={h}
       viewBox="0 0 32 32"
       fill="none"
       color={color}
       style={style}
     >
       
-      <Path d={'M3 12 16 4l13 8z'} fill={'currentColor'}/><Rect x={5} y={13.5} width={22} height={2} rx={1} fill={'currentColor'}/><Rect x={6.5} y={17} width={3.4} height={9} rx={1} fill={'currentColor'}/><Rect fill={'#F4511E'} x={14.3} y={17} width={3.4} height={9} rx={1}/><Rect x={22.1} y={17} width={3.4} height={9} rx={1} fill={'currentColor'}/><Rect x={3.5} y={27} width={25} height={2.4} rx={1.2} fill={'currentColor'}/><Circle fill={'#fff'} cx={16} cy={9.2} r={1.8}/>
+      <Rect x={4} y={16} width={6} height={12} rx={1.2} fill={color}/><Rect fill={icR} x={13} y={10} width={6} height={18} rx={1.2}/><Rect x={22} y={14} width={6} height={14} rx={1.2} fill={color}/><Path fill={'none'} stroke={color} strokeWidth={2.6} strokeLinecap={'round'} strokeLinejoin={'round'} d={'M25 3.5v7M22 6.5l3-3 3 3'}/>
     </Svg>
   );
 }

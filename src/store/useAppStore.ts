@@ -11,12 +11,84 @@ import { create } from 'zustand';
 import { persist, createJSONStorage } from 'zustand/middleware';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import type { MarketKey } from '../types/market';
+import { mockEnabled } from '../utils/mock';
+import { MOCK_ORDERS, MOCK_WITHDRAW_ORDERS, MOCK_DEPOSIT_ORDERS } from '../data/mockData';
 
 export interface UserState {
   logged: boolean;
   phone: string;
   email: string;
   org: string;
+  /** 昵称 */
+  nickname?: string;
+  /** 预设头像索引 0-5，未设置表示使用默认 */
+  avatar?: number;
+  /** 是否已设置登录密码 */
+  hasPassword?: boolean;
+  /**
+   * ⚠️ 用户需求 1：是否已设置**资金密码**
+   * —— 开户流程中设置；提现时需要输入；设置页可修改。
+   */
+  hasFundPassword?: boolean;
+}
+
+/**
+ * 提现订单状态 —— 用户需求 4
+ *
+ * 三个状态：**已取消 / 待审核 / 已到账**
+ */
+export type WithdrawStatus = 'cancelled' | 'reviewing' | 'arrived';
+
+/** 提现订单 */
+export interface WithdrawOrderItem {
+  id: string;
+  /** 币种 */
+  currency: 'CNY' | 'HKD' | 'USD' | 'USDT';
+  /** 提现金额 */
+  amount: number;
+  /** 手续费 */
+  fee: number;
+  /** 到账方式：银行卡 / 链上地址 */
+  method: 'bank' | 'usdt';
+  /** 提现网络（USDT 时有值） */
+  network?: 'TRC20' | 'ERC20';
+  /** 状态 */
+  status: WithdrawStatus;
+  /** 提交时间 */
+  createdAt: number;
+  /**
+   * ⚠️ 用户需求 2：提现订单要显示「**到账时间**」
+   * —— 已到账时才有值（`arrivedAt`）。
+   */
+  arrivedAt?: number;
+}
+
+/**
+ * 充值订单状态 —— 用户需求 1
+ *
+ * 两个状态：**审核中 / 已到账**
+ */
+export type DepositStatus = 'reviewing' | 'arrived';
+
+/** 充值订单 */
+export interface DepositOrderItem {
+  id: string;
+  /** 币种 */
+  currency: 'CNY' | 'HKD' | 'USD' | 'USDT';
+  /** 充值金额 */
+  amount: number;
+  /** 手续费 */
+  fee: number;
+  /** 充值方式：银行通道 / 链上网络 */
+  method: 'bank' | 'usdt';
+  /** 充值网络（USDT 时有值） */
+  network?: 'TRC20' | 'ERC20';
+  /** 状态 */
+  status: DepositStatus;
+  /** 提交时间 */
+  createdAt: number;
+  /** 到账时间（已到账时才有值） */
+  arrivedAt?: number;
 }
 
 export interface AccountState {
@@ -28,7 +100,69 @@ export interface AccountState {
   accountNo?: string;
   /** 开户进度 0-4 */
   openStep?: number;
+  /**
+   * ⚠️ 用户需求 1：开户流程中设置的**资金密码**
+   * —— 提现时校验；设置页可修改。
+   */
+  fundPassword?: string;
+  /** 实名信息 */
+  realName?: string;
+  idCard?: string;
+  /** 已上传的证件面：人像面 / 国徽面 */
+  idFront?: boolean;
+  idBack?: boolean;
+  /**
+   * ⚠️ 用户需求 10：人脸识别功能已删除 —— 该字段不再使用（保留仅为兼容旧存档）。
+   */
+  facePassed?: boolean;
+  /** 绑卡信息 */
+  bankName?: string;
+  bankBranch?: string;
+  bankCard?: string;
+  /** 风险测评答案 */
+  riskAnswers?: (string | null)[];
+  /** 银行卡列表 */
+  cards?: BankCardItem[];
+  /** USDT 地址列表 */
+  usdtAddrs?: UsdtAddrItem[];
 }
+
+/** 银行卡 */
+export interface BankCardItem {
+  id: string;
+  /** 持卡人 */
+  holder: string;
+  /** 开户银行 */
+  bank: string;
+  /** 开户支行 */
+  branch: string;
+  /** 银行卡号（已格式化） */
+  cardNo: string;
+  /** 是否默认卡 */
+  isDefault?: boolean;
+}
+
+/** USDT 地址 */
+export interface UsdtAddrItem {
+  id: string;
+  /** 网络 */
+  net: 'TRC20' | 'ERC20';
+  /** 地址 */
+  addr: string;
+  /** 备注 */
+  remark?: string;
+  isDefault?: boolean;
+}
+
+/** 开户步骤定义 */
+export const OPEN_STEPS = [
+  { key: 'identity', label: '实名认证' },
+  { key: 'bank', label: '银行卡绑定' },
+  { key: 'risk', label: '风险测评' },
+  { key: 'done', label: '完成' },
+] as const;
+
+export type OpenStepKey = (typeof OPEN_STEPS)[number]['key'];
 
 export interface OrderItem {
   id: string;
@@ -44,6 +178,156 @@ export interface OrderItem {
   createdAt: number;
 }
 
+/**
+ * 默认演示银行卡
+ *
+ * ⚠️ 用户需求 7：**不再默认填写「张三」** —— 持卡人一律留空，由用户自己输入。
+ *    （该常量目前无引用，`AccountCenterScreen` 用空数组兜底。）
+ */
+export const DEFAULT_CARDS: BankCardItem[] = [
+  {
+    id: 'C1',
+    holder: '',
+    bank: '招商银行',
+    branch: '深圳分行 科技园支行',
+    cardNo: '6214 8300 1234 5678',
+    isDefault: true,
+  },
+];
+
+/** 默认演示 USDT 地址 */
+export const DEFAULT_ADDRS: UsdtAddrItem[] = [
+  {
+    id: 'A1',
+    net: 'TRC20',
+    addr: 'TQn9Y2khEsLJW1ChVWFMSMeRDow5KcbLSE',
+    remark: '常用',
+    isDefault: true,
+  },
+];
+
+/**
+ * 默认订单列表 —— 用户需求 6：「我的订单」与资产页「当日订单」需要 mock 数据。
+ *
+ * ⚠️ 仅在 mock 开启时返回 mock 订单；审计模式（`?audit=1`）返回空数组，
+ *    保持与原型 1:1（原型 `S.orders` 初始为空）。
+ */
+export function defaultOrders(now = Date.now()): OrderItem[] {
+  if (!mockEnabled) return [];
+  return MOCK_ORDERS.map((o) => ({
+    id: o.id,
+    code: o.code,
+    name: o.name,
+    market: o.market as MarketKey,
+    side: o.side,
+    type: o.type,
+    price: o.price,
+    qty: o.qty,
+    amount: o.amount,
+    status: o.status,
+    createdAt: now - o.minutesAgo * 60_000,
+  }));
+}
+
+/**
+ * 默认提现订单列表 —— 用户需求 4
+ *
+ * 三个状态：已取消 / 待审核 / 已到账
+ */
+export function defaultWithdrawOrders(now = Date.now()): WithdrawOrderItem[] {
+  if (!mockEnabled) return [];
+  return MOCK_WITHDRAW_ORDERS.map((o) => ({
+    id: o.id,
+    currency: o.currency,
+    amount: o.amount,
+    fee: o.fee,
+    method: o.method,
+    network: o.network,
+    status: o.status,
+    createdAt: now - o.minutesAgo * 60_000,
+    /**
+     * ⚠️ 用户需求 2：已到账的提现单带「到账时间」
+     * —— 提现耗时 = 提交时间 + 到账耗时。
+     */
+    arrivedAt:
+      o.status === 'arrived' && o.arrivedAfterMinutes !== undefined
+        ? now - (o.minutesAgo - o.arrivedAfterMinutes) * 60_000
+        : undefined,
+  }));
+}
+
+/**
+ * 默认充值订单列表 —— 用户需求 1
+ *
+ * 两个状态：**审核中 / 已到账**
+ */
+export function defaultDepositOrders(now = Date.now()): DepositOrderItem[] {
+  if (!mockEnabled) return [];
+  return MOCK_DEPOSIT_ORDERS.map((o) => ({
+    id: o.id,
+    currency: o.currency,
+    amount: o.amount,
+    fee: o.fee,
+    method: o.method,
+    network: o.network,
+    status: o.status,
+    createdAt: now - o.minutesAgo * 60_000,
+    arrivedAt:
+      o.status === 'arrived' && o.arrivedAfterMinutes !== undefined
+        ? now - (o.minutesAgo - o.arrivedAfterMinutes) * 60_000
+        : undefined,
+  }));
+}
+
+export interface AppMessage {
+  id: string;
+  /** 分类：trade / system / activity */
+  cat: 'trade' | 'system' | 'activity';
+  title: string;
+  body: string;
+  ts: number;
+  /** 已读标记 */
+  read?: boolean;
+}
+/**
+ * 消息中心默认消息 —— 对应原型 `index.html` L1903 的 `MSG0`
+ *
+ * 原型消息时间用相对偏移量（`Date.now()-36e5` 等），保证打开时显示
+ * 「刚刚 / 1 小时前 / 昨天」这类合理时间戳。
+ */
+export function defaultMessages(now = Date.now()): AppMessage[] {
+  return [
+    {
+      id: '1',
+      cat: 'trade',
+      title: '开户进度提醒',
+      body: '完成开户即可交易港美股，新人享 30 天免佣',
+      ts: now - 36e5,
+    },
+    {
+      id: '2',
+      cat: 'system',
+      title: '行情权限升级',
+      body: '港股 LV2 实时十档行情限时免费体验 7 天',
+      ts: now - 72e5,
+    },
+    {
+      id: '3',
+      cat: 'activity',
+      title: '新股认购季',
+      body: '本周 3 只港股新股招股中，0 手续费认购',
+      ts: now - 864e5,
+    },
+    {
+      id: '4',
+      cat: 'system',
+      title: '系统维护通知',
+      body: '10月27日 02:00-04:00 进行系统升级，期间暂停服务',
+      ts: now - 1728e5,
+    },
+  ];
+}
+
 export interface AppState {
   user: UserState;
   account: AccountState;
@@ -51,35 +335,103 @@ export interface AppState {
   watchlist: string[];
   /** 订单列表 */
   orders: OrderItem[];
+  /** 提现订单列表（用户需求 4） */
+  withdrawOrders: WithdrawOrderItem[];
+  /** 充值订单列表（用户需求 1） */
+  depositOrders: DepositOrderItem[];
+  /** 消息中心 */
+  messages: AppMessage[];
+  /** 已读消息 id 列表 */
+  readMsgs: string[];
   /** 当前主 Tab */
   tab: 'market' | 'watch' | 'open' | 'news' | 'me';
   /** 渠道管理：每个 Tab 隐藏的频道 */
   hiddenChannels: Record<string, string[]>;
+  /** 渠道管理：每个 Tab 的频道顺序（对应原型 `chUp` 上移） */
+  channelOrder: Record<string, string[]>;
 
   setUser: (patch: Partial<UserState>) => void;
   setAccount: (patch: Partial<AccountState>) => void;
   toggleWatch: (code: string) => boolean;
+  /** 直接覆盖自选列表（如置顶排序） */
+  setWatchlist: (codes: string[]) => void;
   isWatched: (code: string) => boolean;
   addOrder: (order: Omit<OrderItem, 'id' | 'createdAt' | 'status'>) => OrderItem;
+  /** 推进订单状态（待审核 → 待成交 → 已成交） */
+  advanceOrder: (id: string) => void;
   cancelOrder: (id: string) => void;
+  /** 新增一条提现订单（用户需求 4） */
+  addWithdrawOrder: (order: Omit<WithdrawOrderItem, 'id' | 'createdAt' | 'status'>) => WithdrawOrderItem;
+  /** 推进提现订单状态（待审核 → 已到账） */
+  advanceWithdrawOrder: (id: string) => void;
+  /** 取消提现订单 */
+  cancelWithdrawOrder: (id: string) => void;
+  /** 新增一条充值订单（用户需求 1） */
+  addDepositOrder: (order: Omit<DepositOrderItem, 'id' | 'createdAt' | 'status'>) => DepositOrderItem;
+  /** 推进充值订单状态（审核中 → 已到账） */
+  advanceDepositOrder: (id: string) => void;
+  /** 推送一条消息 */
+  pushMessage: (msg: Omit<AppMessage, 'id' | 'ts'>) => void;
+  /** 标记消息已读 */
+  readMessage: (id: string) => void;
+  /** 全部已读 */
+  readAllMessages: () => void;
   setTab: (tab: AppState['tab']) => void;
   toggleChannel: (scope: string, channel: string) => void;
+  /** 频道上移（对应原型 `chUp`） */
+  moveChannelUp: (scope: string, index: number) => void;
+  resetOpenAccount: () => void;
   logout: () => void;
+  /** 添加银行卡 */
+  addCard: (card: Omit<BankCardItem, 'id'>) => void;
+  /** 删除银行卡 */
+  removeCard: (id: string) => void;
+  /** 设为默认银行卡 */
+  setDefaultCard: (id: string) => void;
+  /** 添加 USDT 地址 */
+  addUsdtAddr: (addr: Omit<UsdtAddrItem, 'id'>) => void;
+  /** 删除 USDT 地址 */
+  removeUsdtAddr: (id: string) => void;
+  /** 设为默认 USDT 地址（按网络） */
+  setDefaultUsdtAddr: (id: string) => void;
 }
 
 export const useAppStore = create<AppState>()(
   persist(
     (set, get) => ({
       user: { logged: false, phone: '', email: '', org: '' },
-      account: { opened: false, openStep: 0 },
+      account: {
+        opened: false,
+        openStep: 0,
+        /**
+         * ⚠️ 原型 `acCards()` / `acAddrs()` **默认为空数组**
+         *    （只有完成绑卡 / 添加地址后才有内容）。
+         *    故这里不能用预置演示卡 —— 否则「资金提取」页会显示
+         *    银行名 / 卡号，而原型显示的是 `—` / `本人`。
+         */
+        cards: [],
+        usdtAddrs: [],
+      },
       watchlist: [],
-      orders: [],
+      orders: defaultOrders(),
+      withdrawOrders: defaultWithdrawOrders(),
+      /** ⚠️ 用户需求 1：充值订单 */
+      depositOrders: defaultDepositOrders(),
+      messages: defaultMessages(),
+      readMsgs: [],
       tab: 'market',
       hiddenChannels: {},
+      channelOrder: {},
 
       setUser: (patch) => set((s) => ({ user: { ...s.user, ...patch } })),
 
       setAccount: (patch) => set((s) => ({ account: { ...s.account, ...patch } })),
+
+      /** 重置开户流程（重新开户） */
+      resetOpenAccount: () =>
+        set((s) => ({
+          account: { ...s.account, opened: false, openStep: 0 },
+        })),
 
       toggleWatch: (code) => {
         const list = get().watchlist;
@@ -89,7 +441,8 @@ export const useAppStore = create<AppState>()(
       },
 
       isWatched: (code) => get().watchlist.includes(code),
-
+      /** 直接覆盖自选列表 */
+      setWatchlist: (codes) => set({ watchlist: codes }),
       addOrder: (order) => {
         const item: OrderItem = {
           ...order,
@@ -98,6 +451,36 @@ export const useAppStore = create<AppState>()(
           createdAt: Date.now(),
         };
         set((s) => ({ orders: [item, ...s.orders] }));
+
+        /**
+         * 原型 `index.html` 的 `addOrder`：
+         *   2.5s 后 待审核 → 已报（待成交），推送「委托审核通过」
+         *   7.5s 后 已报 → 已成交，推送「委托成交通知」
+         * 撤单后不再推进。
+         */
+        const sideText = item.side === 'buy' ? '买入' : '卖出';
+        setTimeout(() => {
+          const cur = get().orders.find((o) => o.id === item.id);
+          if (!cur || cur.status !== 'reviewing') return;
+          get().advanceOrder(item.id);
+          get().pushMessage({
+            cat: 'trade',
+            title: '委托审核通过',
+            body: `${sideText} ${item.name} ${item.qty} @ ${item.price} 已通过风控审核，已报送交易所`,
+          });
+        }, 2500);
+
+        setTimeout(() => {
+          const cur = get().orders.find((o) => o.id === item.id);
+          if (!cur || cur.status !== 'pending') return;
+          get().advanceOrder(item.id);
+          get().pushMessage({
+            cat: 'trade',
+            title: '委托成交通知',
+            body: `${sideText} ${item.name} ${item.qty} @ ${item.price} 已全部成交`,
+          });
+        }, 7500);
+
         return item;
       },
 
@@ -105,6 +488,125 @@ export const useAppStore = create<AppState>()(
         set((s) => ({
           orders: s.orders.map((o) => (o.id === id ? { ...o, status: 'cancelled' } : o)),
         })),
+
+      /** 推进订单状态：待审核 → 待成交 → 已成交 */
+      advanceOrder: (id) =>
+        set((s) => ({
+          orders: s.orders.map((o) => {
+            if (o.id !== id) return o;
+            if (o.status === 'reviewing') return { ...o, status: 'pending' as const };
+            if (o.status === 'pending') return { ...o, status: 'filled' as const };
+            return o;
+          }),
+        })),
+
+      /**
+       * 新增提现订单 —— 用户需求 4
+       *
+       * 新提交的提现单初始状态为 **待审核**；
+       * 5 秒后自动推进为 **已到账**（演示用，与 `addOrder` 的推进节奏一致）。
+       */
+      addWithdrawOrder: (order) => {
+        const item: WithdrawOrderItem = {
+          ...order,
+          id: `W${Date.now()}${Math.floor(Math.random() * 1000)}`,
+          status: 'reviewing',
+          createdAt: Date.now(),
+        };
+        set((s) => ({ withdrawOrders: [item, ...s.withdrawOrders] }));
+
+        setTimeout(() => {
+          const cur = get().withdrawOrders.find((o) => o.id === item.id);
+          if (!cur || cur.status !== 'reviewing') return;
+          get().advanceWithdrawOrder(item.id);
+          get().pushMessage({
+            cat: 'system',
+            title: '提现到账',
+            body: `提现 ${item.amount} ${item.currency} 已到账`,
+          });
+        }, 5000);
+
+        return item;
+      },
+
+      /** 推进提现订单状态：待审核 → 已到账（并写入到账时间） */
+      advanceWithdrawOrder: (id) =>
+        set((s) => ({
+          withdrawOrders: s.withdrawOrders.map((o) =>
+            o.id === id && o.status === 'reviewing'
+              ? { ...o, status: 'arrived' as const, arrivedAt: Date.now() }
+              : o,
+          ),
+        })),
+
+      /** 取消提现订单（仅待审核可取消） */
+      cancelWithdrawOrder: (id) =>
+        set((s) => ({
+          withdrawOrders: s.withdrawOrders.map((o) =>
+            o.id === id && o.status === 'reviewing'
+              ? { ...o, status: 'cancelled' as const }
+              : o,
+          ),
+        })),
+
+      /**
+       * 新增充值订单 —— 用户需求 1
+       *
+       * 新提交的充值单初始状态为 **审核中**；
+       * 5 秒后自动推进为 **已到账**（演示用，与提现单节奏一致）。
+       */
+      addDepositOrder: (order) => {
+        const item: DepositOrderItem = {
+          ...order,
+          id: `D${Date.now()}${Math.floor(Math.random() * 1000)}`,
+          status: 'reviewing',
+          createdAt: Date.now(),
+        };
+        set((s) => ({ depositOrders: [item, ...s.depositOrders] }));
+
+        setTimeout(() => {
+          const cur = get().depositOrders.find((o) => o.id === item.id);
+          if (!cur || cur.status !== 'reviewing') return;
+          get().advanceDepositOrder(item.id);
+          get().pushMessage({
+            cat: 'system',
+            title: '充值到账',
+            body: `充值 ${item.amount} ${item.currency} 已到账`,
+          });
+        }, 5000);
+
+        return item;
+      },
+
+      /** 推进充值订单状态：审核中 → 已到账（并写入到账时间） */
+      advanceDepositOrder: (id) =>
+        set((s) => ({
+          depositOrders: s.depositOrders.map((o) =>
+            o.id === id && o.status === 'reviewing'
+              ? { ...o, status: 'arrived' as const, arrivedAt: Date.now() }
+              : o,
+          ),
+        })),
+
+      pushMessage: (msg) =>
+        set((s) => ({
+          messages: [
+            {
+              ...msg,
+              id: `M${Date.now()}${Math.floor(Math.random() * 1000)}`,
+              ts: Date.now(),
+            },
+            ...s.messages,
+          ],
+        })),
+
+      readMessage: (id) =>
+        set((s) =>
+          s.readMsgs.includes(id) ? s : { readMsgs: [...s.readMsgs, id] },
+        ),
+
+      readAllMessages: () =>
+        set((s) => ({ readMsgs: s.messages.map((m) => m.id) })),
 
       setTab: (tab) => set({ tab }),
 
@@ -117,21 +619,144 @@ export const useAppStore = create<AppState>()(
           return { hiddenChannels: { ...s.hiddenChannels, [scope]: next } };
         }),
 
+      /** 频道上移：与前一个交换位置 */
+      moveChannelUp: (scope, index) =>
+        set((s) => {
+          const list = s.channelOrder[scope];
+          if (!list || index <= 0 || index >= list.length) return {};
+          const next = [...list];
+          [next[index - 1], next[index]] = [next[index], next[index - 1]];
+          return { channelOrder: { ...s.channelOrder, [scope]: next } };
+        }),
+
       logout: () =>
-        set({
+        set((s) => ({
           user: { logged: false, phone: '', email: '', org: '' },
-          account: { opened: false, openStep: 0 },
+          account: { ...s.account, opened: false, openStep: 0 },
+        })),
+
+      addCard: (card) =>
+        set((s) => {
+          const cards = s.account.cards ?? [];
+          return {
+            account: {
+              ...s.account,
+              cards: [
+                ...cards.map((c) => (c.isDefault ? { ...c, isDefault: false } : c)),
+                { ...card, id: `C${Date.now()}` },
+              ],
+            },
+          };
+        }),
+
+      removeCard: (id) =>
+        set((s) => ({
+          account: {
+            ...s.account,
+            cards: (s.account.cards ?? []).filter((c) => c.id !== id),
+          },
+        })),
+
+      setDefaultCard: (id) =>
+        set((s) => ({
+          account: {
+            ...s.account,
+            cards: (s.account.cards ?? []).map((c) => ({ ...c, isDefault: c.id === id })),
+          },
+        })),
+
+      addUsdtAddr: (addr) =>
+        set((s) => {
+          const list = s.account.usdtAddrs ?? [];
+          return {
+            account: {
+              ...s.account,
+              usdtAddrs: [
+                ...list.map((a) => (a.net === addr.net ? { ...a, isDefault: false } : a)),
+                { ...addr, id: `A${Date.now()}` },
+              ],
+            },
+          };
+        }),
+
+      removeUsdtAddr: (id) =>
+        set((s) => ({
+          account: {
+            ...s.account,
+            usdtAddrs: (s.account.usdtAddrs ?? []).filter((a) => a.id !== id),
+          },
+        })),
+
+      setDefaultUsdtAddr: (id) =>
+        set((s) => {
+          const list = s.account.usdtAddrs ?? [];
+          const target = list.find((a) => a.id === id);
+          return {
+            account: {
+              ...s.account,
+              usdtAddrs: list.map((a) => ({
+                ...a,
+                isDefault: target ? a.net === target.net && a.id === id : false,
+              })),
+            },
+          };
         }),
     }),
     {
       name: 'hst.app',
       storage: createJSONStorage(() => AsyncStorage),
+      /**
+       * ⚠️ 用户需求 6：老用户（已持久化过）本地存的是**空订单数组**，
+       *    重新加载后不会拿到 mock 数据 ⇒ 这里在 `merge` 时补齐。
+       *
+       * ⚠️ 用户需求 9：老用户已绑卡但 `account.cards` 为空
+       *    （老版本只写 `bankCard / bankName / bankBranch`）
+       *    ⇒ 这里把开户绑定的卡补进 `cards`，「资金提取」不再显示「暂无银行卡」。
+       */
+      merge: (persisted, current) => {
+        const p = (persisted ?? {}) as Partial<AppState>;
+        const merged = { ...current, ...p } as AppState;
+        if ((merged.orders?.length ?? 0) === 0) {
+          merged.orders = defaultOrders();
+        }
+        /** 用户需求 4：老用户本地没有提现订单 ⇒ 补齐 mock */
+        if ((merged.withdrawOrders?.length ?? 0) === 0) {
+          merged.withdrawOrders = defaultWithdrawOrders();
+        }
+        /** ⚠️ 用户需求 1：老用户本地没有充值订单 ⇒ 补齐 mock */
+        if ((merged.depositOrders?.length ?? 0) === 0) {
+          merged.depositOrders = defaultDepositOrders();
+        }
+        const acc = merged.account;
+        if (acc && (acc.cards?.length ?? 0) === 0 && acc.bankCard) {
+          merged.account = {
+            ...acc,
+            cards: [
+              {
+                id: 'C_ONBOARD',
+                holder: acc.realName || '本人',
+                bank: acc.bankName || '—',
+                branch: acc.bankBranch || '',
+                cardNo: acc.bankCard,
+                isDefault: true,
+              },
+            ],
+          };
+        }
+        return merged;
+      },
       partialize: (s) => ({
         user: s.user,
         account: s.account,
         watchlist: s.watchlist,
         orders: s.orders,
+        withdrawOrders: s.withdrawOrders,
+        /** ⚠️ 用户需求 1：持久化充值订单 */
+        depositOrders: s.depositOrders,
+        messages: s.messages,
+        readMsgs: s.readMsgs,
         hiddenChannels: s.hiddenChannels,
+        channelOrder: s.channelOrder,
       }),
     },
   ),

@@ -1,0 +1,60 @@
+---
+description: 华盛通 RN 项目的打包、验证与效率约定（打包后不解压验证 / 只做定点验证 / 快速推进）
+alwaysApply: true
+---
+
+# 华盛通 RN · 协作规则
+
+> 完整版见仓库根目录 `AGENTS.md`。本文件是 Cursor 会话自动加载的精简版。
+
+## 1. 打包后不要解压验证
+
+压缩完成后**只**做：报告文件路径、大小、条目数、关键文件是否在包内。
+
+❌ 禁止：解压到临时目录、在解压目录重跑 `npm install` / `tsc` / `expo export` / 构建。
+
+✅ 允许：`Get-Item` 看大小；用 `System.IO.Compression.ZipFile` **只读列举**条目。
+
+zip 需包含完整 `node_modules`（用户明确要求「依赖也要」）。
+排除：`.git`、`.expo`、`.tmp*`、日志、审计截图、`release/`。
+
+## 2. 默认只做定点验证，不做全量回归
+
+用户原话：「做完之后不要做回归测试，太费时间了，单纯做一遍修改的定点验证就好了」
+
+最小充分验证集：`tsc --noEmit` + `eslint`（仅改动文件）+ `expo export` 能过 + 1~2 张定点截图。
+不跑 33 页 × 5 主题全量审计（除非用户明确要求）。
+
+临时脚本 `scripts/_*` 与 `shots/` 用完立即删除。
+
+## 3. 效率
+
+用户原话：「快速完成，不要做无畏的动作」
+
+直接改，不先写长方案；批量同类改动用脚本一次改完；
+能从代码 / 原型推断的不要提问，真有互斥方案才问。
+
+## 4. 安全区（edge-to-edge）—— 本项目最易踩坑
+
+`targetSdkVersion: 36` ⇒ Android 16 强制 edge-to-edge，状态栏区域在页面内部。
+
+- 二级页：`<View style={{ paddingTop: insets.top, backgroundColor: colors.card }}>` 包 `NavBar`
+- 一级页 `Header`（渐变）：留白加在**渐变容器内部**（`src/components/ui.tsx` 的 `{ paddingTop: insets.top + 6 }`），
+  **不要**在 `Header` 外面再包一层
+- 满幅页 `OpenAccountHero`：渐变铺到顶边，内容用 `topInset` 整体下移
+
+❌ 留白加在无背景容器上 ⇒ 状态栏露出 `colors.bg`（灰），形成「灰色断层」
+（用户反馈「顶部有一条跟其他不一样的配色」）。
+
+原型依据：`20261102.html` L45 / L459 / L545 —— `.statusbar` 与 `.hd` 共用同一套渐变 + 网格纹理。
+
+## 5. 代码约定
+
+- 安卓阴影统一用 `boxShadow`（`src/theme/shadows.ts`），**不要** `elevation` / legacy `shadow*`
+- JSX 注释结尾是 `*/}`，少 `}` 会报 `TS1005`
+- 视觉细节以 `20261102.html` 为准，改前先查原型
+
+## 6. Windows 环境
+
+- 无 `bash` / `7z` ⇒ 用 `tar --format zip -cf`；解压用 `tar -xf`（**不加** `--format`）
+- `Start-Process -FilePath "npx"` 会失败 ⇒ 用 `Start-Process cmd.exe -ArgumentList "/c",...`

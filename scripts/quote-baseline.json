@@ -1,0 +1,252 @@
+{
+  "300750": {
+    "name": "宁德时代",
+    "mkt": "CN",
+    "d": 2,
+    "idx": false,
+    "live": true,
+    "p": 388.61,
+    "prev": 378.74,
+    "chg": 9.87
+  },
+  "600519": {
+    "name": "贵州茅台",
+    "mkt": "CN",
+    "d": 2,
+    "idx": false,
+    "live": true,
+    "p": 1458.37,
+    "prev": 1445.7,
+    "chg": 12.67
+  },
+  "601318": {
+    "name": "中国平安",
+    "mkt": "CN",
+    "d": 2,
+    "idx": false,
+    "live": true,
+    "p": 57.75,
+    "prev": 57.18,
+    "chg": 0.57
+  },
+  "HSI": {
+    "name": "恒生指数",
+    "mkt": "HK",
+    "d": 2,
+    "idx": true,
+    "live": true,
+    "p": 23094.63,
+    "prev": 22934.68,
+    "chg": 159.95
+  },
+  "HSTECH": {
+    "name": "恒生科技指数",
+    "mkt": "HK",
+    "d": 2,
+    "idx": true,
+    "live": true,
+    "p": 3873.54,
+    "prev": 3793.93,
+    "chg": 79.61
+  },
+  "HSIF": {
+    "name": "恒指当月期货",
+    "mkt": "HK",
+    "d": 0,
+    "idx": true,
+    "live": true,
+    "p": 23110,
+    "prev": 23106,
+    "chg": 4
+  },
+  "HSCEI": {
+    "name": "国企指数",
+    "mkt": "HK",
+    "d": 2,
+    "idx": true,
+    "live": true,
+    "p": 8318.47,
+    "prev": 8252.33,
+    "chg": 66.14
+  },
+  "DJI": {
+    "name": "道琼斯指数",
+    "mkt": "US",
+    "d": 2,
+    "idx": true,
+    "live": false,
+    "p": 52215.16,
+    "prev": 52867.98,
+    "chg": -652.82
+  },
+  "IXIC": {
+    "name": "纳斯达克指数",
+    "mkt": "US",
+    "d": 2,
+    "idx": true,
+    "live": false,
+    "p": 25955.34,
+    "prev": 26008.86,
+    "chg": -53.52
+  },
+  "SPX": {
+    "name": "标普500指数",
+    "mkt": "US",
+    "d": 2,
+    "idx": true,
+    "live": false,
+    "p": 7623.68,
+    "prev": 7663.43,
+    "chg": -39.75
+  },
+  "SH": {
+    "name": "上证指数",
+    "mkt": "CN",
+    "d": 2,
+    "idx": true,
+    "live": true,
+    "p": 3692.73,
+    "prev": 3658.03,
+    "chg": 34.7
+  },
+  "SZ": {
+    "name": "深证成指",
+    "mkt": "CN",
+    "d": 2,
+    "idx": true,
+    "live": true,
+    "p": 11683.15,
+    "prev": 11357.32,
+    "chg": 325.83
+  },
+  "CYB": {
+    "name": "创业板指",
+    "mkt": "CN",
+    "d": 2,
+    "idx": true,
+    "live": true,
+    "p": 2687.37,
+    "prev": 2576.9,
+    "chg": 110.47
+  },
+  "KC50": {
+    "name": "科创50",
+    "mkt": "CN",
+    "d": 2,
+    "idx": true,
+    "live": true,
+    "p": 1287.06,
+    "prev": 1251.24,
+    "chg": 35.82
+  },
+  "00700": {
+    "name": "腾讯控股",
+    "mkt": "HK",
+    "d": 2,
+    "idx": false,
+    "live": true,
+    "p": 612.19,
+    "prev": 604,
+    "chg": 8.19
+  },
+  "09988": {
+    "name": "阿里巴巴-W",
+    "mkt": "HK",
+    "d": 2,
+    "idx": false,
+    "live": true,
+    "p": 168.44,
+    "prev": 164.2,
+    "chg": 4.24
+  },
+  "03690": {
+    "name": "美团-W",
+    "mkt": "HK",
+    "d": 2,
+    "idx": false,
+    "live": true,
+    "p": 102.88,
+    "prev": 104.2,
+    "chg": -1.32
+  },
+  "01810": {
+    "name": "小米集团-W",
+    "mkt": "HK",
+    "d": 2,
+    "idx": false,
+    "live": true,
+    "p": 52.33,
+    "prev": 50.7,
+    "chg": 1.63
+  },
+  "09992": {
+    "name": "泡泡玛特",
+    "mkt": "HK",
+    "d": 2,
+    "idx": false,
+    "live": true,
+    "p": 248.87,
+    "prev": 239.4,
+    "chg": 9.47
+  },
+  "00388": {
+    "name": "香港交易所",
+    "mkt": "HK",
+    "d": 2,
+    "idx": false,
+    "live": true,
+    "p": 426.69,
+    "prev": 423.6,
+    "chg": 3.09
+  },
+  "AAPL": {
+    "name": "苹果",
+    "mkt": "US",
+    "d": 2,
+    "idx": false,
+    "live": false,
+    "p": 262.82,
+    "prev": 264.25,
+    "chg": -1.43
+  },
+  "NVDA": {
+    "name": "英伟达",
+    "mkt": "US",
+    "d": 2,
+    "idx": false,
+    "live": false,
+    "p": 186.26,
+    "prev": 188.41,
+    "chg": -2.15
+  },
+  "TSLA": {
+    "name": "特斯拉",
+    "mkt": "US",
+    "d": 2,
+    "idx": false,
+    "live": false,
+    "p": 448.98,
+    "prev": 442.6,
+    "chg": 6.38
+  },
+  "MSFT": {
+    "name": "微软",
+    "mkt": "US",
+    "d": 2,
+    "idx": false,
+    "live": false,
+    "p": 520.54,
+    "prev": 523.66,
+    "chg": -3.12
+  },
+  "GOOGL": {
+    "name": "谷歌A",
+    "mkt": "US",
+    "d": 2,
+    "idx": false,
+    "live": false,
+    "p": 259.92,
+    "prev": 258.88,
+    "chg": 1.04
+  }
+}

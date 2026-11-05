@@ -24,6 +24,8 @@ module.exports = [
       'android/**',
       'ios/**',
       '.expo/**',
+      '.tmp*/**',
+      'dist/**',
       'src/icons/generated/**',
     ],
   },

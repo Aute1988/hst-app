@@ -1,0 +1,142 @@
+# iOS 未签名 IPA 构建（GitHub Actions）
+#
+# 在 macOS runner 上编译出 **未签名** 的 .ipa，供自行签名安装到真机。
+# 公开仓库：标准 macOS runner 免费；私有仓库：消耗账户的免费额度。
+#
+# 触发方式：
+#   1. 手动：仓库 → Actions → "Build iOS Unsigned IPA" → Run workflow
+#   2. 推送 tag：git tag v1.0.0 && git push origin v1.0.0
+#
+# 产物：Actions 运行页面右下角 Artifacts → `hst-ios-unsigned-ipa`
+#
+# ⚠️ 注意：公开仓库意味着**源码公开**，确认不含密钥后再用这条通道。
+
+name: Build iOS Unsigned IPA
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - 'v*'
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-ios-unsigned:
+    name: iOS Unsigned IPA
+    # ⚠️ 必须用 macos-26！
+    # macos-15 的**默认** Xcode 是 16.4（虽含 26.1.1 等，但非默认），
+    # 而 Expo SDK 58 要求 Xcode ≥ 26.4。macos-26 默认 Xcode 26.6，且 iOS SDK 26.5。
+    runs-on: macos-26
+    timeout-minutes: 60
+
+    env:
+      NODE_VERSION: '22.13.0'
+
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+
+      - name: 安装 Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+
+      - name: 安装依赖
+        run: npm ci
+
+      - name: 校验 Xcode 版本（SDK 58 需 26.4+）
+        run: |
+          xcodebuild -version
+          XCODE_VER=$(xcodebuild -version | head -n 1 | awk '{print $2}')
+          echo "检测到 Xcode $XCODE_VER"
+          MAJOR=$(echo "$XCODE_VER" | cut -d. -f1)
+          MINOR=$(echo "$XCODE_VER" | cut -d. -f2)
+          if [ "$MAJOR" -lt 26 ]; then
+            echo "❌ Xcode $XCODE_VER 版本过低，Expo SDK 58 需要 Xcode 26.4 或更高" >&2
+            exit 1
+          fi
+          if [ "$MAJOR" -eq 26 ] && [ "$MINOR" -lt 4 ]; then
+            echo "❌ Xcode $XCODE_VER 版本过低，Expo SDK 58 需要 Xcode 26.4 或更高" >&2
+            exit 1
+          fi
+
+      - name: 设置 CocoaPods 缓存
+        uses: actions/cache@v4
+        with:
+          path: |
+            ios/Pods
+            ~/Library/Caches/CocoaPods
+          key: pods-${{ hashFiles('package-lock.json') }}-${{ hashFiles('app.json') }}
+          restore-keys: pods-
+
+      - name: 生成 iOS 原生工程
+        run: npx expo prebuild --platform ios --clean --no-install
+
+      - name: 安装 CocoaPods 依赖
+        working-directory: ios
+        run: pod install
+
+      - name: 探测 workspace 与 scheme
+        id: probe
+        run: |
+          set -euo pipefail
+          WORKSPACE=$(find ios -maxdepth 1 -name '*.xcworkspace' | head -n 1)
+          if [ -z "$WORKSPACE" ]; then
+            echo "❌ 找不到 .xcworkspace（pod install 后应该才生成）" >&2
+            exit 1
+          fi
+          SCHEME=$(basename "${WORKSPACE%.xcworkspace}")
+          # 若同名 scheme 不存在，取第一个非 Pods/Tests 的 scheme
+          xcodebuild -workspace "$WORKSPACE" -list -json > xcodebuild-list.json 2>/dev/null || true
+          FIRST=$(node scripts/ios-pick-scheme.mjs "$SCHEME" < xcodebuild-list.json)
+          [ -n "$FIRST" ] && SCHEME="$FIRST"
+          echo "workspace=$WORKSPACE" >> "$GITHUB_OUTPUT"
+          echo "scheme=$SCHEME" >> "$GITHUB_OUTPUT"
+          echo "workspace = $WORKSPACE"
+          echo "scheme    = $SCHEME"
+
+      - name: xcodebuild archive（跳过签名）
+        run: |
+          set -euo pipefail
+          xcodebuild archive \
+            -workspace "${{ steps.probe.outputs.workspace }}" \
+            -scheme "${{ steps.probe.outputs.scheme }}" \
+            -sdk iphoneos \
+            -configuration Release \
+            -archivePath "build/${{ steps.probe.outputs.scheme }}.xcarchive" \
+            -derivedDataPath build/DerivedData \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            2>&1 | tee xcodebuild.log
+
+      - name: 打包 unsigned IPA
+        id: package
+        run: |
+          set -euo pipefail
+          SCHEME="${{ steps.probe.outputs.scheme }}"
+          APP_PATH=$(find "build/${SCHEME}.xcarchive/Products/Applications" -maxdepth 1 -name '*.app' | head -n 1)
+          if [ -z "$APP_PATH" ]; then
+            echo "❌ archive 里找不到 .app" >&2
+            exit 1
+          fi
+          mkdir -p build/Payload out
+          cp -R "$APP_PATH" build/Payload/
+          ( cd build/Payload && zip -qry "../../out/${SCHEME}-unsigned.ipa" . )
+          echo "ipa=out/${SCHEME}-unsigned.ipa" >> "$GITHUB_OUTPUT"
+          ls -lh "out/${SCHEME}-unsigned.ipa"
+
+      - name: 上传 IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: hst-ios-unsigned-ipa
+          path: out/*.ipa
+          # retention-days: 1 —— artifact 最少保留 1 天。
+          # 如果用 scripts/ios-build-remote.mjs，脚本会在下载后立刻删掉整个仓库，
+          # artifact 会随之消失；这个值只是兜底，防止仓库被保留时 artifact 长期挂着。
+          retention-days: 1
+          if-no-files-found: error

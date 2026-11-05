@@ -1,257 +1,1040 @@
-import React, { useState } from 'react';
-import { View, Text, ScrollView, Pressable, StyleSheet } from 'react-native';
+/**
+ * 资产页 —— 对应原型 `组件/资产/36_资产页导航.html`、`37_资产卡.html`、
+ * `38_快捷按钮卡.html`、`39_持仓分布.html`、`40_当日订单.html`
+ *
+ * 结构：
+ *   1. 导航栏：资产 + 在线客服 / 站内信
+ *   2. 资产卡（渐变 Hero）：总资产、币种切换、持仓市值/总盈亏/当日盈亏、可用/可取/费用明细
+ *   3. 快捷按钮卡：资金存入 / 资金提取 / 交易大厅 / 资金转换 / 我的订单
+ *   4. 持仓分布 / 当日订单 双 Tab
+ */
+import React, { useMemo, useState } from 'react';
+import { View, Text, ScrollView, StyleSheet, Animated, Pressable } from 'react-native';
+import Svg, { Path } from 'react-native-svg';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useNavigation } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { useTheme } from '../theme/ThemeContext';
 import { FONT_SIZE } from '../theme/tokens';
-import { Block, SectionHeader, NavBar } from '../components/ui';
+import { Block, MailBadge } from '../components/ui';
+import { GridTexture, HeroGradient } from '../components/hero';
+import { OpenAccountHero } from '../components/OpenAccountHero';
+import {
+  中国,
+  香港,
+  美国,
+  转入资金,
+  转出资金,
+  交易大厅,
+  资金转换,
+  订单,
+  Common客服,
+  Mail,
+} from '../icons/generated';
 import { useAppStore } from '../store/useAppStore';
+import { hms } from '../data/funds';
+import { FEATURE_ROUTES } from '../navigation/featureRoutes';
+import { useAccountGuard } from '../hooks/useAccountGuard';
+import { useChevron, useCollapse } from '../hooks/useAnimations';
+import { ScalePressable } from '../components/press';
+import { useLiveQuote } from '../hooks/useLiveQuotes';
 import type { RootStackParamList } from '../navigation/routes';
+import { TABBAR_CONTENT_PADDING } from '../navigation/RootNavigator';
 
 type Nav = NativeStackNavigationProp<RootStackParamList>;
 
 const CURRENCIES = ['CNY', 'HKD', 'USD'] as const;
 type Cur = (typeof CURRENCIES)[number];
 
-/** 演示资金数据 */
-const BALANCE: Record<Cur, { cash: number; marketValue: number; profit: number; today: number }> = {
-  CNY: { cash: 3885000.0, marketValue: 227200.0, profit: 45920.0, today: 12840.5 },
-  HKD: { cash: 1248600.0, marketValue: 683400.0, profit: -18420.3, today: 9260.4 },
-  USD: { cash: 486200.0, marketValue: 214800.0, profit: 32180.9, today: -1480.2 },
+/** 各币种资产数据（演示） */
+const BALANCE: Record<
+  Cur,
+  {
+    total: number;
+    marketValue: number;
+    profit: number;
+    today: number;
+    available: number;
+    withdrawable: number;
+    fee: number;
+  }
+> = {
+  CNY: {
+    total: 73444.7,
+    marketValue: 53444.7,
+    profit: 2964.7,
+    today: 1113.7,
+    available: 20000.0,
+    withdrawable: 20000.0,
+    fee: 0,
+  },
+  HKD: {
+    total: 252098.0,
+    marketValue: 227098.0,
+    profit: 45818.0,
+    today: 4898.0,
+    available: 25000.0,
+    withdrawable: 25000.0,
+    fee: 0,
+  },
+  USD: {
+    total: 21292.6,
+    marketValue: 18292.6,
+    profit: 3207.6,
+    today: 20.1,
+    available: 3000.0,
+    withdrawable: 3000.0,
+    fee: 0,
+  },
 };
 
-/** 持仓演示数据 */
-const HOLDINGS = [
-  { code: '600519', name: '贵州茅台', mkt: 'CN', qty: 10, cost: 1520 },
-  { code: '300750', name: '宁德时代', mkt: 'CN', qty: 100, cost: 352.8 },
-  { code: '00700', name: '腾讯控股', mkt: 'HK', qty: 200, cost: 520.4 },
-  { code: '01810', name: '小米集团-W', mkt: 'HK', qty: 2000, cost: 38.6 },
-  { code: 'NVDA', name: '英伟达', mkt: 'US', qty: 50, cost: 142.3 },
-  { code: 'TSLA', name: '特斯拉', mkt: 'US', qty: 20, cost: 398.5 },
+/** 持仓演示数据（与原型一致） */
+interface Holding {
+  code: string;
+  name: string;
+  mkt: 'CN' | 'HK' | 'US';
+  cur: Cur;
+  qty: number;
+  cost: number;
+  price: number;
+  /** 当日盈亏 */
+  dayPnl: number;
+  dayPct: number;
+}
+
+const HOLDINGS: Holding[] = [
+  { code: '600519', name: '贵州茅台', mkt: 'CN', cur: 'CNY', qty: 10, cost: 1520, price: 1458.37, dayPnl: 126.7, dayPct: 0.88 },
+  { code: '300750', name: '宁德时代', mkt: 'CN', cur: 'CNY', qty: 100, cost: 352.8, price: 388.61, dayPnl: 987.0, dayPct: 2.61 },
+  { code: '00700', name: '腾讯控股', mkt: 'HK', cur: 'HKD', qty: 200, cost: 520.4, price: 612.19, dayPnl: 1638.0, dayPct: 1.36 },
+  { code: '01810', name: '小米集团-W', mkt: 'HK', cur: 'HKD', qty: 2000, cost: 38.6, price: 52.33, dayPnl: 3260.0, dayPct: 3.21 },
+  { code: 'NVDA', name: '英伟达', mkt: 'US', cur: 'USD', qty: 50, cost: 142.3, price: 186.26, dayPnl: -107.5, dayPct: -1.14 },
+  { code: 'TSLA', name: '特斯拉', mkt: 'US', cur: 'USD', qty: 20, cost: 398.5, price: 448.98, dayPnl: 127.6, dayPct: 1.44 },
 ];
+
+/** 市场分组定义 */
+const MKTS: {
+  key: Cur;
+  mkt: 'CN' | 'HK' | 'US';
+  label: string;
+  Flag: React.ComponentType<{ size?: number }>;
+  total: number;
+  marketValue: number;
+  profit: number;
+  today: number;
+}[] = [
+  { key: 'CNY', mkt: 'CN', label: 'A股', Flag: 中国, total: 73444.7, marketValue: 53444.7, profit: 2964.7, today: 1113.7 },
+  { key: 'HKD', mkt: 'HK', label: '港股', Flag: 香港, total: 252098.0, marketValue: 227098.0, profit: 45818.0, today: 4898.0 },
+  { key: 'USD', mkt: 'US', label: '美股', Flag: 美国, total: 21292.6, marketValue: 18292.6, profit: 3207.6, today: 20.1 },
+];
+
+const CUR_LABEL: Record<Cur, string> = { CNY: 'CNY', HKD: 'HKD', USD: 'USD' };
+
+/**
+ * 需要**已开户**才能进入的快捷入口 —— 对应原型 `needAcct()`。
+ * 交易大厅 / 我的订单 在原型中只判 `needLogin()`。
+ */
+const ACCOUNT_REQUIRED_QUICK = new Set(['资金存入', '资金提取', '资金转换']);
+
+/** 格式化数字 */
+function num(v: number, digits = 2): string {
+  return v.toLocaleString('en-US', {
+    minimumFractionDigits: digits,
+    maximumFractionDigits: digits,
+  });
+}
+
+/**
+ * 订单交易金额格式化（用户需求：当日订单显示交易金额）
+ *
+ * 币种按市场推导：A股 → CNY、港股 → HKD、美股 → USD。
+ */
+const MKT_CUR: Record<'CN' | 'HK' | 'US', Cur> = { CN: 'CNY', HK: 'HKD', US: 'USD' };
+
+function fmtOrderAmount(amount: number, mkt: 'CN' | 'HK' | 'US'): string {
+  if (!Number.isFinite(amount)) return '0.00';
+  return `${num(amount)} ${MKT_CUR[mkt]}`;
+}
+
+/* ------------------------------------------------------------------ *
+ * 单条持仓行（现价随行情实时跳动并闪烁）
+ * ------------------------------------------------------------------ */
+
+function HoldingRow({ h }: { h: Holding }) {
+  const navigation = useNavigation<Nav>();
+  const { colors, up, down } = useTheme();
+  const live = useLiveQuote(h.code);
+
+  /** 现价：实时价优先 */
+  const price = live.raw?.code ? live.p || h.price : h.price;
+  const mv = price * h.qty;
+  const c = h.dayPnl >= 0 ? up : down;
+
+  return (
+    /**
+     * 规范 14 章 #29：原型 `.hm-t` **没有** flash 闪烁、**也没有** `:active` 位移。
+     * 原型实测（CDP）：`transform: none`、`animation: none`。
+     * 故此处用普通 `Pressable`（不缩放、不位移、不闪烁）。
+     */
+    <Pressable
+      onPress={() => navigation.navigate('Trade', { code: h.code, side: 'sell' })}
+      style={[st.hmT, { borderBottomColor: colors.line }]}
+    >
+      <View style={st.hmTName}>
+        <Text style={[st.hmTNameText, { color: colors.t1 }]}>{h.name}</Text>
+        <Text style={st.hmTSub}>{h.code}</Text>
+      </View>
+      <View style={st.hmTCell1}>
+        <Text style={[st.hmTValue, { color: colors.t1 }]}>{num(mv)}</Text>
+        <Text style={st.hmTSub}>{h.qty.toLocaleString('en-US')}</Text>
+      </View>
+      <View style={st.hmTCell2}>
+        <Text style={[st.hmTValue, { color: colors.t1 }]}>{num(price)}</Text>
+        <Text style={st.hmTSub}>{num(h.cost)}</Text>
+      </View>
+      <View style={st.hmTCell3}>
+        <Text style={[st.hmTValue, { color: c }]}>
+          {h.dayPnl >= 0 ? '+' : ''}
+          {num(h.dayPnl)}
+        </Text>
+        <Text style={[st.hmTSub, { color: c }]}>
+          {h.dayPct >= 0 ? '+' : ''}
+          {num(h.dayPct)}%
+        </Text>
+      </View>
+    </Pressable>
+  );
+}
+
+/* ------------------------------------------------------------------ *
+ * 排序图标（原型 `.srt`）—— 模块级组件，避免在渲染期创建
+ * ------------------------------------------------------------------ */
+
+/**
+ * 排序图标（原型 `.srt`）—— 模块级组件，避免在渲染期创建
+ *
+ * 原型 `样式/components.css` L949-951：
+ *   `.srt{ display:inline-block; width:6px; height:9px; margin-left:3px; vertical-align:-1px;
+ *         background:linear-gradient(#C3C9D3,#C3C9D3) top/6px 3px no-repeat,
+ *                    linear-gradient(#C3C9D3,#C3C9D3) bottom/6px 3px no-repeat;
+ *         clip-path:polygon(50% 0,100% 33%,0 33%,0 67%,100% 67%,50% 100%) }`
+ *   `.srt.asc{ 上三角 = var(--ac) }`  `.srt.desc{ 下三角 = var(--ac) }`
+ *
+ * 即：**上三角 + 下三角** 的双向箭头造型（中间 1/3 高度为镂空带），
+ * 不是两段矩形。RN 的 `clip-path` 无等价能力 → 用 `react-native-svg` 的
+ * `<Path>` 绘制同形多边形（见 0.4.2 能力对照表）。
+ */
+function SortIcon({
+  k,
+  sortKey,
+  sortAsc,
+}: {
+  k: 'mv' | 'pr' | 'dp';
+  sortKey: 'mv' | 'pr' | 'dp';
+  sortAsc: boolean;
+}) {
+  const { colors } = useTheme();
+  const active = sortKey === k;
+  /** 未激活时的灰色（原型硬编码 `#C3C9D3`，不随主题变化） */
+  const IDLE = '#C3C9D3';
+  /** 上三角色：升序激活 → `var(--ac)` */
+  const topColor = active && sortAsc ? colors.ac : IDLE;
+  /** 下三角色：降序激活 → `var(--ac)` */
+  const bottomColor = active && !sortAsc ? colors.ac : IDLE;
+
+  return (
+    <Svg width={6} height={9} viewBox="0 0 6 9" style={st.srt}>
+      {/* 上三角：polygon(50% 0, 100% 33%, 0 33%) → (3,0) (6,3) (0,3) */}
+      <Path d="M3 0 L6 3 L0 3 Z" fill={topColor} />
+      {/* 下三角：polygon(0 67%, 100% 67%, 50% 100%) → (0,6) (6,6) (3,9) */}
+      <Path d="M0 6 L6 6 L3 9 Z" fill={bottomColor} />
+    </Svg>
+  );
+}
+
+/* ------------------------------------------------------------------ *
+ * 单个市场分组（折叠 / 展开 / 排序）
+ * ------------------------------------------------------------------ */
+
+function MarketSection({
+  m,
+  list,
+  open,
+  onToggle,
+  sortKey,
+  sortAsc,
+  onSort,
+}: {
+  m: (typeof MKTS)[number];
+  list: Holding[];
+  open: boolean;
+  onToggle: () => void;
+  sortKey: 'mv' | 'pr' | 'dp';
+  sortAsc: boolean;
+  onSort: (k: 'mv' | 'pr' | 'dp') => void;
+}) {
+  const { colors, fontScale, up } = useTheme();
+  const [contentH, setContentH] = useState(0);
+
+  /** 原型 `.hh-arr` 旋转 90deg → -90deg */
+  const arrow = useChevron(open);
+  /** 原型 `.hh-drop` grid-template-rows .25s */
+  const drop = useCollapse(open, contentH, 250);
+
+  /** 表头点击排序（原型：同列再点切换升降序） */
+  const handleSort = (k: 'mv' | 'pr' | 'dp') => {
+    onSort(k);
+  };
+
+  return (
+    <View style={st.hm}>
+      {/* 市场头 */}
+      <ScalePressable onPress={onToggle} scale={0.99} duration={120} style={st.hmH}>
+        <m.Flag size={18} />
+        <Text style={[st.hmTitle, { color: colors.t1, fontSize: 16 * fontScale }]}>
+          {m.label} <Text style={st.hmNum}>{num(m.total)}</Text>
+        </Text>
+        <Text style={st.hmCur}>{m.key}</Text>
+        <Animated.Text style={[st.hmArrow, { color: '#A3ABBA' }, arrow]}>
+          ›
+        </Animated.Text>
+      </ScalePressable>
+
+      {/* 折叠内容：始终挂载，通过 onLayout 测量真实高度 */}
+      <Animated.View style={[st.hmDrop, drop]} pointerEvents={open ? 'auto' : 'none'}>
+        <View
+          onLayout={(e) => {
+            const h = e.nativeEvent.layout.height;
+            if (Math.abs(h - contentH) > 1) setContentH(h);
+          }}
+          style={st.hmDropInner}
+        >
+          {/* 汇总 */}
+          <View style={st.hmS}>
+            <View style={st.hmSItem}>
+              <Text style={st.hmSLabel}>持仓市值</Text>
+              <Text style={[st.hmSValue, { color: colors.t1 }]}>{num(m.marketValue)}</Text>
+            </View>
+            <View style={[st.hmSItem, { alignItems: 'center' }]}>
+              <Text style={st.hmSLabel}>持仓盈亏</Text>
+              <Text style={[st.hmSValue, { color: up }]}>+{num(m.profit)}</Text>
+            </View>
+            <View style={[st.hmSItem, { alignItems: 'flex-end' }]}>
+              <Text style={st.hmSLabel}>当日盈亏</Text>
+              <Text style={[st.hmSValue, { color: up }]}>+{num(m.today)}</Text>
+            </View>
+          </View>
+
+          {/* 表头 —— 列宽与 `.hm-t` 一致（1.35fr 1.05fr .9fr 1fr） */}
+          <View style={st.hmTh}>
+            <Text style={st.hmThCell1}>名称/代码</Text>
+            <ScalePressable onPress={() => handleSort('mv')} scale={0.94} duration={100} style={st.hmThCell1st}>
+              <Text style={st.hmThText}>市值/数量</Text>
+              <SortIcon k="mv" sortKey={sortKey} sortAsc={sortAsc} />
+            </ScalePressable>
+            <ScalePressable onPress={() => handleSort('pr')} scale={0.94} duration={100} style={st.hmThCell2}>
+              <Text style={st.hmThText}>现价/成本</Text>
+              <SortIcon k="pr" sortKey={sortKey} sortAsc={sortAsc} />
+            </ScalePressable>
+            <ScalePressable onPress={() => handleSort('dp')} scale={0.94} duration={100} style={st.hmThCell3}>
+              <Text style={st.hmThText}>当日盈亏</Text>
+              <SortIcon k="dp" sortKey={sortKey} sortAsc={sortAsc} />
+            </ScalePressable>
+          </View>
+
+          {/* 持仓行 */}
+          {list.map((h) => (
+            <HoldingRow key={h.code} h={h} />
+          ))}
+        </View>
+      </Animated.View>
+    </View>
+  );
+}
 
 export function OpenScreen() {
   const navigation = useNavigation<Nav>();
   const insets = useSafeAreaInsets();
   const { colors, fontScale, up, down } = useTheme();
-  const [cur, setCur] = useState<Cur>('CNY');
+  const [cur, setCur] = useState<Cur>('HKD');
+  const [holdTab, setHoldTab] = useState<'pos' | 'ord'>('pos');
+  const [expanded, setExpanded] = useState<Record<string, boolean>>({ CN: true, HK: true, US: true });
+  const [sortKey, setSortKey] = useState<'mv' | 'pr' | 'dp'>('mv');
+  const [sortAsc, setSortAsc] = useState(true);
 
   const opened = useAppStore((s) => s.account.opened);
   const logged = useAppStore((s) => s.user.logged);
+  /** 订单列表（用户需求 6 —— mock 模式下已有数据） */
+  const orders = useAppStore((s) => s.orders);
+
+  /** 受限功能守卫（对应原型 `needAcct()` / `needLogin()`） */
+  const guardAccount = useAccountGuard('account');
+  const guardLogin = useAccountGuard('login');
 
   const bal = BALANCE[cur];
-  const total = bal.cash + bal.marketValue;
 
-  const filtered = HOLDINGS.filter((h) =>
-    cur === 'CNY' ? h.mkt === 'CN' : cur === 'HKD' ? h.mkt === 'HK' : h.mkt === 'US',
-  );
+  /**
+   * 当日订单（用户需求 6）—— 只取**今天**的委托。
+   *
+   * ⚠️ mock 数据的 `createdAt` 是「当前时间 - N 分钟」，
+   *    若跨零点则不属于今天，这里用自然日判断。
+   */
+  const todayOrders = useMemo(() => {
+    const start = new Date();
+    start.setHours(0, 0, 0, 0);
+    return orders.filter((o) => o.createdAt >= start.getTime());
+  }, [orders]);
+
+  /** 按市场分组持仓 */
+  const grouped = useMemo(() => {
+    const map: Record<string, Holding[]> = { CN: [], HK: [], US: [] };
+    HOLDINGS.forEach((h) => {
+      map[h.mkt].push(h);
+    });
+    return map;
+  }, []);
+
+  /** 排序（由 MarketSection 内部维护排序状态，这里按当前排序返回） */
+  const sortHoldings = (list: Holding[]) => {
+    const sorted = [...list];
+    sorted.sort((a, b) => {
+      let va: number;
+      let vb: number;
+      if (sortKey === 'mv') {
+        va = a.price * a.qty;
+        vb = b.price * b.qty;
+      } else if (sortKey === 'pr') {
+        va = a.price;
+        vb = b.price;
+      } else {
+        va = a.dayPnl;
+        vb = b.dayPnl;
+      }
+      return sortAsc ? va - vb : vb - va;
+    });
+    return sorted;
+  };
+
+  /** 切换排序 */
+  const onSort = (k: 'mv' | 'pr' | 'dp') => {
+    if (k === sortKey) {
+      setSortAsc((v) => !v);
+    } else {
+      setSortKey(k);
+      setSortAsc(true);
+    }
+  };
 
   return (
     <View style={[st.root, { backgroundColor: colors.bg }]}>
-      <View style={{ paddingTop: insets.top }}>
-        <NavBar
-          title="交易大厅"
-          right={
-            <Pressable
-              onPress={() => navigation.navigate('Feature', { name: '我的订单' })}
+      {/* ---------------- 导航栏 ---------------- */}
+      {/**
+       * ⚠️ 用户需求 2：未开户时**不要**显示顶部「开户」标题
+       *    （让开户图占满整屏直到底部标签栏）。
+       *    已开户时才显示「资产」导航栏。
+       */}
+      {opened ? (
+      /**
+       * ⚠️ 安卓 edge-to-edge：状态栏区域在页面根视图内，
+       *    这里必须补 `backgroundColor: colors.card`，
+       *    否则状态栏那一条会露出 `colors.bg`（灰），
+       *    与下方导航栏（白）形成一条**灰色断层**。
+       */
+      <View style={{ paddingTop: insets.top, backgroundColor: colors.card }}>
+        <View style={st.nav}>
+          <Text style={[st.navTitle, { color: colors.t1, fontSize: FONT_SIZE.titleLg * fontScale }]}>
+            资产
+          </Text>
+          <View style={st.navRight}>
+            {/**
+             * 原型 `20261102.html` `renderOpen()` L1558-1561：
+             *   已开户：`nv.innerHTML='资产<span class="rt th-rt">…客服…站内信…</span>'`
+             *   未开户：`nv.textContent='开户'` —— **没有右侧图标**
+             * ⇒ 未开户时隐藏客服 / 站内信入口。
+             *
+             * 原型 `组件/资产/36_资产页导航.html`：
+             *   `<i onclick="openFeat('在线客服')" title="在线客服"><svg viewBox="0 0 24 24" width="22" height="22"
+             *      fill="none" stroke="currentColor" stroke-width="2" ...></svg></i>`
+             *   `<i data-mail="" onclick="openFeat('消息')" title="站内信" data-n="4"><svg width="22" height="22" ...></svg></i>`
+             * —— 线性描边 SVG（22×22，`stroke:currentColor`），**不是 Emoji**。
+             * 样式 `components.css` L910：`.th-rt{ display:flex; gap:14px; align-items:center; height:44px }`
+             * L912：`#app[data-theme=dark] .th-rt i{ color:#E6EEFA }`
+             */}
+            {opened ? (
+              <>
+            <ScalePressable
+              onPress={() => navigation.navigate('CustomerService')}
+              scale={0.88}
+              duration={150}
               hitSlop={8}
+              accessibilityRole="button"
+              accessibilityLabel="在线客服"
             >
-              <Text style={[st.navRight, { color: colors.ac, fontSize: FONT_SIZE.bodyLg * fontScale }]}>
-                订单
-              </Text>
-            </Pressable>
-          }
-        />
+              <Common客服 size={22} color={colors.isDark ? '#E6EEFA' : '#2A2E37'} />
+            </ScalePressable>
+            <ScalePressable
+              onPress={() => navigation.navigate('Messages')}
+              scale={0.88}
+              duration={150}
+              hitSlop={8}
+              accessibilityRole="button"
+              accessibilityLabel="站内信"
+            >
+              <View>
+                <Mail size={22} color={colors.isDark ? '#E6EEFA' : '#2A2E37'} />
+                <MailBadge count={4} />
+              </View>
+            </ScalePressable>
+              </>
+            ) : null}
+          </View>
+        </View>
       </View>
+      ) : null}
 
       <ScrollView
         style={st.scroll}
-        contentContainerStyle={{ paddingBottom: insets.bottom + 16 }}
+        contentContainerStyle={{
+          paddingBottom: opened ? insets.bottom + TABBAR_CONTENT_PADDING : 0,
+          flexGrow: 1,
+        }}
         showsVerticalScrollIndicator={false}
       >
-        {/* 资产概览 */}
-        <Block style={st.heroBlock}>
-          <View style={st.heroTop}>
-            <Text style={[st.heroLabel, { color: colors.t2, fontSize: FONT_SIZE.caption * fontScale }]}>
-              可用资金 ({cur})
-            </Text>
-            <View style={st.curRow}>
-              {CURRENCIES.map((c) => {
-                const active = c === cur;
-                return (
-                  <Pressable
-                    key={c}
-                    onPress={() => setCur(c)}
-                    style={[
-                      st.curChip,
-                      active && { backgroundColor: colors.ac, borderColor: colors.ac },
-                    ]}
-                  >
-                    <Text
+        {/* ---------------- 未开户：落地页 Hero（原型 `renderOpen()` 的 `.oa-hero`） ---------------- */}
+        {!opened ? (
+        <OpenAccountHero
+          fill
+          /**
+           * ⚠️ 安卓 edge-to-edge：满幅页的橙色渐变要铺到屏幕顶边，
+           *    内容整体下移避开状态栏（详见 `OpenAccountHero` 的 `topInset` 说明）。
+           */
+          topInset={insets.top}
+          onPrimary={() =>
+            logged
+              ? navigation.navigate('OpenAccount')
+              : navigation.navigate('Auth')
+          }
+          onLogin={() =>
+            logged ? navigation.navigate('Deposit') : navigation.navigate('Auth')
+          }
+          loginLabel={logged ? '当前账户已登录' : '已有账户？立即登录'}
+          /**
+           * ⚠️ 用户需求 4：点击「一键联系客服」→ 跳**在线客服对话页**。
+           */
+          onContactService={() => navigation.navigate('CustomerService')}
+        />
+        ) : (
+          <>
+        {/* ---------------- 资产卡 ---------------- */}
+        <HeroGradient style={st.hero}>
+          <GridTexture color={colors.heroIsLight ? '#000000' : '#FFFFFF'} opacity={colors.heroIsLight ? 0.03 : 0.07} />
+          <View style={st.heroInner}>
+            <View style={st.heroTop}>
+              <Text
+                style={[
+                  st.heroLabel,
+                  {
+                    color: colors.heroIsLight ? colors.t3 : 'rgba(255,255,255,0.75)',
+                    fontSize: 12 * fontScale,
+                  },
+                ]}
+              >
+                总资产({CUR_LABEL[cur]})
+              </Text>
+              <View
+                style={[
+                  st.heroCur,
+                  {
+                    backgroundColor: colors.heroIsLight ? '#F1F3F7' : 'rgba(255,255,255,0.18)',
+                  },
+                ]}
+              >
+                {CURRENCIES.map((c) => {
+                  const active = c === cur;
+                  return (
+                    <ScalePressable
+                      key={c}
+                      onPress={() => setCur(c)}
+                      scale={0.94}
+                      duration={100}
                       style={[
-                        st.curChipText,
-                        {
-                          color: active ? colors.card : colors.t3,
-                          fontSize: FONT_SIZE.caption * fontScale,
+                        st.heroCurItem,
+                        active && {
+                          backgroundColor: colors.heroIsLight ? colors.ac : '#FFFFFF',
+                          /**
+                           * 原型 `components.css` L867：
+                           *   `.thcur span.on{ background:#fff; color:#1B1F2A; opacity:1;
+                           *                    box-shadow:0 1px 3px rgba(0,0,0,.15) }`
+                           * 白色主题 L868：`.thcur span.on{ background:var(--ac); color:#fff }`
+                           *
+                           * ⚠️ **必须用 `boxShadow`** —— legacy `shadow*` + `elevation`
+                           *    在 Android 上会渲染成系统黑色阴影（用户实测反馈）。
+                           */
+                          boxShadow: '0px 1px 3px rgba(0,0,0,0.15)',
                         },
                       ]}
                     >
-                      {c}
-                    </Text>
-                  </Pressable>
-                );
-              })}
+                      <Text
+                        style={[
+                          st.heroCurText,
+                          {
+                            color: active
+                              ? colors.heroIsLight
+                                ? '#FFFFFF'
+                                : '#1B1F2A'
+                              : colors.heroIsLight
+                                ? colors.t3
+                                : 'rgba(255,255,255,0.75)',
+                            /**
+                             * 原型 L866：`.thcur span{ ... opacity:.75 }`
+                             * L867：选中项 `opacity:1`
+                             */
+                            opacity: active ? 1 : 0.75,
+                            fontSize: 11.5 * fontScale,
+                            fontWeight: '600',
+                          },
+                        ]}
+                      >
+                        {c}
+                      </Text>
+                    </ScalePressable>
+                  );
+                })}
+              </View>
             </View>
-          </View>
 
-          <Text
-            style={[
-              st.heroAmount,
-              { color: colors.t1, fontSize: FONT_SIZE.display * 0.75, fontVariant: ['tabular-nums'] },
-            ]}
-          >
-            {total.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
-          </Text>
+            <Text
+              style={[
+                st.heroBig,
+                {
+                  color: colors.heroIsLight ? colors.t1 : '#FFFFFF',
+                  fontSize: 30 * fontScale,
+                },
+              ]}
+            >
+              {num(bal.total)}
+            </Text>
 
-          <View style={st.heroStats}>
-            <View style={st.heroStat}>
-              <Text style={[st.heroStatLabel, { color: colors.t3, fontSize: FONT_SIZE.caption * fontScale }]}>
-                持仓市值
-              </Text>
-              <Text
-                style={[
-                  st.heroStatValue,
-                  { color: colors.t1, fontSize: FONT_SIZE.bodyLg * fontScale },
-                ]}
-              >
-                {bal.marketValue.toLocaleString('en-US', { minimumFractionDigits: 2 })}
-              </Text>
-            </View>
-            <View style={st.heroStat}>
-              <Text style={[st.heroStatLabel, { color: colors.t3, fontSize: FONT_SIZE.caption * fontScale }]}>
-                持仓盈亏
-              </Text>
-              <Text
-                style={[
-                  st.heroStatValue,
-                  {
-                    color: bal.profit >= 0 ? up : down,
-                    fontSize: FONT_SIZE.bodyLg * fontScale,
-                  },
-                ]}
-              >
-                {bal.profit >= 0 ? '+' : ''}
-                {bal.profit.toLocaleString('en-US', { minimumFractionDigits: 2 })}
-              </Text>
-            </View>
-            <View style={st.heroStat}>
-              <Text style={[st.heroStatLabel, { color: colors.t3, fontSize: FONT_SIZE.caption * fontScale }]}>
-                当日盈亏
-              </Text>
-              <Text
-                style={[
-                  st.heroStatValue,
-                  {
-                    color: bal.today >= 0 ? up : down,
-                    fontSize: FONT_SIZE.bodyLg * fontScale,
-                  },
-                ]}
-              >
-                {bal.today >= 0 ? '+' : ''}
-                {bal.today.toLocaleString('en-US', { minimumFractionDigits: 2 })}
-              </Text>
-            </View>
-          </View>
-        </Block>
-
-        {/* 快捷按钮 */}
-        <Block>
-          <View style={st.quickRow}>
-            {['资金存入', '资金提取', '交易大厅', '资金转换', '我的订单'].map((label) => (
-              <Pressable
-                key={label}
-                onPress={() => navigation.navigate('Feature', { name: label })}
-                style={({ pressed }) => [st.quickItem, pressed && { opacity: 0.6 }]}
-              >
-                <View style={[st.quickDot, { backgroundColor: colors.tint }]}>
-                  <Text style={[st.quickDotText, { color: colors.ac, fontSize: 12 }]}>
-                    {label.slice(0, 1)}
-                  </Text>
-                </View>
+            <View style={st.heroRow3}>
+              <View style={st.heroRow3Item}>
                 <Text
-                  style={[st.quickLabel, { color: colors.t1, fontSize: FONT_SIZE.caption * fontScale }]}
+                  style={[
+                    st.heroRow3Label,
+                    {
+                      color: colors.heroIsLight ? colors.t3 : 'rgba(255,255,255,0.7)',
+                      fontSize: 11 * fontScale,
+                    },
+                  ]}
                 >
-                  {label}
+                  {cur === 'HKD' ? '港股持仓市值' : cur === 'CNY' ? 'A股持仓市值' : '美股持仓市值'}
                 </Text>
-              </Pressable>
-            ))}
+                <Text
+                  style={[
+                    st.heroRow3Value,
+                    {
+                      color: colors.heroIsLight ? colors.t1 : '#FFFFFF',
+                      fontSize: 13.5 * fontScale,
+                    },
+                  ]}
+                >
+                  {num(bal.marketValue)}
+                </Text>
+              </View>
+              <View style={st.heroRow3Item}>
+                <Text
+                  style={[
+                    st.heroRow3Label,
+                    {
+                      color: colors.heroIsLight ? colors.t3 : 'rgba(255,255,255,0.7)',
+                      fontSize: 11 * fontScale,
+                    },
+                  ]}
+                >
+                  总盈亏
+                </Text>
+                <Text
+                  style={[
+                    st.heroRow3Value,
+                    {
+                      color: up,
+                      fontSize: 13.5 * fontScale,
+                      /**
+                       * ⚠️ 用户需求 21：总盈亏 / 当日盈亏**不能有白色底框**，
+                       *   要与「持仓市值」一样 —— 直接显示涨跌色文字，红涨绿跌。
+                       *
+                       * 原型 `20261102.html` L1037：
+                       *   `#app .fhero .u, #app .fhero .d,
+                       *    #app .th-hero .u, #app .th-hero .d {
+                       *      background:rgba(255,255,255,.92); padding:0 6px;
+                       *      border-radius:5px; display:inline-block; line-height:1.5 }`
+                       * L1038（白色主题）：
+                       *   `#app[data-theme=white] ... { background:none; padding:0 }`
+                       *
+                       * ⇒ 只有**白色主题**取消白底，其余主题保留。
+                       *   但用户明确反馈「浅灰 / 白色配色下完全看不清」，
+                       *   且要求「跟持仓市值一样，红涨绿跌」⇒ 统一去掉白底。
+                       */
+                      backgroundColor: 'transparent',
+                      paddingHorizontal: 0,
+                      borderRadius: 0,
+                      lineHeight: 20,
+                    },
+                  ]}
+                >
+                  {bal.profit >= 0 ? '+' : ''}
+                  {num(bal.profit)}
+                </Text>
+              </View>
+              <View style={[st.heroRow3Item, { alignItems: 'flex-end' }]}>
+                <Text
+                  style={[
+                    st.heroRow3Label,
+                    {
+                      color: colors.heroIsLight ? colors.t3 : 'rgba(255,255,255,0.7)',
+                      fontSize: 11 * fontScale,
+                    },
+                  ]}
+                >
+                  当日盈亏
+                </Text>
+                <Text
+                  style={[
+                    st.heroRow3Value,
+                    {
+                      color: up,
+                      fontSize: 13.5 * fontScale,
+                      /** ⚠️ 用户需求 21：当日盈亏同样去掉白底（见上方「总盈亏」注释） */
+                      backgroundColor: 'transparent',
+                      paddingHorizontal: 0,
+                      borderRadius: 0,
+                      lineHeight: 20,
+                    },
+                  ]}
+                >
+                  {bal.today >= 0 ? '+' : ''}
+                  {num(bal.today)}
+                </Text>
+              </View>
+            </View>
+
+            <View
+              style={[
+                st.heroRow3,
+                st.heroRow3R2,
+                {
+                  borderTopColor: colors.heroIsLight ? '#F1F3F7' : 'rgba(255,255,255,0.16)',
+                },
+              ]}
+            >
+              <View style={st.heroRow3Item}>
+                <Text
+                  style={[
+                    st.heroRow3Label,
+                    {
+                      color: colors.heroIsLight ? colors.t3 : 'rgba(255,255,255,0.7)',
+                      fontSize: 11 * fontScale,
+                    },
+                  ]}
+                >
+                  可用资金
+                </Text>
+                <Text
+                  style={[
+                    st.heroRow3Value,
+                    {
+                      color: colors.heroIsLight ? colors.t1 : '#FFFFFF',
+                      fontSize: 13.5 * fontScale,
+                    },
+                  ]}
+                >
+                  {num(bal.available)}
+                </Text>
+              </View>
+              <View style={st.heroRow3Item}>
+                <Text
+                  style={[
+                    st.heroRow3Label,
+                    {
+                      color: colors.heroIsLight ? colors.t3 : 'rgba(255,255,255,0.7)',
+                      fontSize: 11 * fontScale,
+                    },
+                  ]}
+                >
+                  可取资金
+                </Text>
+                <Text
+                  style={[
+                    st.heroRow3Value,
+                    {
+                      color: colors.heroIsLight ? colors.t1 : '#FFFFFF',
+                      fontSize: 13.5 * fontScale,
+                    },
+                  ]}
+                >
+                  {num(bal.withdrawable)}
+                </Text>
+              </View>
+              <ScalePressable
+                onPress={() => navigation.navigate('FeeDetail')}
+                scale={0.94}
+                duration={120}
+                style={[st.heroRow3Item, { alignItems: 'flex-end' }]}
+              >
+                <Text
+                  style={[
+                    st.heroRow3Label,
+                    {
+                      color: colors.heroIsLight ? colors.t3 : 'rgba(255,255,255,0.7)',
+                      fontSize: 11 * fontScale,
+                    },
+                  ]}
+                >
+                  费用明细
+                </Text>
+                <Text
+                  style={[
+                    st.heroRow3Value,
+                    {
+                      color: colors.heroIsLight ? colors.t1 : '#FFFFFF',
+                      fontSize: 13.5 * fontScale,
+                    },
+                  ]}
+                >
+                  {num(bal.fee)} ›
+                </Text>
+              </ScalePressable>
+            </View>
+
+            {/**
+             * 原型 `样式/components.css` L632-633 / 规范 7.2 第 4 条：
+             *   `.abar{ display:flex; height:6px; border-radius:3px; overflow:hidden;
+             *           margin-top:14px; background:rgba(255,255,255,.2) }`
+             *   `.abar i:first-child{ background:var(--ac2) }`
+             *   `.abar i:last-child{ background:rgba(255,255,255,.55) }`
+             * 白色主题：
+             *   `#app[data-theme=white] .fhero .abar{ background:rgba(0,0,0,.06) }`
+             *   `#app[data-theme=white] .fhero .abar i:first-child{ background:var(--ac) }`
+             *   `#app[data-theme=white] .fhero .abar i:last-child{ background:rgba(0,0,0,.14) }`
+             *
+             * 两段比例 = 持仓市值 vs 可用资金（原型 `index.html` F.资产 用 `flex:${mv}` / `flex:${cash}`）。
+             */}
+            <View
+              style={[
+                st.heroAbar,
+                {
+                  backgroundColor: colors.heroIsLight ? 'rgba(0,0,0,0.06)' : 'rgba(255,255,255,0.2)',
+                },
+              ]}
+            >
+              <View
+                style={{
+                  flex: Math.max(bal.marketValue, 0.001),
+                  height: '100%',
+                  backgroundColor: colors.heroIsLight ? colors.ac : colors.ac2,
+                }}
+              />
+              <View
+                style={{
+                  flex: Math.max(bal.available, 0.001),
+                  height: '100%',
+                  backgroundColor: colors.heroIsLight ? 'rgba(0,0,0,0.14)' : 'rgba(255,255,255,0.55)',
+                }}
+              />
+            </View>
+          </View>
+        </HeroGradient>
+
+        {/* ---------------- 快捷按钮卡 ---------------- */}
+        <Block style={st.quickBlock}>
+          <View style={st.quickRow}>
+            {[
+              { label: '资金存入', icon: 转入资金 },
+              { label: '资金提取', icon: 转出资金 },
+              { label: '交易大厅', icon: 交易大厅 },
+              { label: '资金转换', icon: 资金转换 },
+              { label: '我的订单', icon: 订单 },
+            ].map((item) => {
+              const Icon = item.icon;
+              const route = FEATURE_ROUTES[item.label];
+              /**
+               * 受限功能拦截（对应原型 `needAcct()` / `needLogin()`）：
+               *   资金类（存入 / 提取 / 转换）需已开户；交易大厅 / 我的订单仅需登录。
+               */
+              const requiresAccount = ACCOUNT_REQUIRED_QUICK.has(item.label);
+              return (
+                <ScalePressable
+                  key={item.label}
+                  onPress={() => {
+                    const go = () =>
+                      route
+                        ? navigation.navigate(route as never)
+                        : navigation.navigate('Feature', { name: item.label });
+                    if (requiresAccount) guardAccount(go);
+                    else guardLogin(go);
+                  }}
+                  scale={0.94}
+                  duration={150}
+                  style={st.quickItem}
+                >
+                  {/**
+                   * ⚠️ 用户需求 22：这 5 个按钮的配色要与**市场页 8 宫格**和
+                   *   **我的页宫格**保持一致。
+                   *
+                   * 原型 `.gi` 的图标色 = `--icink`：
+                   *   浅色 `#14171F` / 暗夜 `#E8EDF5`（components.css L773-774）
+                   * 文字色 `#2A2E37` / 暗夜 `#C9D6EA`（L786-787）
+                   *
+                   * 原 RN 侧用的是 `colors.ac`（强调色）→ 与市场 / 我的页不一致，
+                   * 已改为复用同一套 `--icink` 语义色。
+                   */}
+                  <Icon size={30} color={colors.isDark ? '#E8EDF5' : '#14171F'} />
+                  <Text
+                    style={[
+                      st.quickLabel,
+                      {
+                        color: colors.isDark ? '#C9D6EA' : '#2A2E37',
+                        fontSize: 12.5 * fontScale,
+                      },
+                    ]}
+                  >
+                    {item.label}
+                  </Text>
+                </ScalePressable>
+              );
+            })}
           </View>
         </Block>
 
-        {/* 未登录 / 未开户 提示 */}
-        {!logged ? (
-          <Block>
-            <SectionHeader title="登录后查看资产" />
-            <View style={st.hintBox}>
-              <Text style={[st.hintText, { color: colors.t3, fontSize: FONT_SIZE.body * fontScale }]}>
-                注册并完成开户，即可查看持仓、资金与订单
-              </Text>
-              <Pressable
-                onPress={() => navigation.navigate('Feature', { name: '登录' })}
-                style={[st.hintBtn, { backgroundColor: colors.ac }]}
-              >
-                <Text style={[st.hintBtnText, { color: colors.card }]}>去登录</Text>
-              </Pressable>
-            </View>
-          </Block>
-        ) : !opened ? (
-          <Block>
-            <SectionHeader title="开户进度" />
-            <View style={st.hintBox}>
-              <Text style={[st.hintText, { color: colors.t3, fontSize: FONT_SIZE.body * fontScale }]}>
-                完成实名认证、绑卡与风险测评后即可交易
-              </Text>
-              <Pressable
-                onPress={() => navigation.navigate('Feature', { name: '开户' })}
-                style={[st.hintBtn, { backgroundColor: colors.ac }]}
-              >
-                <Text style={[st.hintBtnText, { color: colors.card }]}>去开户</Text>
-              </Pressable>
-            </View>
-          </Block>
-        ) : (
-          <Block>
-            <SectionHeader title="我的持仓" extra={`${filtered.length} 只`} />
-            {filtered.map((h) => (
-              <Pressable
-                key={h.code}
-                onPress={() => navigation.navigate('Trade', { code: h.code, side: 'sell' })}
-                style={({ pressed }) => [
-                  st.holdRow,
-                  { borderBottomColor: colors.line },
-                  pressed && { opacity: 0.7 },
-                ]}
-              >
-                <View style={st.holdName}>
-                  <Text style={[st.holdTitle, { color: colors.t1, fontSize: FONT_SIZE.bodyLg * fontScale }]}>
-                    {h.name}
-                  </Text>
-                  <Text style={[st.holdSub, { color: colors.t3, fontSize: FONT_SIZE.caption * fontScale }]}>
-                    {h.mkt} · {h.qty} 股 · 成本 {h.cost}
-                  </Text>
-                </View>
-                <Text style={[st.holdAction, { color: colors.ac, fontSize: FONT_SIZE.bodyLg * fontScale }]}>
-                  卖出
+        {/*
+         * 原型 `index.html` 的 `thRender()` 在未开户时**只渲染** `.oa-hero` 落地页，
+         * 不存在额外的「去登录 / 去开户」提示卡 —— RN 原实现多出该内容（P1）。
+         * 落地页内已有「立即开户」/「已有账户？立即登录」两个入口，引导职责已覆盖。
+         *
+         * 注：外层三元已保证此处只在 `opened === true` 时渲染。
+         */}
+        <Block>
+            {/* 双 Tab */}
+            <View style={st.hd2}>
+              <ScalePressable onPress={() => setHoldTab('pos')} scale={0.95} hitSlop={6}>
+                <Text
+                  style={[
+                    st.hd2Text,
+                    {
+                      color: holdTab === 'pos' ? colors.t1 : '#98A1B2',
+                      fontSize: (holdTab === 'pos' ? 18 : 15) * fontScale,
+                      fontWeight: holdTab === 'pos' ? '700' : '500',
+                    },
+                  ]}
+                >
+                  持仓分布
                 </Text>
-              </Pressable>
-            ))}
-            {filtered.length === 0 && (
-              <Text style={[st.hintText, { color: colors.t3, fontSize: FONT_SIZE.body * fontScale, padding: 16 }]}>
-                该币种暂无持仓
-              </Text>
+              </ScalePressable>
+              <ScalePressable onPress={() => setHoldTab('ord')} scale={0.95} hitSlop={6}>
+                <Text
+                  style={[
+                    st.hd2Text,
+                    {
+                      color: holdTab === 'ord' ? colors.t1 : '#98A1B2',
+                      fontSize: (holdTab === 'ord' ? 18 : 15) * fontScale,
+                      fontWeight: holdTab === 'ord' ? '700' : '500',
+                    },
+                  ]}
+                >
+                  当日订单{' '}
+                  <Text style={st.hd2Small}>
+                    ({todayOrders.length}/{todayOrders.length})
+                  </Text>
+                </Text>
+              </ScalePressable>
+            </View>
+
+            {holdTab === 'ord' ? (
+              todayOrders.length === 0 ? (
+                <Text
+                  style={[
+                    st.emptyText,
+                    { color: colors.t3, fontSize: 13 * fontScale },
+                  ]}
+                >
+                  今日暂无订单
+                </Text>
+              ) : (
+                /* 用户需求 6：当日订单列表（mock 数据） */
+                <View style={st.ordList}>
+                  {todayOrders.map((o) => {
+                    const isBuy = o.side === 'buy';
+                    const c = isBuy ? up : down;
+                    return (
+                      <View key={o.id} style={st.ordRow}>
+                        <View style={{ flex: 1, minWidth: 0 }}>
+                          <Text
+                            style={{ color: colors.t1, fontSize: 13.5 * fontScale, fontWeight: '500' }}
+                            numberOfLines={1}
+                          >
+                            <Text style={{ color: c, fontSize: 10.5 * fontScale, marginRight: 5 }}>
+                              {isBuy ? '买入' : '卖出'}
+                            </Text>
+                            {o.name}
+                          </Text>
+                          <Text style={{ color: '#98A1B2', fontSize: 11 * fontScale, marginTop: 2 }}>
+                            {o.code} · {hms(o.createdAt)}
+                          </Text>
+                          {/* 用户需求：当日订单显示**交易金额** */}
+                          <Text
+                            style={{
+                              color: colors.t3,
+                              fontSize: 11 * fontScale,
+                              marginTop: 2,
+                              fontVariant: ['tabular-nums'],
+                              letterSpacing: 0.2,
+                            }}
+                          >
+                            交易金额 {fmtOrderAmount(o.amount, o.market)}
+                          </Text>
+                        </View>
+                        <View style={{ alignItems: 'flex-end' }}>
+                          <Text
+                            style={{
+                              color: colors.t1,
+                              fontSize: 13 * fontScale,
+                              fontVariant: ['tabular-nums'],
+                              letterSpacing: 0.2,
+                            }}
+                          >
+                            {o.price.toFixed(2)} × {o.qty.toLocaleString('en-US')}
+                          </Text>
+                          <Text style={{ color: c, fontSize: 10.5 * fontScale, marginTop: 2 }}>
+                            {o.status === 'filled'
+                              ? '已成交'
+                              : o.status === 'pending'
+                                ? '待成交'
+                                : o.status === 'reviewing'
+                                  ? '待审核'
+                                  : '已撤单'}
+                          </Text>
+                        </View>
+                      </View>
+                    );
+                  })}
+                </View>
+              )
+            ) : (
+              MKTS.map((m) => (
+                <MarketSection
+                  key={m.mkt}
+                  m={m}
+                  list={sortHoldings(grouped[m.mkt])}
+                  open={!!expanded[m.mkt]}
+                  onToggle={() =>
+                    setExpanded((p) => ({ ...p, [m.mkt]: !p[m.mkt] }))
+                  }
+                  onSort={onSort}
+                  sortKey={sortKey}
+                  sortAsc={sortAsc}
+                />
+              ))
             )}
           </Block>
+          </>
         )}
       </ScrollView>
     </View>
@@ -261,58 +1044,173 @@ export function OpenScreen() {
 const st = StyleSheet.create({
   root: { flex: 1 },
   scroll: { flex: 1 },
-  navRight: { fontWeight: '500' },
-  heroBlock: { padding: 16, paddingBottom: 12 },
-  heroTop: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-  },
-  heroLabel: {},
-  curRow: { flexDirection: 'row', gap: 6 },
-  curChip: {
-    paddingHorizontal: 8,
-    paddingVertical: 3,
-    borderRadius: 4,
-    borderWidth: 1,
-    borderColor: 'transparent',
-  },
-  curChipText: { fontWeight: '600' },
-  heroAmount: { fontWeight: '700', marginVertical: 6 },
-  heroStats: { flexDirection: 'row', marginTop: 4 },
-  heroStat: { flex: 1 },
-  heroStatLabel: { marginBottom: 4 },
-  heroStatValue: { fontWeight: '600' },
-  quickRow: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    paddingHorizontal: 6,
-    paddingVertical: 14,
-  },
-  quickItem: { width: '20%', alignItems: 'center', gap: 6 },
-  quickDot: {
-    width: 36,
-    height: 36,
-    borderRadius: 18,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  quickDotText: { fontWeight: '700' },
-  quickLabel: { textAlign: 'center' },
-  hintBox: { padding: 16, alignItems: 'center', gap: 12 },
-  hintText: { textAlign: 'center' },
-  hintBtn: { paddingHorizontal: 24, paddingVertical: 8, borderRadius: 18 },
-  hintBtnText: { fontWeight: '500' },
-  holdRow: {
+  nav: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
     paddingHorizontal: 16,
-    paddingVertical: 12,
-    borderBottomWidth: StyleSheet.hairlineWidth,
+    paddingVertical: 10,
+    minHeight: 46,
   },
-  holdName: { flex: 1 },
-  holdTitle: { fontWeight: '500' },
-  holdSub: { marginTop: 3 },
-  holdAction: { fontWeight: '600' },
+  navTitle: { fontWeight: '600' },
+  /** 原型 `components.css` L910：`.th-rt{ display:flex; gap:14px; align-items:center; height:44px }` */
+  navRight: { flexDirection: 'row', alignItems: 'center', gap: 14 },
+
+  /**
+   * 原型 `components.css` L900：`.th-hero{ min-height:268px; display:flex; flex-direction:column; padding:20px 18px }`
+   * L902：`.th-hero .frow3{ margin-top:auto; padding-top:18px }`
+   * L967：`.th-hero .th-r2{ margin-top:12px!important; padding-top:12px!important; border-top:1px solid rgba(255,255,255,.16) }`
+   */
+  hero: {
+    marginHorizontal: 12,
+    marginTop: 12,
+    minHeight: 268,
+    paddingHorizontal: 18,
+    paddingVertical: 20,
+    borderRadius: 16,
+    overflow: 'hidden',
+    flexDirection: 'column',
+  },
+  heroInner: { flex: 1 },
+  heroTop: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
+  heroLabel: {},
+  heroCur: { flexDirection: 'row', gap: 2, padding: 2, borderRadius: 9 },
+  heroCurItem: { paddingHorizontal: 10, paddingVertical: 3, borderRadius: 7 },
+  heroCurText: {},
+  heroBig: {
+    fontWeight: '700',
+    marginTop: 14,
+    marginBottom: 12,
+    fontVariant: ['tabular-nums'], letterSpacing: 0.2,
+  },
+  /** 原型 L902：`.th-hero .frow3{ margin-top:auto; padding-top:18px }` —— 贴底对齐 */
+  heroRow3: { flexDirection: 'row', marginTop: 'auto', paddingTop: 18 },
+  /** 原型 L967：`.th-hero .th-r2{ margin-top:12px!important; padding-top:12px!important; border-top:1px solid rgba(255,255,255,.16) }` */
+  heroRow3R2: { marginTop: 12, paddingTop: 12, borderTopWidth: 1 },
+  heroRow3Item: { flex: 1 },
+  heroRow3Label: { marginBottom: 2 },
+  heroRow3Value: { fontWeight: '600', fontVariant: ['tabular-nums'], letterSpacing: 0.2 },
+  /** 原型 `.abar{ display:flex; height:6px; border-radius:3px; overflow:hidden; margin-top:14px }` */
+  heroAbar: {
+    flexDirection: 'row',
+    height: 6,
+    borderRadius: 3,
+    overflow: 'hidden',
+    marginTop: 14,
+  },
+
+  /**
+   * 原型 `components.css` L965：`#app .th-btns{ margin:10px 12px 0 }`
+   * L965：`#app .th-btns .grid{ padding:16px 4px 14px; row-gap:0 }`
+   * L1035：`#app .th-btns .grid{ grid-template-columns:repeat(5,1fr)!important }`
+   * L786：`#app .gi{ gap:9px; font-size:12.5px }`
+   */
+  quickBlock: { marginTop: 10, paddingVertical: 0 },
+  quickRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    paddingHorizontal: 4,
+    paddingTop: 16,
+    paddingBottom: 14,
+  },
+  quickItem: { width: '20%', alignItems: 'center', gap: 9 },
+  quickLabel: { textAlign: 'center' },
+
+  hintBox: { padding: 20, alignItems: 'center', gap: 12 },
+  hintText: { textAlign: 'center' },
+  hintBtn: { paddingHorizontal: 24, paddingVertical: 8, borderRadius: 18 },
+  hintBtnText: { fontWeight: '500' },
+
+  hd2: { flexDirection: 'row', alignItems: 'baseline', gap: 22, paddingHorizontal: 16, paddingTop: 16, paddingBottom: 6 },
+  hd2Text: {},
+  hd2Small: { fontSize: 11, color: '#A3ABBA', fontWeight: '400' },
+  emptyText: { textAlign: 'center', paddingVertical: 30 },
+
+  /** 当日订单列表（用户需求 6） */
+  ordList: { marginHorizontal: 14, borderTopWidth: 1, borderTopColor: 'rgba(120,135,165,0.1)' },
+  ordRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingVertical: 11,
+    borderBottomWidth: 1,
+    borderBottomColor: 'rgba(120,135,165,0.1)',
+  },
+
+  /**
+   * 原型 `components.css` L934：
+   *   `.hm{ border-top:1px solid rgba(120,135,165,.1); margin:0 14px }`
+   *   `.hd2+.hm{ border-top:0 }`
+   * ⚠️ 描边宽度用 `1`（`1` 在 3x 屏上会渲染成 1.5px，与原型 1px 不符）。
+   */
+  hm: { borderTopWidth: 1, borderTopColor: 'rgba(120,135,165,0.1)', marginHorizontal: 14 },
+  hmH: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingVertical: 14 },
+  hmTitle: { fontWeight: '600' },
+  hmNum: { fontVariant: ['tabular-nums'], letterSpacing: 0.2 },
+  hmCur: { fontSize: 11, color: '#A3ABBA' },
+  hmArrow: { marginLeft: 'auto', fontSize: 18 },
+  hmDrop: { overflow: 'hidden' },
+  hmDropInner: {},
+
+  hmS: {
+    flexDirection: 'row',
+    paddingBottom: 12,
+    borderBottomWidth: 1,
+    borderBottomColor: 'rgba(120,135,165,0.1)',
+  },
+  hmSItem: { flex: 1 },
+  hmSLabel: { fontSize: 11.5, color: '#98A1B2', marginBottom: 3 },
+  hmSValue: { fontSize: 15, fontWeight: '600', fontVariant: ['tabular-nums'], letterSpacing: 0.2 },
+
+  /** 原型 L948：`.hm-th{ padding:10px 0 8px }` */
+  hmTh: { flexDirection: 'row', alignItems: 'center', paddingTop: 10, paddingBottom: 8, gap: 6 },
+  /** 原型 L943 列宽 `1.35fr 1.05fr .9fr 1fr` */
+  hmThCell1: { flex: 1.35, fontSize: 11, color: '#98A1B2' },
+  hmThCell1st: {
+    flex: 1.05,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'flex-end',
+    gap: 3,
+  },
+  hmThCell2: {
+    flex: 0.9,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'flex-end',
+    gap: 3,
+  },
+  hmThCell3: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'flex-end',
+    gap: 3,
+  },
+  hmThText: { fontSize: 11, color: '#98A1B2' },
+  /** 原型 `.srt{ width:6px; height:9px; margin-left:3px; vertical-align:-1px }` */
+  srt: { width: 6, height: 9, marginLeft: 3 },
+
+  /**
+   * 原型 `components.css` L943：
+   *   `.hm-t{ display:grid; grid-template-columns:1.35fr 1.05fr .9fr 1fr; gap:6px; padding:11px 0; ... }`
+   *   `.hm-t>span:not(:first-child){ text-align:right }`
+   *
+   * RN 用 flex 比例模拟：首列 1.35 / 次列 1.05 / 第三列 0.9 / 末列 1.0。
+   * 末行（`:last-child`）无下边框 → 由 `HoldingRow` 的 `isLast` 传入控制。
+   */
+  hmT: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingVertical: 11,
+    borderBottomWidth: 1,
+    borderBottomColor: 'rgba(120,135,165,0.08)',
+  },
+  hmTName: { flex: 1.35 },
+  hmTCell1: { flex: 1.05, alignItems: 'flex-end' },
+  hmTCell2: { flex: 0.9, alignItems: 'flex-end' },
+  hmTCell3: { flex: 1, alignItems: 'flex-end' },
+  hmTNameText: { fontSize: 14, fontWeight: '600' },
+  hmTValue: { fontSize: 14, fontWeight: '600', fontVariant: ['tabular-nums'], letterSpacing: 0.2 },
+  hmTSub: { fontSize: 11, color: '#98A1B2', marginTop: 2 },
 });

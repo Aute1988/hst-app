@@ -4,27 +4,66 @@
  */
 import React from 'react';
 import Svg, { Rect, Text } from 'react-native-svg';
+import { useIconSemantics } from '../IconContext';
 
 export interface 榜单Props {
-  /** 图标尺寸（正方形） */
+  /** 图标尺寸（正方形图标使用） */
   size?: number;
-  /** 图标主色，影响 currentColor 与继承色 */
+  /** 宽度（非正方形图标使用，优先级高于 size） */
+  width?: number;
+  /** 高度（非正方形图标使用，优先级高于 size） */
+  height?: number;
+  /**
+   * 图标主色（currentColor 语义）。
+   * 对应原型 `.ic2{color:var(--icink)}` —— 暗夜主题应为 #E8EDF5。
+   * 留空则自动取主题令牌（--icink）。
+   */
   color?: string;
+  /** 语义红 —— 原型 var(--icr)：#F4511E / 鎏金 #E2502A（默认取主题值） */
+  icR?: string;
+  /** 语义绿 —— 原型 var(--icg)：#0B7A4B（默认取主题值） */
+  icG?: string;
+  /** 语义白 —— 原型 var(--icw)：#FFFFFF / 暗夜 #0F1729（默认取主题值） */
+  icW?: string;
   style?: React.ComponentProps<typeof Svg>['style'];
 }
 
-export function 榜单({ size = 32, color = '#14171F', style }: 榜单Props) {
+export function 榜单({
+  size = 32,
+  width,
+  height,
+  color: colorProp = undefined,
+  icR: icRProp,
+  icG: icGProp,
+  icW: icWProp,
+  style,
+}: 榜单Props) {
+  const w = width ?? size;
+  const h = height ?? size;
+  /**
+   * 语义色默认取主题令牌（--icr / --icg / --icw），
+   * 保证暗夜 / 鎏金主题下图标配色与原型完全一致。
+   */
+  const sem = useIconSemantics();
+  const icR = icRProp ?? sem.icR;
+  const icG = icGProp ?? sem.icG;
+  const icW = icWProp ?? sem.icW;
+  /**
+   * `currentColor`（--icink）默认取主题令牌 ——
+   * 暗夜主题应为 #E8EDF5，若写死 #14171F 会变成「黑图标黑底」。
+   */
+  const color = colorProp ?? sem.icInk;
   return (
     <Svg
-      width={size}
-      height={size}
+      width={w}
+      height={h}
       viewBox="0 0 32 32"
       fill="none"
       color={color}
       style={style}
     >
       
-      <Rect fill={'#F4511E'} x={11} y={8} width={10} height={20} rx={1.6}/><Rect x={2.5} y={15} width={8.5} height={13} rx={1.6} fill={'currentColor'}/><Rect x={21} y={19} width={8.5} height={9} rx={1.6} fill={'currentColor'}/><Text fill={'#fff'} x={16} y={18.5} textAnchor={'middle'} fontSize={8} fontWeight={'bold'}>1</Text>
+      <Rect fill={icR} x={11} y={8} width={10} height={20} rx={1.6}/><Rect x={2.5} y={15} width={8.5} height={13} rx={1.6} fill={color}/><Rect x={21} y={19} width={8.5} height={9} rx={1.6} fill={color}/><Text fill={icW} x={16} y={18.5} textAnchor={'middle'} fontSize={8} fontWeight={'900'}>1</Text>
     </Svg>
   );
 }
