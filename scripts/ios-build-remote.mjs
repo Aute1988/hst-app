@@ -172,6 +172,14 @@ async function main() {
     console.log(`✔ 仓库已存在：${owner}/${REPO}`);
   }
 
+  // ⚠️ 必须用仓库的 **默认分支**。
+  // GitHub 新建仓库的默认分支是 `main`（不是 master）；
+  // 推到别的分支上，GitHub Actions 不会索引那个分支的 workflow，
+  // workflow_dispatch 会一直 404。
+  const repoInfo = await api(`/repos/${owner}/${REPO}`);
+  const BRANCH = repoInfo.default_branch || 'main';
+  console.log(`   默认分支：${BRANCH}`);
+
   // ---------- 2. 推送 ----------
   const remoteUrl = `https://github.com/${owner}/${REPO}.git`;
   const currentRemote = gitRemoteUrl('origin');
@@ -190,7 +198,8 @@ async function main() {
   } catch {
     console.log('   （无新增改动，跳过 commit）');
   }
-  git('push', '-u', 'origin', 'HEAD:master');
+  // 用 --force：远端默认分支可能带着无关的初始化提交（我们做权限探针时留下的）
+  git('push', '--force', '-u', 'origin', `HEAD:${BRANCH}`);
 
   // 推送完成，立刻把 token 从 .git/config 抹掉（避免明文残留）
   try {
@@ -200,22 +209,24 @@ async function main() {
   // ---------- 3. 触发 ----------
   console.log('🚀 触发 workflow_dispatch…');
   let triggered = false;
-  for (let i = 0; i < 5; i++) {
+  let lastErr = '';
+  for (let i = 0; i < 8; i++) {
     try {
       await api(`/repos/${owner}/${REPO}/actions/workflows/${WORKFLOW}/dispatches`, {
         method: 'POST',
-        body: { ref: 'master' },
+        body: { ref: BRANCH },
       });
       triggered = true;
       break;
     } catch (e) {
-      // 新仓库 workflow 还没被索引，稍等重试
-      console.log(`   重试 ${i + 1}/5：${e.message}`);
-      await sleep(4000);
+      // 新仓库的 workflow 还没被 GitHub 索引，需要等一会儿
+      lastErr = e.message;
+      console.log(`   重试 ${i + 1}/8：${e.message}`);
+      await sleep(6000);
     }
   }
   if (!triggered) {
-    throw new Error('触发 workflow 失败。可能是 workflow 文件还没被 GitHub 索引，稍后再手动触发即可。');
+    throw new Error(`触发 workflow 失败：${lastErr}\n   请到 ${remoteUrl.replace('.git', '')}/actions 手动确认 workflow 是否已启用。`);
   }
 
   // ---------- 4. 轮询 ----------
