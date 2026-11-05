@@ -190,6 +190,10 @@ async function main() {
   // 避免把 PAT 写进 .git/config
   git('config', '--local', `http.https://github.com/.extraheader`,
       `AUTHORIZATION: basic ${Buffer.from(`x-access-token:${TOKEN}`).toString('base64')}`);
+  // Windows Git(schannel) 与 GitHub 的 HTTP/2 协商偶发断连："server closed abruptly"
+  git('config', '--local', 'http.version', 'HTTP/1.1');
+  git('config', '--local', 'http.postBuffer', '524288000');
+  git('config', '--local', 'http.sslVerify', 'true');
 
   console.log('📤 提交并推送代码…');
   git('add', '-A');
@@ -199,7 +203,20 @@ async function main() {
     console.log('   （无新增改动，跳过 commit）');
   }
   // 用 --force：远端默认分支可能带着无关的初始化提交（我们做权限探针时留下的）
-  git('push', '--force', '-u', 'origin', `HEAD:${BRANCH}`);
+  let pushed = false;
+  let pushErr = '';
+  for (let i = 0; i < 4; i++) {
+    try {
+      git('push', '--force', '-u', 'origin', `HEAD:${BRANCH}`);
+      pushed = true;
+      break;
+    } catch (e) {
+      pushErr = e.message;
+      console.log(`   推送重试 ${i + 1}/4…`);
+      await sleep(5000);
+    }
+  }
+  if (!pushed) throw new Error(`推送失败：${pushErr}`);
 
   // 推送完成，立刻把 token 从 .git/config 抹掉（避免明文残留）
   try {
