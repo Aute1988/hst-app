@@ -280,9 +280,20 @@ async function main() {
 
   while (Date.now() < deadline) {
     await sleep(20000);
-    const runs = await api(
-      `/repos/${owner}/${REPO}/actions/workflows/${WORKFLOW}/runs?per_page=5`
-    );
+    // 网络抖动（DNS/连接重置）不该让整个流程挂掉，重试几轮
+    let runs = null;
+    for (let i = 0; i < 5; i++) {
+      try {
+        runs = await api(
+          `/repos/${owner}/${REPO}/actions/workflows/${WORKFLOW}/runs?per_page=5`
+        );
+        break;
+      } catch (e) {
+        console.log(`   （轮询重试 ${i + 1}/5：${e.message.slice(0, 60)}）`);
+        await sleep(8000);
+      }
+    }
+    if (!runs) continue;
     const run = runs.workflow_runs?.[0];
     if (!run) continue;
     if (runId !== run.id) {
@@ -291,6 +302,7 @@ async function main() {
     }
     if (run.status === 'completed') {
       if (run.conclusion !== 'success') {
+        console.log(`   ⚠️ 构建结束但结论是 ${run.conclusion}`);
         const logs = await api(`/repos/${owner}/${REPO}/actions/runs/${run.id}/logs`);
         fs.writeFileSync(path.join(ROOT, 'build-gh-logs.txt'), logs);
         throw new Error(`构建失败（${run.conclusion}），日志已存到 build-gh-logs.txt`);
