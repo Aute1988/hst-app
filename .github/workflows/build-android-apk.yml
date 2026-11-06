@@ -64,8 +64,9 @@ jobs:
           set -euo pipefail
           export ANDROID_HOME="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
           yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null 2>&1 || true
+          # ⚠️ compileSdk 必须装 **android-37**（Expo SDK 58 的模块要求 compile against 37+）
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
-            "platform-tools" "platforms;android-36" "build-tools;36.0.0" || true
+            "platform-tools" "platforms;android-37" "build-tools;37.0.0" || true
           echo "ANDROID_HOME=$ANDROID_HOME"
           ls "$ANDROID_HOME/platforms" 2>/dev/null || true
 
