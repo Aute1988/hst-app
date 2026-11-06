@@ -53,6 +53,21 @@ jobs:
 
       - name: 设置 Android SDK
         uses: android-actions/setup-android@v3
+        with:
+          # ⚠️ 不要写 `tools` —— 该包已被 Google 下架，sdkmanager 会报
+          #    "Warning: Failed to find package 'tools'" 并以 exit code 1 失败。
+          packages: 'platform-tools'
+          accept-android-sdk-licenses: true
+
+      - name: 接受 Android SDK 许可并安装平台组件
+        run: |
+          set -euo pipefail
+          export ANDROID_HOME="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null 2>&1 || true
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
+            "platform-tools" "platforms;android-36" "build-tools;36.0.0" || true
+          echo "ANDROID_HOME=$ANDROID_HOME"
+          ls "$ANDROID_HOME/platforms" 2>/dev/null || true
 
       - name: 缓存 Gradle
         uses: actions/cache@v4
@@ -74,7 +89,12 @@ jobs:
           # ⚠️ Expo prebuild 生成的 release 变体默认用 **debug keystore** 签名
           #    （见 android/app/build.gradle 的 `signingConfig signingConfigs.debug`），
           #    ⇒ 产物可直接装机测试，无需额外 keystore。
-          ./gradlew :app:assembleRelease --no-daemon --stacktrace
+          #
+          # ⚠️ 只编 arm64-v8a —— 覆盖绝大多数真机，构建时间约为四架构的 1/4，
+          #    APK 体积也小很多。
+          ./gradlew :app:assembleRelease \
+            -PreactNativeArchitectures=arm64-v8a \
+            --no-daemon --stacktrace
 
       - name: 收集 APK
         id: collect
