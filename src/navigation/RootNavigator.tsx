@@ -38,6 +38,8 @@ import { PrePostMarketScreen } from '../screens/PrePostMarketScreen';
 import { FundFlowScreen } from '../screens/FundFlowScreen';
 import { CustomerServiceScreen } from '../screens/CustomerServiceScreen';
 import { ActivitiesScreen } from '../screens/ActivitiesScreen';
+import { TradePermissionScreen } from '../screens/TradePermissionScreen';
+import { TradePermissionDocScreen } from '../screens/TradePermissionDocScreen';
 import { HelpCenterScreen } from '../screens/HelpCenterScreen';
 import { AuthScreen } from '../screens/AuthScreen';
 import { OpenAccountScreen } from '../screens/OpenAccountScreen';
@@ -309,6 +311,8 @@ export function RootNavigator() {
         <Stack.Screen name="FundFlow" component={sub(FundFlowScreen, 'FundFlow')} />
         <Stack.Screen name="CustomerService" component={sub(CustomerServiceScreen, 'CustomerService')} />
         <Stack.Screen name="Activities" component={sub(ActivitiesScreen, 'Activities')} />
+        <Stack.Screen name="TradePermission" component={sub(TradePermissionScreen, 'TradePermission')} />
+        <Stack.Screen name="TradePermissionDoc" component={sub(TradePermissionDocScreen, 'TradePermissionDoc')} />
         <Stack.Screen name="HelpCenter" component={sub(HelpCenterScreen, 'HelpCenter')} />
         <Stack.Screen
           name="Auth"

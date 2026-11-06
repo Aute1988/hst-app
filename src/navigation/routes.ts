@@ -80,6 +80,10 @@ export type RootStackParamList = {
   CustomerService: undefined;
   /** 活动中心 */
   Activities: undefined;
+  /** 交易权限（港股 / 美股） */
+  TradePermission: undefined;
+  /** 交易权限说明 */
+  TradePermissionDoc: undefined;
   /** 帮助中心 */
   HelpCenter: undefined;
 

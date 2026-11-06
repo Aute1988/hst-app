@@ -14,6 +14,8 @@ import { NavBar } from '../components/ui';
 import { ScalePressable } from '../components/press';
 import { Chip, FieldLabel, AmountInput, KeyValueRow, Note, FCard } from '../components/forms';
 import { PrimaryButton } from '../components/hero';
+import { UploadBox } from '../components/uploadBox';
+import { useToast } from '../components/toast';
 import {
   DEPOSIT_CHANNELS,
   USDT_DEPOSIT_INFO,
@@ -21,6 +23,7 @@ import {
   type UsdtNetwork,
 } from '../data/funds';
 import { fmtMoney } from '../utils/format';
+import { chooseImageSource } from '../utils/imagePicker';
 import { useAppStore } from '../store/useAppStore';
 import type { RootStackParamList } from '../navigation/routes';
 
@@ -40,6 +43,7 @@ export function DepositScreen() {
   const navigation = useNavigation<Nav>();
   const insets = useSafeAreaInsets();
   const { colors, fontScale } = useTheme();
+  const { showToast } = useToast();
   const user = useAppStore((s) => s.user);
   /** ⚠️ 用户需求 1：提交充值时生成充值订单 */
   const addDepositOrder = useAppStore((s) => s.addDepositOrder);
@@ -48,6 +52,15 @@ export function DepositScreen() {
   const [channelId, setChannelId] = useState(DEPOSIT_CHANNELS[0].id);
   const [net, setNet] = useState<UsdtNetwork>('TRC20');
   const [amount, setAmount] = useState('');
+  /**
+   * ⚠️ 转账凭证 —— 必填，单张。
+   *
+   * 未上传时点击「提交转入通知」会在屏幕中间提示「请先上传转账凭证」。
+   *
+   * 已接入**真实相机 / 相册**（`expo-image-picker`）：
+   * 点击上传框 → 选择「拍照」或「从相册选择」→ 选中原图预览。
+   */
+  const [voucher, setVoucher] = useState<string | null>(null);
 
   const isUsdt = cur === 'USDT';
 
@@ -71,6 +84,14 @@ export function DepositScreen() {
 
   const submit = () => {
     if (belowMin) return;
+    /**
+     * ⚠️ **转账凭证必填** —— 未上传时拦截提交，
+     *    并在屏幕中间提示（toast）。
+     */
+    if (!voucher) {
+      showToast('请先上传转账凭证');
+      return;
+    }
     /**
      * ⚠️ 用户需求 1：提交充值 → 生成一条**充值订单**（初始「审核中」）
      * —— 5 秒后自动变为「已到账」（见 store 的 `addDepositOrder`）。
@@ -234,6 +255,39 @@ export function DepositScreen() {
           </Note>
         )}
 
+        {/* ---------------- 转账凭证上传（必填，单张） ---------------- */}
+        {/**
+         * 样式沿用**开户页身份证上传**（`OpenAccountScreen`）：
+         *   标题卡（`uploadTitleCard`，下内边距 0）
+         *     → `<div class="blk" style="padding:14px 16px 0;font-size:14px">上传…</div>`
+         *   上传卡（`uploadCard`，flex + gap 12 + padding 16）
+         *     → `.upl{ display:flex; gap:12px; padding:16px }`
+         *
+         * ⚠️ 与身份证的两格不同：**凭证只允许上传 1 张** ⇒ 单格铺满整行。
+         */}
+        <FCard style={st.uploadTitleCard}>
+          <Text style={{ color: colors.t1, fontSize: 14 * fontScale }}>
+            上传转账凭证（JPG / PNG / WEBP，单张不超过10MB）
+            <Text style={{ color: '#E5484D' }}> *</Text>
+          </Text>
+        </FCard>
+
+        <FCard style={st.uploadCard}>
+          <UploadBox
+            label="转账凭证"
+            done={!!voucher}
+            imageUri={voucher}
+            onPress={() =>
+              chooseImageSource(
+                (img) => setVoucher(img.uri),
+                () => showToast('未选择图片'),
+              )
+            }
+            placeholder="点击上传"
+            doneText="已上传转账凭证"
+          />
+        </FCard>
+
         {/* 提交 */}
         <PrimaryButton
           label="提交转入通知"
@@ -259,4 +313,8 @@ const st = StyleSheet.create({
   mono: { fontVariant: ['tabular-nums'], letterSpacing: 0.2, textAlign: 'right' },
   errText: { marginTop: 8 },
   hint: { marginTop: 10, textAlign: 'center' },
+  /** 原型 `<div class="blk" style="padding:14px 16px 0;font-size:14px">上传…</div>` */
+  uploadTitleCard: { paddingBottom: 0, paddingTop: 14, paddingHorizontal: 16 },
+  /** 原型 L303：`.upl{ display:flex; gap:12px; padding:16px }` */
+  uploadCard: { flexDirection: 'row', gap: 12, padding: 16 },
 });

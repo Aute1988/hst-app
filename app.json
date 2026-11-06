@@ -19,7 +19,10 @@
       "buildNumber": "1",
       "infoPlist": {
         "CFBundleDisplayName": "华盛通",
-        "ITSAppUsesNonExemptEncryption": false
+        "ITSAppUsesNonExemptEncryption": false,
+        "NSCameraUsageDescription": "拍摄转账凭证 / 身份证件照片，用于提交入金、开户等业务。",
+        "NSPhotoLibraryUsageDescription": "从相册选择转账凭证 / 身份证件照片，用于提交入金、开户等业务。",
+        "NSPhotoLibraryAddUsageDescription": "将拍摄的凭证照片保存到相册，便于您留存。"
       }
     },
     "android": {
@@ -28,7 +31,12 @@
         "foregroundImage": "./assets/adaptive-icon.png",
         "backgroundColor": "#FFFFFF"
       },
-      "predictiveBackGestureEnabled": false
+      "predictiveBackGestureEnabled": false,
+      "permissions": [
+        "android.permission.CAMERA",
+        "android.permission.READ_MEDIA_IMAGES",
+        "android.permission.READ_EXTERNAL_STORAGE"
+      ]
     },
     "web": {
       "bundler": "metro"
@@ -36,6 +44,14 @@
     "plugins": [
       "expo-splash-screen",
       "expo-screen-orientation",
+      [
+        "expo-image-picker",
+        {
+          "photosPermission": "允许华盛通访问相册，以选择转账凭证 / 身份证件照片。",
+          "cameraPermission": "允许华盛通使用相机拍摄转账凭证 / 身份证件照片。",
+          "microphonePermission": false
+        }
+      ],
       [
         "expo-build-properties",
         {

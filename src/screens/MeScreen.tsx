@@ -27,12 +27,13 @@ import {
   转入资金,
   转出资金,
   资金转换,
-  活动,
+  交易权限,
   订单,
   在线客服,
 } from '../icons/generated';
 import { FEATURE_ROUTES } from '../navigation/featureRoutes';
 import { useAccountGuard } from '../hooks/useAccountGuard';
+import { useToast } from '../components/toast';
 import { openProgress } from '../utils/openProgress';
 import type { RootStackParamList } from '../navigation/routes';
 import { TABBAR_CONTENT_PADDING } from '../navigation/RootNavigator';
@@ -40,13 +41,22 @@ import { TABBAR_CONTENT_PADDING } from '../navigation/RootNavigator';
 type Nav = NativeStackNavigationProp<RootStackParamList>;
 
 /**
- * 功能宫格 —— 严格对齐**金标页** `组件/我的/25_功能宫格.html`：
- *   上排：我的资金  账户中心  资金存入  资金提取
- *   下排：资金转换  活动中心  我的订单  在线客服
+ * 开户市场文案 —— ⚠️ 用户需求（本轮）：**没有「综合账户」**，
+ *   只能开 A股 / 港股 / 美股 之一。
+ */
+const ACCOUNT_TYPE_LABEL: Record<'cn' | 'hk' | 'us', string> = {
+  cn: 'A股账户',
+  hk: '港股账户',
+  us: '美股账户',
+};
+
+/**
+ * 功能宫格 —— 对应原型 `20261106.html` L1655 的 `ME_GRID`：
+ *   我的资金  账户中心  资金存入  资金提取
+ *   资金转换  交易权限  我的订单  在线客服
  *
- * ⚠️ `index.html` 的 `renderMe()` 运行时数组为
- *    `['资产','订单','转入资金','转出资金','资金转换','活动','账户中心','在线客服']`
- *    —— 顺序与金标不同。**以金标页为准**（验收依据）。
+ * ⚠️ 原型 L1666：菜单列表中新增「**活动中心**」（在「资金记录」与「帮助中心」之间），
+ *    故宫格中的「活动中心」已被「交易权限」替换（总数仍为 8 项）。
  */
 const GRID = [
   { label: '我的资金', icon: 资产 },
@@ -54,7 +64,7 @@ const GRID = [
   { label: '资金存入', icon: 转入资金 },
   { label: '资金提取', icon: 转出资金 },
   { label: '资金转换', icon: 资金转换 },
-  { label: '活动中心', icon: 活动 },
+  { label: '交易权限', icon: 交易权限 },
   { label: '我的订单', icon: 订单 },
   { label: '在线客服', icon: 在线客服 },
 ];
@@ -140,6 +150,8 @@ export function MeScreen() {
   const { colors, fontScale, up } = useTheme();
   /** 浅色头部主题（white / gray / platinum） */
   const isLightHeader = useLightHeader();
+  /** Toast（用于「已开户不可重复开户」提示） */
+  const { showToast } = useToast();
 
   const user = useAppStore((s) => s.user);
   const account = useAppStore((s) => s.account);
@@ -171,7 +183,7 @@ export function MeScreen() {
     : '登录 / 注册';
   const displaySub = user.logged
     ? account.opened
-      ? `已开户 · 综合账户${user.email ? ` ${maskEmail(user.email)}` : ''}`
+      ? `已开户 · ${ACCOUNT_TYPE_LABEL[account.accountType ?? 'cn']}${user.email ? ` ${maskEmail(user.email)}` : ''}`
       : '未开户 · 立即完成实名认证'
     : '使用邮箱登录 / 注册';
 
@@ -511,6 +523,16 @@ export function MeScreen() {
               value: '',
               action: 'fundRecords',
             },
+            {
+              /**
+               * ⚠️ 原型 `20261106.html` L1666：
+               *   「活动中心」从功能宫格**下移到菜单列表**，
+               *   位置在「资金记录」与「帮助中心」之间。
+               */
+              label: '活动中心',
+              value: '',
+              action: 'activities',
+            },
             { label: '帮助中心', value: '', action: 'help' },
             { label: '关于华盛通', value: 'v7.8.0', action: 'about' },
           ].map((m) => (
@@ -531,9 +553,14 @@ export function MeScreen() {
                     /**
                      * ⚠️ 用户需求 4：点击「开户进度」**直接跳到开户流程的当前步骤**
                      *   （如已完成实名认证 → 直接进入「填写银行卡」那一步）。
+                     *
+                     * ⚠️ 用户需求（本轮）：**开户只能开一次**
+                     *   —— 已开户 ⇒ 不再进开户流程，改为提示并跳「交易权限」
+                     *      （想开其他市场只能在那里申请）。
                      */
                     if (progress.done) {
-                      navigation.navigate('Tabs');
+                      showToast('您已完成开户，如需开通其他市场请前往「交易权限」申请');
+                      navigation.navigate('TradePermission');
                     } else {
                       navigation.navigate('OpenAccount', { step: progress.step });
                     }
@@ -556,6 +583,12 @@ export function MeScreen() {
                    *   同样需要登录（出入金流水是账户数据）。
                    */
                   guardLogin(() => navigation.navigate('FundOrders', { kind: 'all' }));
+                } else if (m.action === 'activities') {
+                  /**
+                   * ⚠️ 原型 `20261106.html` L1666：「活动中心」下移到菜单列表。
+                   *   原型 `openFeat('活动')` 未加 `needLogin()` 拦截 ⇒ 直接进页面。
+                   */
+                  navigation.navigate('Activities');
                 } else if (m.action === 'help') {
                   navigation.navigate('HelpCenter');
                 } else {

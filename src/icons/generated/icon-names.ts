@@ -6,6 +6,7 @@ export const ICON_NAMES = [
   '谷歌',
   'OTC',
   '交易大厅',
+  '交易权限',
   '在线客服',
   '大宗交易',
   'Func客服',

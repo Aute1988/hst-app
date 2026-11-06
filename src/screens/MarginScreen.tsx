@@ -45,6 +45,7 @@ import { TblHead, TblRow, TblText, TblNum, TblSub } from '../components/table';
 import { ShiftPressable } from '../components/press';
 import { Sheet, SheetButton } from '../components/sheet';
 import { useToast } from '../components/toast';
+import { useTradePermGuard } from '../hooks/useTradePermGuard';
 import { useAppStore } from '../store/useAppStore';
 import { ALL_QUOTES, ALL_STOCK_CODES } from '../data/quotes';
 import { rng } from '../utils/rng';
@@ -122,7 +123,10 @@ export function MarginScreen() {
 
   const logged = useAppStore((s) => s.user.logged);
   const opened = useAppStore((s) => s.account.opened);
-
+  /**
+   * ⚠️ 交易权限守卫 —— 用户需求：**无该市场权益时不能买卖**。
+   */
+  const guardTradePerm = useTradePermGuard();
   /**
    * 快捷操作分发 —— 对应原型 `mtTrade(t)`。
    */
@@ -143,7 +147,13 @@ export function MarginScreen() {
       return;
     }
     // 融资买入 / 融券卖出 / 买券还券 → 买卖弹层
-    navigation.navigate('Trade', { side: 'buy', market: 'CN' });
+    /**
+     * ⚠️ 交易权限守卫 —— 用户需求：
+     *   **无该市场权益时不能买卖**（融资融券属 A股市场）。
+     */
+    guardTradePerm('CN', () => {
+      navigation.navigate('Trade', { side: 'buy', market: 'CN' });
+    });
   };
 
   /** 确认还款 */
@@ -237,10 +247,16 @@ export function MarginScreen() {
                   <View style={{ minWidth: 0 }}>
                     <ShiftPressable
                       onPress={() =>
-                        navigation.navigate('Trade', {
-                          code: row.code,
-                          side: row.pool ? 'sell' : 'buy',
-                        })
+                        /**
+                         * ⚠️ 交易权限守卫 —— 用户需求：**无该市场权益时不能买卖**。
+                         *   融资融券标的均属 A股市场。
+                         */
+                        guardTradePerm('CN', () =>
+                          navigation.navigate('Trade', {
+                            code: row.code,
+                            side: row.pool ? 'sell' : 'buy',
+                          }),
+                        )
                       }
                       style={[
                         styles.miniBtn,

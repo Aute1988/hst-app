@@ -38,6 +38,7 @@ import { fx, fmtPercent } from '../utils/format';
 import { useFlash } from '../hooks/useAnimations';
 import { useLiveQuote } from '../hooks/useLiveQuotes';
 import { useAccountGuard } from '../hooks/useAccountGuard';
+import { useTradePermGuard } from '../hooks/useTradePermGuard';
 import { Search } from '../icons/generated';
 import type { RootStackParamList } from '../navigation/routes';
 import type { MarketKey } from '../types/market';
@@ -190,6 +191,11 @@ export function TradingHallScreen() {
 
   /** 受限功能守卫（对应原型 `needAcct()`） */
   const guardAccount = useAccountGuard('account');
+  /**
+   * ⚠️ 交易权限守卫 —— 用户需求：
+   *   **港股 / 美股未开通交易权限时，买入、卖出都提示「权益不足」。**
+   */
+  const guardTradePerm = useTradePermGuard();
 
   const [mk, setMk] = useState<MarketKey>('CN');
   const [keyword, setKeyword] = useState('');
@@ -388,8 +394,20 @@ export function TradingHallScreen() {
               code={it.code}
               held={heldMap[it.code] ?? 0}
               onPress={() => navigation.navigate('Detail', { code: it.code })}
-              onBuy={() => navigation.navigate('Trade', { code: it.code, side: 'buy' })}
-              onSell={() => navigation.navigate('Trade', { code: it.code, side: 'sell' })}
+              onBuy={() =>
+                guardAccount(() =>
+                  guardTradePerm(it.q.mkt, () =>
+                    navigation.navigate('Trade', { code: it.code, side: 'buy' }),
+                  ),
+                )
+              }
+              onSell={() =>
+                guardAccount(() =>
+                  guardTradePerm(it.q.mkt, () =>
+                    navigation.navigate('Trade', { code: it.code, side: 'sell' }),
+                  ),
+                )
+              }
             />
           ))}
 

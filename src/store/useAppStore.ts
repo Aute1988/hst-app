@@ -91,11 +91,29 @@ export interface DepositOrderItem {
   arrivedAt?: number;
 }
 
+/**
+ * 交易权限状态 —— 对应原型 `20261106.html` L2393 的 `PERMS()`
+ *
+ * - `none`      未开通
+ * - `applying` 审核中（已提交申请）
+ * - `on`        已开通
+ *
+ * ⚠️ 用户需求（本轮）：开户只开**一个市场**，该市场开户即默认开通（`'on'`），
+ *    其他市场需按门槛申请 ⇒ **三个市场都要存状态**（含 A股）。
+ */
+export type TradePermStatus = 'none' | 'applying' | 'on';
+
+/** 交易权限状态表（A股 / 港股 / 美股） */
+export type TradePermMap = Record<'CN' | 'HK' | 'US', TradePermStatus>;
+
 export interface AccountState {
   /** 是否已开户 */
   opened: boolean;
-  /** 开户类型 */
-  accountType?: 'comprehensive' | 'cn' | 'hk' | 'us';
+  /**
+   * 开户类型（开户市场）—— ⚠️ 用户需求：**只有单一市场**，
+   *   「综合账户」已删除（`comprehensive` 不再可选）。
+   */
+  accountType?: 'cn' | 'hk' | 'us';
   /** 账户号 */
   accountNo?: string;
   /** 开户进度 0-4 */
@@ -125,6 +143,14 @@ export interface AccountState {
   cards?: BankCardItem[];
   /** USDT 地址列表 */
   usdtAddrs?: UsdtAddrItem[];
+  /**
+   * ⚠️ 交易权限状态（A股 / 港股 / 美股）
+   *
+   * ⚠️ 用户需求（本轮）：
+   *   - 开户只开**一个市场**，该市场开户即默认 `'on'`；
+   *   - 其他市场按门槛申请（见 `src/utils/tradePerm.ts` 的 `PERM_NEED`）。
+   */
+  tradePerms?: TradePermMap;
 }
 
 /** 银行卡 */
@@ -352,6 +378,19 @@ export interface AppState {
 
   setUser: (patch: Partial<UserState>) => void;
   setAccount: (patch: Partial<AccountState>) => void;
+  /** 设置交易权限状态（A股 / 港股 / 美股） */
+  setTradePerm: (market: 'CN' | 'HK' | 'US', status: TradePermStatus) => void;
+  /**
+   * ⚠️ 开户完成 —— 写入开户市场，并将其交易权限置为**已开通**。
+   *
+   * 用户需求：开户只开一个市场，**开户即默认可进行该市场交易**。
+   */
+  completeOpenAccount: (patch: {
+    accountType: 'cn' | 'hk' | 'us';
+    accountNo: string;
+    riskAnswers: (string | null)[];
+    fundPassword: string;
+  }) => void;
   toggleWatch: (code: string) => boolean;
   /** 直接覆盖自选列表（如置顶排序） */
   setWatchlist: (codes: string[]) => void;
@@ -426,6 +465,51 @@ export const useAppStore = create<AppState>()(
       setUser: (patch) => set((s) => ({ user: { ...s.user, ...patch } })),
 
       setAccount: (patch) => set((s) => ({ account: { ...s.account, ...patch } })),
+
+      /**
+       * 设置交易权限状态 —— 对应原型 `permApply` / `permCancel`
+       */
+      setTradePerm: (market, status) =>
+        set((s) => ({
+          account: {
+            ...s.account,
+            tradePerms: {
+              CN: s.account.tradePerms?.CN ?? 'none',
+              HK: s.account.tradePerms?.HK ?? 'none',
+              US: s.account.tradePerms?.US ?? 'none',
+              [market]: status,
+            },
+          },
+        })),
+
+      /**
+       * ⚠️ 开户完成 —— 用户需求：
+       *   **开户只开一个市场，且开户即默认可进行该市场交易。**
+       *
+       * ⇒ 写入 `accountType` / `accountNo` 等字段，
+       *   并把该市场的 `tradePerms` 置为 `'on'`，其余市场保持 `'none'`。
+       */
+      completeOpenAccount: ({ accountType, accountNo, riskAnswers, fundPassword }) =>
+        set((s) => {
+          const mkt: 'CN' | 'HK' | 'US' =
+            accountType === 'hk' ? 'HK' : accountType === 'us' ? 'US' : 'CN';
+          return {
+            account: {
+              ...s.account,
+              opened: true,
+              openStep: 3,
+              accountType,
+              accountNo,
+              riskAnswers,
+              fundPassword,
+              tradePerms: {
+                CN: mkt === 'CN' ? 'on' : 'none',
+                HK: mkt === 'HK' ? 'on' : 'none',
+                US: mkt === 'US' ? 'on' : 'none',
+              },
+            },
+          };
+        }),
 
       /** 重置开户流程（重新开户） */
       resetOpenAccount: () =>
@@ -629,10 +713,22 @@ export const useAppStore = create<AppState>()(
           return { channelOrder: { ...s.channelOrder, [scope]: next } };
         }),
 
+      /**
+       * 退出登录 —— ⚠️ 用户需求：
+       *   **开户绑定账户**，退出登录后自然回到「未开户」状态。
+       * ⇒ 同时清空交易权限（权限也绑定账户）。
+       */
       logout: () =>
         set((s) => ({
           user: { logged: false, phone: '', email: '', org: '' },
-          account: { ...s.account, opened: false, openStep: 0 },
+          account: {
+            ...s.account,
+            opened: false,
+            openStep: 0,
+            accountType: undefined,
+            accountNo: undefined,
+            tradePerms: { CN: 'none', HK: 'none', US: 'none' },
+          },
         })),
 
       addCard: (card) =>
@@ -742,6 +838,35 @@ export const useAppStore = create<AppState>()(
               },
             ],
           };
+        }
+        /**
+         * ⚠️ 用户需求（本轮）**开户只开一个市场** ——
+         *    老存档里 `accountType` 可能是 `'comprehensive'`（综合账户），
+         *    ⇒ 迁移为 `'cn'`（A股账户），并按「开户即默认开通」重置权限。
+         */
+        if (acc?.opened) {
+          const legacy = acc as AccountState & { accountType?: string };
+          const migratedType: AccountState['accountType'] =
+            legacy.accountType === 'hk'
+              ? 'hk'
+              : legacy.accountType === 'us'
+                ? 'us'
+                : 'cn';
+          const mkt: 'CN' | 'HK' | 'US' =
+            migratedType === 'hk' ? 'HK' : migratedType === 'us' ? 'US' : 'CN';
+          const hasLegacy =
+            legacy.accountType !== migratedType || !acc.tradePerms?.CN;
+          if (hasLegacy) {
+            merged.account = {
+              ...merged.account,
+              accountType: migratedType,
+              tradePerms: {
+                CN: mkt === 'CN' ? 'on' : 'none',
+                HK: mkt === 'HK' ? 'on' : 'none',
+                US: mkt === 'US' ? 'on' : 'none',
+              },
+            };
+          }
         }
         return merged;
       },

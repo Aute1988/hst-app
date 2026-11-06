@@ -45,6 +45,7 @@ import { ALL_QUOTES, MARKET_RULES, findQuote } from '../data/quotes';
 import { HOLDINGS, WALLET } from '../data/funds';
 import { useAppStore } from '../store/useAppStore';
 import { fx, fmtMoney, fmtPercent } from '../utils/format';
+import { permOk, permDeniedText } from '../utils/tradePerm';
 import { useLiveQuote } from '../hooks/useLiveQuotes';
 import { useFlash, useMaskFade, useSheetSlide } from '../hooks/useAnimations';
 import { ScalePressable, FadePressable } from '../components/press';
@@ -100,6 +101,8 @@ export function TradeScreen() {
   const addOrder = useAppStore((s) => s.addOrder);
   const logged = useAppStore((s) => s.user.logged);
   const opened = useAppStore((s) => s.account.opened);
+  /** 交易权限（港股 / 美股）—— 提交时校验「权益不足」 */
+  const tradePerms = useAppStore((s) => s.account.tradePerms);
 
   const q = findQuote(code);
   const rules = MARKET_RULES[mk];
@@ -221,6 +224,23 @@ export function TradeScreen() {
       return;
     }
     if (!q) return;
+    /**
+     * ⚠️ 用户需求：**港股 / 美股未开通交易权限时，买入、卖出都提示「权益不足」。**
+     *
+     * 对应原型 `20261106.html` L1934 `tsSubmit()`：
+     *   `if(!permOk(Q[TS.k].mkt)){ closeSheet(); toast('请先申请开通'+n+'交易权限'); ... }`
+     *
+     * ⚠️ 这是**最后一道防线** —— 面板内可以切换股票，
+     *    所以点击「买入 / 卖出」时的拦截之外，提交时必须再校验一次。
+     */
+    if (!permOk(q.mkt, tradePerms)) {
+      showToast(permDeniedText(q.mkt));
+      navigation.goBack();
+      setTimeout(() => {
+        navigation.navigate('TradePermission');
+      }, 400);
+      return;
+    }
     /**
      * ⚠️ 用户需求 5：**A 股的「限价单」也按市价买入 / 卖出**
      * —— 即使用户在限价单模式下输入了价格，提交时仍以**实时成交价**撮合，

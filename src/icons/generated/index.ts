@@ -1,11 +1,12 @@
 /**
  * 自动生成，请勿手动修改。
- * 共 62 个图标组件。
+ * 共 63 个图标组件。
  */
 export { 微软, type 微软Props } from './微软';
 export { 谷歌, type 谷歌Props } from './谷歌';
 export { OTC, type OTCProps } from './OTC';
 export { 交易大厅, type 交易大厅Props } from './交易大厅';
+export { 交易权限, type 交易权限Props } from './交易权限';
 export { 在线客服, type 在线客服Props } from './在线客服';
 export { 大宗交易, type 大宗交易Props } from './大宗交易';
 export { Func客服, type Func客服Props } from './Func客服';

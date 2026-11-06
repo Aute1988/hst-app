@@ -109,6 +109,7 @@ import { fx, sign, fmtPercent } from '../utils/format';
 import { useLiveQuote, useMarketClock } from '../hooks/useLiveQuotes';
 import { useFlash } from '../hooks/useAnimations';
 import { useAccountGuard } from '../hooks/useAccountGuard';
+import { useTradePermGuard } from '../hooks/useTradePermGuard';
 import { ScalePressable } from '../components/press';
 import { useToast } from '../components/toast';
 import { Search } from '../icons/generated';
@@ -836,6 +837,11 @@ export function DetailScreen() {
    * ⇒ **买入/卖出需已开户**（未开户 → 提示「请先完成开户」并回退到「开户」Tab）。
    */
   const guardAccount = useAccountGuard('account');
+  /**
+   * ⚠️ 交易权限守卫 —— 用户需求：
+   *   **港股 / 美股未开通交易权限时，买入、卖出都提示「权益不足」。**
+   */
+  const guardTradePerm = useTradePermGuard();
   const { showToast } = useToast();
 
   const code = route.params.code;
@@ -1246,7 +1252,11 @@ export function DetailScreen() {
         {!q.idx ? (
           <>
             <ScalePressable
-              onPress={() => guardAccount(() => navigation.navigate('Trade', { code, side: 'buy' }))}
+              onPress={() =>
+                guardAccount(() =>
+                  guardTradePerm(q.mkt, () => navigation.navigate('Trade', { code, side: 'buy' })),
+                )
+              }
               scale={0.97}
               duration={120}
               style={[
@@ -1260,7 +1270,11 @@ export function DetailScreen() {
               <Text style={st.bTradeText}>买入</Text>
             </ScalePressable>
             <ScalePressable
-              onPress={() => guardAccount(() => navigation.navigate('Trade', { code, side: 'sell' }))}
+              onPress={() =>
+                guardAccount(() =>
+                  guardTradePerm(q.mkt, () => navigation.navigate('Trade', { code, side: 'sell' })),
+                )
+              }
               scale={0.97}
               duration={120}
               style={[

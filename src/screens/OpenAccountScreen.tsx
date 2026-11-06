@@ -8,7 +8,7 @@
  * 3. 风险测评：3 题，按钮式三列选项 + 资金密码
  * 4. 完成：显示账户号、证件类型与「银行 · 支行 尾号」，3 秒后自动进入资产页
  */
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   View,
   Text,
@@ -26,6 +26,9 @@ import { NavBar } from '../components/ui';
 import { Note, SelectField } from '../components/forms';
 import { AccentGradient } from '../components/hero';
 import { ScalePressable } from '../components/press';
+import { UploadBox } from '../components/uploadBox';
+import { useToast } from '../components/toast';
+import { chooseImageSource } from '../utils/imagePicker';
 import { useAppStore, OPEN_STEPS } from '../store/useAppStore';
 import type { RootStackParamList } from '../navigation/routes';
 
@@ -33,6 +36,9 @@ type Nav = NativeStackNavigationProp<RootStackParamList>;
 
 /**
  * 开户类型选项
+ *
+ * ⚠️ 用户需求（本轮）：**删除「综合账户」**，只能开 A股 / 港股 / 美股，
+ *    且**开户即默认可进行对应市场交易**。
  *
  * ⚠️ 用户需求 9：实名认证按**所开通的市场**选择对应证件：
  *   - A 股账户 → 居民身份证
@@ -54,8 +60,7 @@ type Nav = NativeStackNavigationProp<RootStackParamList>;
  *   sides:['证件人像面','证件信息面']};
  * ```
  */
-const ACCOUNT_TYPES: { label: string; value: 'comprehensive' | 'cn' | 'hk' | 'us' }[] = [
-  { label: '综合账户（A股+港股+美股）', value: 'comprehensive' },
+const ACCOUNT_TYPES: { label: string; value: 'cn' | 'hk' | 'us' }[] = [
   { label: 'A股账户', value: 'cn' },
   { label: '港股账户', value: 'hk' },
   { label: '美股账户', value: 'us' },
@@ -86,7 +91,8 @@ interface DocConfig {
 /**
  * 按开户类型取证件配置 —— 用户需求 9。
  *
- * ⚠️ 「综合账户」默认按 **A 股（居民身份证）** 处理（与原型 `type||'A股账户'` 一致）。
+ * ⚠️ 「综合账户」已删除（用户需求：本轮），
+ *    默认按 **A 股（居民身份证）** 处理（与原型 `type||'A股账户'` 一致）。
  */
 function docConfig(type: string, usDocType: UsDocType = '护照'): DocConfig {
   if (type === '港股账户') {
@@ -154,9 +160,28 @@ export function OpenAccountScreen() {
   const insets = useSafeAreaInsets();
   const { colors, fontScale, down } = useTheme();
   const route = useRoute<RouteProp<RootStackParamList, 'OpenAccount'>>();
+  const { showToast } = useToast();
 
   const account = useAppStore((s) => s.account);
   const setAccount = useAppStore((s) => s.setAccount);
+  const completeOpenAccount = useAppStore((s) => s.completeOpenAccount);
+
+  /**
+   * ⚠️ 用户需求（本轮）：**开户只能开一次**
+   * —— 已开户的用户再次进入开户流程 ⇒ 提示并退回。
+   *
+   * ⚠️ 只在**进入时**判断一次（用 ref 记录），
+   *    否则步骤 3 提交（`opened` 变 true）会把自己踢出完成页。
+   */
+  const checkedOpened = useRef(false);
+  useEffect(() => {
+    if (checkedOpened.current) return;
+    checkedOpened.current = true;
+    if (!account.opened) return;
+    showToast('您已完成开户，如需开通其他市场请前往「交易权限」申请');
+    if (navigation.canGoBack()) navigation.goBack();
+    else navigation.navigate('Tabs');
+  }, [account.opened, navigation, showToast]);
 
   /**
    * 当前步骤：0-3
@@ -177,11 +202,17 @@ export function OpenAccountScreen() {
    */
   const [realName, setRealName] = useState(account.realName ?? '');
   const [idCard, setIdCard] = useState(account.idCard ?? '');
-  const [accountType, setAccountType] = useState<
-    'comprehensive' | 'cn' | 'hk' | 'us'
-  >(account.accountType ?? 'comprehensive');
+  const [accountType, setAccountType] = useState<'cn' | 'hk' | 'us'>(
+    account.accountType ?? 'cn',
+  );
   const [idFront, setIdFront] = useState(account.idFront ?? false);
   const [idBack, setIdBack] = useState(account.idBack ?? false);
+  /**
+   * 已选证件照的本地 uri（仅用于预览，不持久化）
+   * —— 已接入**真实相机 / 相册**（`expo-image-picker`）。
+   */
+  const [idFrontUri, setIdFrontUri] = useState<string | null>(null);
+  const [idBackUri, setIdBackUri] = useState<string | null>(null);
   /**
    * ⚠️ 用户需求 10：**人脸识别功能先删除**
    * —— 开户时不再需要人脸识别，`facePassed` 不再参与校验。
@@ -306,11 +337,15 @@ export function OpenAccountScreen() {
       });
       setStep(2);
     } else if (step === 2) {
-      setAccount({
-        openStep: 3,
-        riskAnswers,
-        opened: true,
+      /**
+       * ⚠️ 用户需求（本轮）：
+       *   **开户只开一个市场，且开户即默认可进行该市场交易**
+       *   ⇒ 用 `completeOpenAccount()` 写入，并把该市场权限置为 `'on'`。
+       */
+      completeOpenAccount({
+        accountType,
         accountNo,
+        riskAnswers,
         /** 用户需求 1：资金密码在开户流程中设置 */
         fundPassword,
       });
@@ -485,12 +520,30 @@ export function OpenAccountScreen() {
               <UploadBox
                 label={cfg.sides[0]}
                 done={idFront}
-                onPress={() => setIdFront(true)}
+                imageUri={idFrontUri}
+                onPress={() =>
+                  chooseImageSource(
+                    (img) => {
+                      setIdFrontUri(img.uri);
+                      setIdFront(true);
+                    },
+                    () => showToast('未选择照片'),
+                  )
+                }
               />
               <UploadBox
                 label={cfg.sides[1]}
                 done={idBack}
-                onPress={() => setIdBack(true)}
+                imageUri={idBackUri}
+                onPress={() =>
+                  chooseImageSource(
+                    (img) => {
+                      setIdBackUri(img.uri);
+                      setIdBack(true);
+                    },
+                    () => showToast('未选择照片'),
+                  )
+                }
               />
             </View>
 
@@ -843,55 +896,10 @@ function FormRow({
  * 上传框
  * ------------------------------------------------------------------ */
 
-function UploadBox({
-  label,
-  done,
-  onPress,
-}: {
-  label: string;
-  done: boolean;
-  onPress: () => void;
-}) {
-  const { colors, fontScale, down } = useTheme();
-  return (
-    <ScalePressable
-      onPress={onPress}
-      scale={0.96}
-      duration={100}
-      style={[
-        st.uploadBox,
-        {
-          /**
-           * 原型 L304：`.upl div{ border:1.5px dashed #ddd; color:#999; background:#fafafa }`
-           * 原型 L305：`.upl div.ok{ border-color:var(--down); color:var(--down); background:#F2FBF6 }`
-           */
-          borderColor: done ? down : '#DDDDDD',
-          backgroundColor: done
-            ? colors.isDark
-              ? 'rgba(11,122,75,0.16)'
-              : '#F2FBF6'
-            : colors.isDark
-              ? '#121B30'
-              : '#FAFAFA',
-        },
-      ]}
-    >
-      <Text style={{ color: done ? down : '#999999', fontSize: 22 }}>
-        {done ? '✓' : '＋'}
-      </Text>
-      <Text
-        style={{
-          color: done ? down : '#999999',
-          fontSize: 13 * fontScale,
-          textAlign: 'center',
-          marginTop: 6,
-        }}
-      >
-        {done ? `已上传${label.replace('身份证', '')}` : label}
-      </Text>
-    </ScalePressable>
-  );
-}
+/**
+ * ⚠️ 上传框已抽到 `src/components/uploadBox.tsx`（公共组件），
+ *    资金存入页的「转账凭证」复用同一套样式。
+ */
 
 const st = StyleSheet.create({
   root: { flex: 1 },
@@ -947,15 +955,6 @@ const st = StyleSheet.create({
   /** 原型 L303：`.upl{ display:flex; gap:12px; padding:16px }` */
   uploadCard: { flexDirection: 'row', gap: 12, padding: 16 },
   uploadRow: { flexDirection: 'row', gap: 12, marginTop: 14 },
-  uploadBox: {
-    flex: 1,
-    height: 110,
-    borderRadius: 8,
-    borderWidth: 1.5,
-    borderStyle: 'dashed',
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
   question: { paddingVertical: 16 },
   questionOpts: { flexDirection: 'row', gap: 10, marginTop: 12 },
   questionChip: {

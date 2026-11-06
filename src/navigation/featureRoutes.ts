@@ -25,6 +25,7 @@ export type DedicatedRoute =
   | 'FundFlow'
   | 'CustomerService'
   | 'Activities'
+  | 'TradePermission'
   | 'HelpCenter'
   | 'Auth'
   | 'OpenAccount'
@@ -73,6 +74,7 @@ export const FEATURE_ROUTES: Record<string, DedicatedRoute> = {
   // 服务
   在线客服: 'CustomerService',
   活动中心: 'Activities',
+  交易权限: 'TradePermission',
   帮助中心: 'HelpCenter',
 
   // 账号

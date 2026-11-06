@@ -20,6 +20,8 @@ expo-env.d.ts
 *.mobileprovision
 *.orig.*
 *.ipa
+*.apk
+*.aab
 
 # iOS 云端构建产物
 /build/

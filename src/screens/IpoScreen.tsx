@@ -74,6 +74,7 @@ import { HeroGradient, GridTexture, GradientButton } from '../components/hero';
 import { ShiftPressable, ScalePressable } from '../components/press';
 import { Sheet } from '../components/sheet';
 import { useAccountGuard } from '../hooks/useAccountGuard';
+import { useTradePermGuard } from '../hooks/useTradePermGuard';
 import type { RootStackParamList } from '../navigation/routes';
 
 type Nav = NativeStackNavigationProp<RootStackParamList>;
@@ -182,6 +183,11 @@ export function IpoScreen() {
 
   /** 受限功能守卫（对应原型 `needAcct()`） */
   const guardAccount = useAccountGuard('account');
+  /**
+   * ⚠️ 交易权限守卫 —— 用户需求：
+   *   **港股 / 美股新股申购需先开通该市场交易权限。**
+   */
+  const guardTradePerm = useTradePermGuard();
 
   /**
    * 模式：`申购` / `我的`（原型 `IPOM.m`）。
@@ -527,8 +533,15 @@ export function IpoScreen() {
                     onPress={() => {
                       /** 原型 `ipoSub(c)` 开头：`if(!needAcct())return;` */
                       guardAccount(() => {
-                        setLots('1');
-                        setSubscribing(ipo);
+                        /**
+                         * ⚠️ 交易权限校验 —— 用户需求：
+                         *   **港股 / 美股新股申购需先开通该市场交易权限**
+                         *   （说明页第 5 条）。
+                         */
+                        guardTradePerm(ipo.m, () => {
+                          setLots('1');
+                          setSubscribing(ipo);
+                        });
                       });
                     }}
                     style={st.cardBtn}

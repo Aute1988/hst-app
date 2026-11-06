@@ -35,6 +35,7 @@ import { useAppStore } from '../store/useAppStore';
 import { hms } from '../data/funds';
 import { FEATURE_ROUTES } from '../navigation/featureRoutes';
 import { useAccountGuard } from '../hooks/useAccountGuard';
+import { useTradePermGuard } from '../hooks/useTradePermGuard';
 import { useChevron, useCollapse } from '../hooks/useAnimations';
 import { ScalePressable } from '../components/press';
 import { useLiveQuote } from '../hooks/useLiveQuotes';
@@ -163,6 +164,11 @@ function HoldingRow({ h }: { h: Holding }) {
   const navigation = useNavigation<Nav>();
   const { colors, up, down } = useTheme();
   const live = useLiveQuote(h.code);
+  /**
+   * ⚠️ 交易权限守卫 —— 用户需求：
+   *   **港股 / 美股未开通交易权限时，买入、卖出都提示「权益不足」。**
+   */
+  const guardTradePerm = useTradePermGuard();
 
   /** 现价：实时价优先 */
   const price = live.raw?.code ? live.p || h.price : h.price;
@@ -176,7 +182,9 @@ function HoldingRow({ h }: { h: Holding }) {
      * 故此处用普通 `Pressable`（不缩放、不位移、不闪烁）。
      */
     <Pressable
-      onPress={() => navigation.navigate('Trade', { code: h.code, side: 'sell' })}
+      onPress={() =>
+        guardTradePerm(h.mkt, () => navigation.navigate('Trade', { code: h.code, side: 'sell' }))
+      }
       style={[st.hmT, { borderBottomColor: colors.line }]}
     >
       <View style={st.hmTName}>
