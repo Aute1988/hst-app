@@ -1,0 +1,189 @@
+/**
+ * 资讯 / 活动 / 客服 / 配置
+ */
+import { get, post } from './client';
+import type {
+  ApiActivity,
+  ApiBanner,
+  ApiChatResult,
+  ApiDoc,
+  ApiEarnings,
+  ApiFaq,
+  ApiFlash,
+  ApiIpoList,
+  ApiIpoMine,
+  ApiLiveNews,
+  ApiMarginRules,
+  ApiMarginTargets,
+  ApiNewsItem,
+  ApiPlacement,
+  ApiShortPool,
+  ApiAppInfo,
+} from './types';
+
+/* ------------------------------------------------------------------ *
+ * 7.1 ~ 7.3 新闻
+ * ------------------------------------------------------------------ */
+
+export function fetchNewsList(
+  query: { channel?: string; page?: number; pageSize?: number } = {},
+): Promise<{ list: ApiNewsItem[]; total: number }> {
+  return get<{ list: ApiNewsItem[]; total: number }>('/news/list', {
+    query: { ...query },
+  });
+}
+
+export async function fetchHeadlines(): Promise<ApiNewsItem[]> {
+  const data = await get<{ list: ApiNewsItem[] }>('/news/headlines');
+  return data?.list ?? [];
+}
+
+export async function fetchLiveNews(filter = '全部'): Promise<ApiLiveNews[]> {
+  const data = await get<{ list: ApiLiveNews[] }>('/news/live', {
+    query: { filter },
+  });
+  return data?.list ?? [];
+}
+
+/* ------------------------------------------------------------------ *
+ * 7.4 快讯
+ * ------------------------------------------------------------------ */
+
+export async function fetchFlash(): Promise<ApiFlash[]> {
+  const data = await get<{ list: ApiFlash[] }>('/news/flash');
+  return data?.list ?? [];
+}
+
+/* ------------------------------------------------------------------ *
+ * 7.5 / 7.6 财报
+ * ------------------------------------------------------------------ */
+
+export async function fetchEarningsCalendar(): Promise<ApiEarnings[]> {
+  const data = await get<{ list: ApiEarnings[] }>('/news/earnings-calendar');
+  return data?.list ?? [];
+}
+
+export async function fetchEarningsPreview(): Promise<ApiEarnings[]> {
+  const data = await get<ApiEarnings[]>('/news/earnings-preview');
+  return Array.isArray(data) ? data : [];
+}
+
+/* ------------------------------------------------------------------ *
+ * 7.7 新闻详情
+ * ------------------------------------------------------------------ */
+
+export function fetchNewsDetail(id: string): Promise<ApiNewsItem> {
+  return get<ApiNewsItem>(`/news/${encodeURIComponent(id)}`);
+}
+
+/* ------------------------------------------------------------------ *
+ * 7.8 活动
+ * ------------------------------------------------------------------ */
+
+export async function fetchActivities(): Promise<ApiActivity[]> {
+  const data = await get<{ list: ApiActivity[] }>('/activities');
+  return data?.list ?? [];
+}
+
+/* ------------------------------------------------------------------ *
+ * 7.9 Banner
+ * ------------------------------------------------------------------ */
+
+export async function fetchBanners(): Promise<ApiBanner[]> {
+  const data = await get<{ list: ApiBanner[] }>('/content/banners');
+  return data?.list ?? [];
+}
+
+/* ------------------------------------------------------------------ *
+ * 7.10 ~ 7.12 客服
+ * ------------------------------------------------------------------ */
+
+export function chat(message: string): Promise<ApiChatResult> {
+  return post<ApiChatResult>('/support/chat', { message });
+}
+
+export async function fetchQuickQuestions(): Promise<string[]> {
+  const data = await get<{ list: string[] }>('/support/quick-questions');
+  return data?.list ?? [];
+}
+
+export async function fetchFaq(): Promise<ApiFaq[]> {
+  const data = await get<{ list: ApiFaq[] }>('/support/faq');
+  return data?.list ?? [];
+}
+
+/* ------------------------------------------------------------------ *
+ * 8.1 / 8.2 费率与规则
+ * ------------------------------------------------------------------ */
+
+export function fetchFeeRates(): Promise<{
+  note: string;
+  list: {
+    market: string;
+    currency: string;
+    items: { name: string; rate: number; min?: number; note?: string; unit?: string }[];
+  }[];
+}> {
+  return get('/config/fee-rates');
+}
+
+export function fetchMarginRules(): Promise<ApiMarginRules> {
+  return get<ApiMarginRules>('/config/margin-rules');
+}
+
+/* ------------------------------------------------------------------ *
+ * 8.3 / 8.4 融资融券
+ * ------------------------------------------------------------------ */
+
+export function fetchMarginTargets(): Promise<ApiMarginTargets> {
+  return get<ApiMarginTargets>('/config/margin-targets');
+}
+
+export function fetchShortPool(): Promise<ApiShortPool> {
+  return get<ApiShortPool>('/config/short-pool');
+}
+
+/* ------------------------------------------------------------------ *
+ * 8.5 ~ 8.8 战略性配售 / IPO
+ * ------------------------------------------------------------------ */
+
+export async function fetchPlacements(): Promise<ApiPlacement[]> {
+  const data = await get<{ list: ApiPlacement[] }>('/config/placements');
+  return data?.list ?? [];
+}
+
+export function subscribePlacement(code: string) {
+  return post(`/config/placements/${encodeURIComponent(code)}/subscribe`);
+}
+
+export function unsubscribePlacement(code: string) {
+  return post(`/config/placements/${encodeURIComponent(code)}/unsubscribe`);
+}
+
+export function fetchIpoList(): Promise<ApiIpoList> {
+  return get<ApiIpoList>('/ipo/list');
+}
+
+export function subscribeIpo(code: string, lots: number) {
+  return post('/ipo/subscribe', { code, lots });
+}
+
+export function fetchMyIpo(): Promise<ApiIpoMine> {
+  return get<ApiIpoMine>('/ipo/my');
+}
+
+/* ------------------------------------------------------------------ *
+ * 8.9 协议文档
+ * ------------------------------------------------------------------ */
+
+export function fetchDoc(type: string): Promise<ApiDoc> {
+  return get<ApiDoc>(`/config/docs/${encodeURIComponent(type)}`);
+}
+
+/* ------------------------------------------------------------------ *
+ * 8.10 版本信息
+ * ------------------------------------------------------------------ */
+
+export function fetchAppInfo(): Promise<ApiAppInfo> {
+  return get<ApiAppInfo>('/app/info');
+}

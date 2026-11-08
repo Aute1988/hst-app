@@ -1,0 +1,782 @@
+/**
+ * 后端接口的数据类型
+ *
+ * ⚠️ **字段名以实际后端返回为准**（已用 `scripts/_dump-api.mjs` 逐个核对），
+ * 与 `docs/后端接口需求文档.md` 有出入的地方在这里**按实际实现**，
+ * 并在注释里标注差异。
+ */
+
+/* ================================================================== *
+ * 1. 认证与用户
+ * ================================================================== */
+
+export interface UserProfile {
+  logged: boolean;
+  userId: string;
+  email: string;
+  phone: string;
+  org: string;
+  nickname: string;
+  /** 头像索引 0~5 */
+  avatar: number;
+  hasPassword: boolean;
+  hasFundPassword: boolean;
+  createdAt: number;
+}
+
+export interface SendCodeResult {
+  sendId: string;
+  /** 验证码有效期（秒） */
+  expiresIn: number;
+  /** 重发冷却（秒） */
+  resendAfter: number;
+  /** ⚠️ 后端测试环境**直接返回验证码**（正式环境应移除） */
+  testCode?: string;
+}
+
+export interface LoginResult {
+  accessToken: string;
+  refreshToken: string;
+  expiresIn: number;
+  user: UserProfile;
+}
+
+/* ================================================================== *
+ * 2. 开户与账户
+ * ================================================================== */
+
+/** 开户市场 —— ⚠️ 后端仍有 `comprehensive`（文档 v2.1 已删除） */
+export type AccountType = 'cn' | 'hk' | 'us' | 'comprehensive';
+
+/** 交易权限状态 */
+export type TradePermStatus = 'none' | 'applying' | 'on';
+
+export interface BankCard {
+  id: string;
+  holder: string;
+  bank: string;
+  branch: string;
+  cardNo: string;
+  isDefault: boolean;
+}
+
+export interface UsdtAddress {
+  id: string;
+  net: 'TRC20' | 'ERC20';
+  addr: string;
+  remark: string;
+  isDefault: boolean;
+}
+
+export interface AccountStatus {
+  opened: boolean;
+  /** 当前步骤 0~3 */
+  openStep: number;
+  accountType: AccountType | null;
+  accountNo: string;
+  realName: string;
+  idCard: string;
+  idFront: boolean;
+  idBack: boolean;
+  bankName: string;
+  bankBranch: string;
+  bankCard: string;
+  hasFundPassword: boolean;
+  cards: BankCard[];
+  usdtAddrs: UsdtAddress[];
+  /** ⚠️ 后端已实现 */
+  tradePerms: Record<'CN' | 'HK' | 'US', TradePermStatus>;
+}
+
+export interface IdentityResult {
+  openStep: number;
+  identityId: string;
+}
+
+export interface BankCardResult {
+  openStep: number;
+  card: BankCard;
+}
+
+export interface RiskResult {
+  opened: boolean;
+  openStep: number;
+  accountType?: AccountType;
+  accountNo: string;
+  hasFundPassword: boolean;
+  level?: string;
+  tradePerms?: Record<'CN' | 'HK' | 'US', TradePermStatus>;
+}
+
+/* ================================================================== *
+ * 2bis. 交易权限
+ * ================================================================== */
+
+export interface TradePermItem {
+  market: 'CN' | 'HK' | 'US';
+  name: string;
+  status: TradePermStatus;
+  /** 门槛（累计净入金 · 人民币） */
+  need: number;
+  netDeposit: number;
+  /** 进度 0~1 */
+  progress: number;
+  remaining: number;
+  canApply: boolean;
+  isOpenMkt: boolean;
+  createdAt: number | null;
+}
+
+export interface TradePermList {
+  openMkt: 'cn' | 'hk' | 'us' | null;
+  list: TradePermItem[];
+  summary: {
+    netDeposit: number;
+    maxNeed: number;
+    appliedCount: number;
+  };
+}
+
+export interface TradePermThreshold {
+  market: 'CN' | 'HK' | 'US';
+  name: string;
+  openMkt: 'cn' | 'hk' | 'us' | null;
+  need: number;
+  netDeposit: number;
+  canApply: boolean;
+  isOpenMkt: boolean;
+  rule: string;
+}
+
+export interface TradePermApplyResult {
+  market: 'CN' | 'HK' | 'US';
+  status: TradePermStatus;
+  applyId?: string;
+  createdAt?: number;
+  expectFinishAt?: number;
+}
+
+/* ================================================================== *
+ * 3. 行情
+ * ================================================================== */
+
+/** 后端行情快照（代码**带前缀**，见 `codeAdapter`） */
+export interface ApiQuote {
+  code: string;
+  name: string;
+  mkt: 'CN' | 'HK' | 'US';
+  /** 后端返回 `SSE`/`SZSE`/`HKEX`/`NYSE` */
+  exch: string;
+  p: number;
+  prev: number;
+  d: number;
+  idx: boolean;
+  live: boolean;
+  open: number;
+  high: number;
+  low: number;
+  volume: number;
+  amount: number;
+  marketCap: number;
+  /** 格式化市值文本 */
+  mktCap: string;
+  pe: number;
+  turnover: number;
+  sector: string;
+  weight: number;
+}
+
+export interface ApiIndex {
+  code: string;
+  name: string;
+  mkt: 'CN' | 'HK' | 'US';
+  p: number;
+  prev: number;
+  d: number;
+}
+
+export interface ApiConstituent {
+  name: string;
+  code: string;
+  p: number;
+  /** 涨跌幅 % */
+  c: number;
+  /** 权重 % */
+  w: number;
+}
+
+export interface ApiKline {
+  t: number;
+  o: number;
+  h: number;
+  l: number;
+  c: number;
+  v: number;
+}
+
+export interface ApiKlineResult {
+  period: string;
+  prevClose: number;
+  list: ApiKline[];
+}
+
+export interface ApiOrderBook {
+  level: number;
+  price: number;
+  volume: number;
+}
+
+export interface ApiOrderBookResult {
+  bids: ApiOrderBook[];
+  asks: ApiOrderBook[];
+}
+
+export interface ApiSearchItem {
+  code: string;
+  name: string;
+  mkt: 'CN' | 'HK' | 'US';
+  p: number;
+  prev: number;
+  d: number;
+}
+
+export interface ApiDistribution {
+  market: string;
+  items: { label: string; count: number }[];
+}
+
+export interface ApiSector {
+  name: string;
+  change: number;
+  leader: string;
+}
+
+export interface ApiSectorDetail {
+  name: string;
+  change: number;
+  leader: string;
+  up: number;
+  down: number;
+  inflow: string;
+  stocks: { code: string; name: string; price: number; change: number }[];
+}
+
+export interface ApiRankItem {
+  code: string;
+  name: string;
+  p: number;
+  prev: number;
+  /** 涨跌幅 % */
+  change: number;
+  /** 成交额（亿） */
+  amount: number;
+  /** 换手率 % */
+  turnover: number;
+}
+
+export interface ApiFundFlow {
+  name: string;
+  cur: string;
+  net: number;
+  inflow: number;
+  outflow: number;
+  extra: { label: string; value: number }[];
+  distribution: { label: string; value: number }[];
+  sectors: { name: string; value: number }[];
+}
+
+export interface ApiFundFlowRank {
+  code: string;
+  name: string;
+  main: number;
+}
+
+export interface ApiBlockTrade {
+  code: string;
+  name: string;
+  buyer: string;
+  price: number;
+  premium: number;
+  amount: number;
+  time: number;
+}
+
+export interface ApiPrePost {
+  session: string;
+  list: {
+    code: string;
+    name: string;
+    prePrice: number;
+    prePct: number;
+    closePrice: number;
+  }[];
+}
+
+export interface ApiWarrant {
+  name: string;
+  code: string;
+  price: number;
+  changePct: number;
+  leverage: string;
+  strike: number;
+  strikeLabel: string;
+  expiry: string;
+}
+
+export interface ApiAdr {
+  rate: number;
+  list: { code: string; name: string; hkPrice: number; adrPrice: number; premium: number }[];
+}
+
+export interface ApiOtc {
+  code: string;
+  name: string;
+  price: number;
+  changePct: number;
+}
+
+export interface ApiOption {
+  name: string;
+  call: boolean;
+  price: number;
+  changePct: number;
+  volume: number;
+  iv: number;
+}
+
+export interface ApiCcass {
+  summary: {
+    holding: number;
+    concentration: number;
+    change5d: number;
+    participants: number;
+  };
+  list: { name: string; percent: number; change: number }[];
+}
+
+/* ================================================================== *
+ * 4. 交易
+ * ================================================================== */
+
+/** ⚠️ 后端已按文档建议改名为 `allowLimit` / `allowMarketOrder` */
+export interface ApiTradeRule {
+  market: 'CN' | 'HK' | 'US';
+  allowLimit: boolean;
+  allowMarketOrder: boolean;
+  ipo: boolean;
+  margin: boolean;
+}
+
+export type OrderStatus = 'reviewing' | 'pending' | 'filled' | 'cancelled';
+
+export interface ApiOrder {
+  id: string;
+  code: string;
+  name: string;
+  market: 'CN' | 'HK' | 'US';
+  side: 'buy' | 'sell';
+  type: 'limit' | 'market';
+  price: number;
+  qty: number;
+  amount: number;
+  status: OrderStatus;
+  createdAt: number;
+}
+
+export interface ApiOrderCalc {
+  availableCash: number;
+  availableQty: number;
+  maxBuyQty: number;
+  maxSellQty: number;
+  lotSize: number;
+  referencePrice: number;
+  maxAmount: number;
+}
+
+/* ================================================================== *
+ * 5. 资金
+ * ================================================================== */
+
+export interface ApiWallet {
+  userId: number;
+  /** ⚠️ 后端字段是 `wallets`（文档写 `balances`） */
+  wallets: {
+    currency: 'CNY' | 'HKD' | 'USD' | 'USDT';
+    total: number;
+    available: number;
+    frozen: number;
+  }[];
+  /** ⚠️ 后端已实现 v2.1 的 CNY 总额 */
+  totalCNY: number;
+  totalCNYRateTime: number;
+  updatedAt: number;
+}
+
+export interface ApiFxRate {
+  from: string;
+  to: string;
+  rate: number;
+}
+
+/** ⚠️ 后端已按 v2.1 改为 CNY 基准 */
+export interface ApiFxRates {
+  base: string;
+  rates: ApiFxRate[];
+  serverTime: number;
+  nextUpdateAt: number;
+  stale: boolean;
+}
+
+export interface ApiPosition {
+  code: string;
+  name: string;
+  market: 'CN' | 'HK' | 'US';
+  qty: number;
+  available: number;
+  cost: number;
+  price: number;
+  marketValue: number;
+  profit: number;
+  profitPct: number;
+  dayProfit: number;
+  dayProfitPct: number;
+  currency: string;
+}
+
+/** ⚠️ 后端字段是 `positions`（文档写 `list`） */
+export interface ApiPositions {
+  userId: number;
+  positions: ApiPosition[];
+}
+
+/** ⚠️ 后端字段是 `channels`（文档写 `list`） */
+export interface ApiDepositChannel {
+  id: string;
+  label: string;
+  bank: string;
+  accountName: string;
+  accountPrefix: string;
+  accountNo: string;
+  swift: string;
+  arrival: string;
+  currency?: string;
+  min?: number;
+}
+
+export interface ApiDepositChannels {
+  channels: ApiDepositChannel[];
+}
+
+/** ⚠️ 后端是**单个网络**结构（文档写 `networks` 数组） */
+export interface ApiUsdtDepositConfig {
+  network: 'TRC20' | 'ERC20';
+  depositAddress: string;
+  minAmount: number;
+  confirmations: number;
+  notice: string;
+}
+
+export type DepositStatus = 'reviewing' | 'arrived';
+export type WithdrawStatus = 'reviewing' | 'arrived' | 'cancelled';
+
+export interface ApiDepositOrder {
+  id: string;
+  currency: string;
+  amount: number;
+  /** ⚠️ v2.1 快照字段（后端已实现） */
+  amountCNY?: number;
+  fxRate?: number;
+  fxTime?: number;
+  fee: number;
+  method: 'bank' | 'usdt';
+  network?: string;
+  voucherImageId?: string;
+  status: DepositStatus;
+  createdAt: number;
+  arrivedAt: number | null;
+}
+
+export interface ApiWithdrawOrder {
+  id: string;
+  currency: string;
+  amount: number;
+  amountCNY?: number;
+  fxRate?: number;
+  fxTime?: number;
+  fee: number;
+  method: 'bank' | 'usdt';
+  network?: string;
+  status: WithdrawStatus;
+  createdAt: number;
+  arrivedAt: number | null;
+}
+
+/** ⚠️ 后端字段是 `items`（文档写 `list`） */
+export interface ApiFundRecords {
+  items: {
+    id: string;
+    type: 'deposit' | 'withdraw';
+    currency: string;
+    amount: number;
+    amountCNY?: number;
+    fee: number;
+    method: string;
+    network?: string;
+    status: string;
+    createdAt: number;
+    arrivedAt: number | null;
+  }[];
+}
+
+export interface ApiExchange {
+  id: string;
+  from: string;
+  to: string;
+  fromAmount: number;
+  toAmount: number;
+  rate: number;
+  fee: number;
+  status: string;
+  createdAt: number;
+}
+
+/** ⚠️ 后端是 `groups` 结构（按市场分组），与文档的 `list` 不同 */
+export interface ApiFeeGroups {
+  groups: {
+    market: 'CN' | 'HK' | 'US';
+    currency: string;
+    fees: {
+      id: string;
+      code: string;
+      name: string;
+      side: 'buy' | 'sell';
+      qty: number;
+      price: number;
+      amount: number;
+      time: number;
+      date: string;
+      fees: { name: string; amount: number }[];
+      total: number;
+    }[];
+  }[];
+}
+
+/* ================================================================== *
+ * 6. 自选与个性化
+ * ================================================================== */
+
+export interface ApiWatchItem {
+  code: string;
+  name: string;
+  market: 'CN' | 'HK' | 'US';
+  p: number;
+  prev: number;
+  d: number;
+  addedAt: number;
+}
+
+export interface ApiChannels {
+  scope: string;
+  order: string[];
+}
+
+export interface ApiPreferences {
+  theme: 'white' | 'gray' | 'gold' | 'dark' | 'platinum';
+  riseFall: 'redUp' | 'greenUp';
+  fontSizeLevel: 'small' | 'normal' | 'large' | 'xlarge';
+  pushEnabled: boolean;
+  liveRefreshEnabled: boolean;
+}
+
+export interface ApiMessage {
+  id: string;
+  cat: 'trade' | 'system' | 'activity';
+  title: string;
+  body: string;
+  ts: number;
+  read: boolean;
+}
+
+export interface ApiMessages {
+  list: ApiMessage[];
+  total: number;
+  unreadCount: number;
+}
+
+/* ================================================================== *
+ * 7. 资讯与内容
+ * ================================================================== */
+
+export interface ApiNewsItem {
+  id: string;
+  title: string;
+  tag: string;
+  time: string;
+  publishAt: number;
+  thumb: string;
+  thumbUrl?: string;
+  bg: string[];
+  top?: string;
+  down: boolean;
+  content?: string;
+}
+
+export interface ApiLiveNews {
+  m: string;
+  imp: number;
+  t: string;
+  rel: string[];
+  ts: number;
+}
+
+export interface ApiFlash {
+  tm: string;
+  m: string;
+  imp: number;
+  h: string;
+  p: string;
+  rel: string[];
+}
+
+export interface ApiEarnings {
+  dayOffset: number;
+  date: string;
+  name: string;
+  code: string;
+  slot: string;
+  eps: string;
+  rev: string;
+}
+
+export interface ApiActivity {
+  id: string;
+  title: string;
+  desc: string;
+  deadline: string;
+  colors: string[];
+  joined: boolean;
+  banner?: string | null;
+}
+
+export interface ApiBanner {
+  id: string;
+  tag: string;
+  ico: string;
+  title: string;
+  desc: string;
+  go: string;
+  bg: string[];
+  image?: string;
+  order: number;
+  enabled: boolean;
+}
+
+export interface ApiFaq {
+  q: string;
+  a: string;
+}
+
+export interface ApiChatResult {
+  answer: string;
+  matched: boolean;
+  suggestions: string[];
+}
+
+/* ================================================================== *
+ * 8. 配置
+ * ================================================================== */
+
+export interface ApiFeeRates {
+  note: string;
+  list: {
+    market: string;
+    currency: string;
+    items: { name: string; rate: number; min?: number; note?: string; unit?: string }[];
+  }[];
+}
+
+export interface ApiMarginRules {
+  list: { label: string; value: string }[];
+}
+
+export interface ApiMarginTargets {
+  list: { code: string; name: string; ratio: number }[];
+}
+
+export interface ApiShortPool {
+  list: { code: string; name: string; lendQty: number; fee: number }[];
+}
+
+export interface ApiPlacement {
+  code: string;
+  name: string;
+  market: string;
+  price: number;
+  winRate: number;
+  total: string;
+  progress: number;
+  deadline: string;
+  subscribed: boolean;
+}
+
+export interface ApiIpoItem {
+  code: string;
+  name: string;
+  market: string;
+  price: string;
+  lot: number;
+  fee: string;
+  end: string;
+  list: string;
+  status: '可认购' | '待上市' | '已上市';
+  gain: number | null;
+  oversub: number | null;
+}
+
+export interface ApiIpoList {
+  list: ApiIpoItem[];
+  stats: Record<string, number>;
+}
+
+export interface ApiIpoMine {
+  list: {
+    id: string;
+    code: string;
+    name: string;
+    lots: number;
+    amount: number;
+    status: 'pending' | 'won' | 'lost';
+    result: string | null;
+    createdAt: number;
+  }[];
+  stats: { frozenAmount: number; wonCount: number; totalCount: number };
+}
+
+export interface ApiDoc {
+  title: string;
+  paragraphs: string[];
+}
+
+export interface ApiAppInfo {
+  version: string;
+  latestVersion: string;
+  forceUpdate: boolean;
+  updateUrl: string;
+  updateNote: string;
+  contact: { hotline: string; email: string; wechat: string };
+}
+
+/* ================================================================== *
+ * 9. 文件
+ * ================================================================== */
+
+export interface ApiFileInfo {
+  fileId: string;
+  url: string;
+  scene?: string;
+  width?: number;
+  height?: number;
+  size?: number;
+  mimeType?: string;
+  createdAt?: number;
+}
