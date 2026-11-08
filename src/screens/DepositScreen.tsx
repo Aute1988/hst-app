@@ -25,6 +25,7 @@ import {
 import { fmtMoney } from '../utils/format';
 import { chooseImageSource } from '../utils/imagePicker';
 import { useAppStore } from '../store/useAppStore';
+import * as api from '../api';
 import type { RootStackParamList } from '../navigation/routes';
 
 type Nav = NativeStackNavigationProp<RootStackParamList>;
@@ -52,6 +53,8 @@ export function DepositScreen() {
   const [channelId, setChannelId] = useState(DEPOSIT_CHANNELS[0].id);
   const [net, setNet] = useState<UsdtNetwork>('TRC20');
   const [amount, setAmount] = useState('');
+  /** ⚠️ **后端接入** —— 提交中 */
+  const [submitting, setSubmitting] = useState(false);
   /**
    * ⚠️ 转账凭证 —— 必填，单张。
    *
@@ -82,7 +85,13 @@ export function DepositScreen() {
   const minAmount = isUsdt ? usdtInfo.min : 0;
   const belowMin = isUsdt && amountNum > 0 && amountNum < minAmount;
 
-  const submit = () => {
+  /**
+   * ⚠️ **后端接入** —— 真实充值（`POST /fund/deposits`）。
+   *
+   * ⚠️ 后端缺 `POST /files/upload` ⇒ 凭证图片暂时无法上传，
+   *    这里先传本地 `file://` URI（后端若忽略该字段则不影响）。
+   */
+  const submit = async () => {
     if (belowMin) return;
     /**
      * ⚠️ **转账凭证必填** —— 未上传时拦截提交，
@@ -92,18 +101,33 @@ export function DepositScreen() {
       showToast('请先上传转账凭证');
       return;
     }
-    /**
-     * ⚠️ 用户需求 1：提交充值 → 生成一条**充值订单**（初始「审核中」）
-     * —— 5 秒后自动变为「已到账」（见 store 的 `addDepositOrder`）。
-     */
-    addDepositOrder({
-      currency: cur,
-      amount: amountNum,
-      fee: 0,
-      method: isUsdt ? 'usdt' : 'bank',
-      network: isUsdt ? net : undefined,
-    });
-    navigation.goBack();
+    setSubmitting(true);
+    try {
+      const r = await api.fund.submitDeposit({
+        currency: cur,
+        amount: amountNum,
+        method: isUsdt ? 'usdt' : 'bank',
+        network: isUsdt ? net : undefined,
+        voucherImageId: voucher,
+      });
+      /**
+       * ⚠️ 用户需求 1：提交充值 → 生成一条**充值订单**（初始「审核中」）。
+       */
+      addDepositOrder({
+        currency: cur,
+        amount: amountNum,
+        fee: r?.fee ?? 0,
+        method: isUsdt ? 'usdt' : 'bank',
+        network: isUsdt ? net : undefined,
+      });
+      showToast('转入通知已提交，请等待审核');
+      navigation.goBack();
+    } catch (e) {
+      const msg = e instanceof api.ApiError ? e.message : '提交失败，请稍后重试';
+      showToast(msg);
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   return (
@@ -290,9 +314,9 @@ export function DepositScreen() {
 
         {/* 提交 */}
         <PrimaryButton
-          label="提交转入通知"
+          label={submitting ? '提交中…' : '提交转入通知'}
           onPress={submit}
-          disabled={amountNum <= 0 || belowMin}
+          disabled={amountNum <= 0 || belowMin || submitting}
         />
 
         {amountNum > 0 && !belowMin && (

@@ -49,6 +49,13 @@ export const CURRENCY_MARKET: Record<Currency, MarketKey> = {
  * 默认（全新用户）= `{CNY:20000, HKD:25000, USD:3000}`；
  * USDT 复用 USD 余额（原型 `walCur(c) = c==='USDT' ? 'USD' : c`）。
  */
+/**
+ * ⚠️ **后端接入** —— 余额与持仓改为**可变**，
+ *    由 `src/api/remoteCache.ts` 在拉取后端数据后**原地覆盖**，
+ *    ⇒ 页面里原有的 `WALLET` / `HOLDINGS` 读取**零改动**即拿到真实数据。
+ *
+ * 默认值仍为原型演示值（后端未登录 / 未拉取时兜底）。
+ */
 export const WALLET: Record<Currency, number> = {
   CNY: 20000,
   HKD: 25000,
@@ -84,6 +91,14 @@ export interface HoldingItem {
   cost: number;
 }
 
+/**
+ * ⚠️ **后端接入** —— 持仓列表（**可变**）。
+ *
+ * 由 `src/api/remoteCache.ts` 在拉取 `GET /fund/positions` 后**原地覆盖**，
+ * ⇒ 页面里原有的 `HOLDINGS` 读取**零改动**即拿到真实数据。
+ *
+ * 默认值为原型演示数据（后端未登录 / 未拉取时兜底）。
+ */
 export const HOLDINGS: HoldingItem[] = withMock(MOCK_HOLDINGS, [
   { code: '600519', name: '贵州茅台', market: 'CN', qty: 10, cost: 1520 },
   { code: '300750', name: '宁德时代', market: 'CN', qty: 100, cost: 352.8 },

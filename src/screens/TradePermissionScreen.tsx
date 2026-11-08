@@ -16,7 +16,7 @@
  *   `.perm-st`   状态药丸（已开通 / 审核中 / 未开通 / 默认开通）
  *   `.fnote`     底部说明 + 「演示：模拟入金达标」
  */
-import React, { useMemo } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { View, Text, ScrollView, StyleSheet } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useNavigation } from '@react-navigation/native';
@@ -29,6 +29,7 @@ import { ScalePressable } from '../components/press';
 import { useToast } from '../components/toast';
 import { useAppStore, type TradePermStatus } from '../store/useAppStore';
 import { PERM_MKT_NAME, permNeed, type OpenMkt } from '../utils/tradePerm';
+import * as api from '../api';
 import type { MarketKey } from '../types/market';
 import type { RootStackParamList } from '../navigation/routes';
 
@@ -77,13 +78,44 @@ export function TradePermissionScreen() {
   const pushMessage = useAppStore((s) => s.pushMessage);
 
   /**
+   * ⚠️ **后端接入** —— 交易权限列表（门槛 / 净入金 / 进度 / 可否申请）。
+   *
+   * 后端 `GET /account/trade-permissions` 已实现完整字段：
+   *   `list[].{need, netDeposit, progress, remaining, canApply, isOpenMkt, status}`
+   *   `summary.{netDeposit, maxNeed, appliedCount}`
+   */
+  const [remotePerms, setRemotePerms] = useState<api.TradePermList | null>(null);
+
+  useEffect(() => {
+    let alive = true;
+    api.account
+      .fetchTradePermissions()
+      .then((r) => {
+        if (!alive) return;
+        setRemotePerms(r);
+        // 同步权限状态到本地 store（供 `useTradePermGuard` 使用）
+        r?.list?.forEach((it) => {
+          if (it.status) setTradePerm(it.market, it.status);
+        });
+      })
+      .catch(() => {
+        /* 未登录 / 网络失败 —— 保留本地状态 */
+      });
+    return () => {
+      alive = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  /**
    * 累计净入金（折合人民币）
    *
    * = Σ(充值金额 × 汇率) − Σ(提现金额 × 汇率)
    *
    * ⚠️ 原型只统计「存入 / 提取」，不含「兑换」。
+   * ⚠️ **后端已提供权威值**（`summary.netDeposit`）⇒ 有则优先用后端。
    */
-  const net = useMemo(() => {
+  const localNet = useMemo(() => {
     const inc = depositOrders.reduce(
       (a, o) => a + (o.amount * (FXR[o.currency] ?? 1)) / FXR.CNY,
       0,
@@ -95,15 +127,33 @@ export function TradePermissionScreen() {
     return inc - out;
   }, [depositOrders, withdrawOrders]);
 
+  /** ⚠️ 优先用后端的净入金（权威），否则用本地统计 */
+  const net = remotePerms?.summary?.netDeposit ?? localNet;
+
   /** 开户市场（未开户时按 A股 处理） */
   const openMkt: OpenMkt = accountType ?? 'cn';
 
+  /**
+   * 某市场的门槛 —— ⚠️ **后端优先**（`list[].need`），否则用本地规则表。
+   */
+  const needOf = (mkt: MarketKey): number => {
+    const hit = remotePerms?.list?.find((i) => i.market === mkt);
+    return hit?.need ?? permNeed(openMkt, mkt);
+  };
+
+  /**
+   * 该市场是否即开户市场（开户即默认开通）
+   *
+   * ⚠️ **后端优先**（`isOpenMkt`）。
+   */
+  const isOpenMkt = (mkt: MarketKey): boolean => {
+    const hit = remotePerms?.list?.find((i) => i.market === mkt);
+    if (hit?.isOpenMkt !== undefined) return hit.isOpenMkt;
+    return (openMkt === 'hk' ? 'HK' : openMkt === 'us' ? 'US' : 'CN') === mkt;
+  };
+
   /** 某个市场的权限状态 */
   const permState = (mkt: MarketKey): TradePermStatus => tradePerms?.[mkt] ?? 'none';
-
-  /** 该市场是否即开户市场（开户即默认开通） */
-  const isOpenMkt = (mkt: MarketKey) =>
-    (openMkt === 'hk' ? 'HK' : openMkt === 'us' ? 'US' : 'CN') === mkt;
 
   /** 状态文案 —— 对应原型 `stTxt` */
   const stateText = (mkt: MarketKey): string => {
@@ -125,41 +175,41 @@ export function TradePermissionScreen() {
     return { bg: colors.isDark ? '#18223A' : '#F1F3F7', fg: '#98A1B2' };
   };
 
-  /** 申请开通 —— 对应原型 `permApply()` */
-  const apply = (mkt: MarketKey) => {
-    const need = permNeed(openMkt, mkt);
+  /** 申请开通 —— 对应原型 `permApply()`，**走真实后端** */
+  const apply = async (mkt: MarketKey) => {
+    const need = needOf(mkt);
     if (net < need) {
       showToast(`累计净入金不足，还需 ${money(need - net)} 人民币`);
       return;
     }
-    setTradePerm(mkt, 'applying');
-    pushMessage({
-      cat: 'system',
-      title: `${PERM_MKT_NAME[mkt]}交易权限申请已提交`,
-      body: `您的${PERM_MKT_NAME[mkt]}交易权限申请已提交，预计 1 个工作日内完成审核`,
-    });
-    showToast('申请已提交，审核中');
-    /** 演示：3 秒后自动审核通过 —— 对应原型 `setTimeout(..., 3000)` */
-    setTimeout(() => {
-      /**
-       * ⚠️ 必须从 store **实时**读取最新状态（`useAppStore.getState()`），
-       *    不能用闭包里的 `permState`（申请时它还是 `none` ⇒ 永远不会通过审核）。
-       */
-      const latest = useAppStore.getState().account.tradePerms;
-      if (latest?.[mkt] !== 'applying') return;
-      setTradePerm(mkt, 'on');
+    try {
+      const r = await api.account.applyTradePermission(mkt);
+      setTradePerm(mkt, r?.status ?? 'applying');
       pushMessage({
         cat: 'system',
-        title: `${PERM_MKT_NAME[mkt]}交易权限已开通`,
-        body: `您的${PERM_MKT_NAME[mkt]}交易权限已开通，现在可以进行${PERM_MKT_NAME[mkt]}交易`,
+        title: `${PERM_MKT_NAME[mkt]}交易权限申请已提交`,
+        body: `您的${PERM_MKT_NAME[mkt]}交易权限申请已提交，预计 1 个工作日内完成审核`,
       });
-    }, 3000);
+      showToast('申请已提交，审核中');
+      // 刷新后端状态
+      api.account.fetchTradePermissions().then(setRemotePerms).catch(() => {});
+    } catch (e) {
+      const msg = e instanceof api.ApiError ? e.message : '申请失败，请稍后重试';
+      showToast(msg);
+    }
   };
 
-  /** 撤销申请 —— 对应原型 `permCancel()` */
-  const cancel = (mkt: MarketKey) => {
-    setTradePerm(mkt, 'none');
-    showToast('已撤销申请');
+  /** 撤销申请 —— 对应原型 `permCancel()`，**走真实后端** */
+  const cancel = async (mkt: MarketKey) => {
+    try {
+      const r = await api.account.cancelTradePermission(mkt);
+      setTradePerm(mkt, r?.status ?? 'none');
+      showToast('已撤销申请');
+      api.account.fetchTradePermissions().then(setRemotePerms).catch(() => {});
+    } catch (e) {
+      const msg = e instanceof api.ApiError ? e.message : '撤销失败，请稍后重试';
+      showToast(msg);
+    }
   };
 
   /** 演示入金 —— 对应原型 `permDemo()`（模拟入金达标） */
@@ -179,7 +229,8 @@ export function TradePermissionScreen() {
   };
 
   /** 顶部进度条百分比（以最高门槛为 100%） */
-  const barPct = Math.min(100, (net / MAX_NEED) * 100);
+  const maxNeed = remotePerms?.summary?.maxNeed ?? MAX_NEED;
+  const barPct = Math.min(100, (net / maxNeed) * 100);
 
   /** 浅色主题下 `.perm-top` 用墨色文字 */
   const light = colors.heroIsLight;
@@ -266,7 +317,7 @@ export function TradePermissionScreen() {
           const st2 = permState(mkt);
           const pill = statePill(mkt);
           const opened = isOpenMkt(mkt);
-          const need = permNeed(openMkt, mkt);
+          const need = needOf(mkt);
           const ok = opened || net >= need;
           const pct = opened ? 100 : Math.min(100, (net / need) * 100);
           const left = Math.max(0, need - net);

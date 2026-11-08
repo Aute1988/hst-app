@@ -43,6 +43,7 @@ import {
   type Currency,
 } from '../data/funds';
 import { ALL_QUOTES } from '../data/quotes';
+import { useRemoteFunds } from '../hooks/useRemoteData';
 import { fmtMoney } from '../utils/format';
 import type { RootStackParamList } from '../navigation/routes';
 
@@ -65,6 +66,14 @@ export function MyFundsScreen() {
   const insets = useSafeAreaInsets();
   const { colors, fontScale, up, down } = useTheme();
   const [cur, setCur] = useState<Currency>('HKD');
+
+  /**
+   * ⚠️ **后端接入** —— 拉取真实钱包 / 持仓 / 汇率。
+   *
+   * 数据写入静态资金表（`src/api/remoteCache.ts`），
+   * 下面的 `HOLDINGS` / `walletTotal(cur)` **零改动**即拿到真实数据。
+   */
+  useRemoteFunds();
 
   /**
    * 持仓换算 —— 原型 `asTab` 的 `mv` / `pl`

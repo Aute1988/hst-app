@@ -39,6 +39,7 @@ import { MK_IDX, TICKER_CODES, findQuote } from '../data/quotes';
 import { useAppStore } from '../store/useAppStore';
 import { useToast } from '../components/toast';
 import { useMarketClock } from '../hooks/useLiveQuotes';
+import { useRemoteWatchlist } from '../hooks/useRemoteData';
 import { Palette, Search, Trend, Phone, Gear, 自选空状态 } from '../icons/generated';
 import type { RootStackParamList } from '../navigation/routes';
 import type { MarketKey } from '../types/market';
@@ -241,6 +242,11 @@ export function WatchScreen() {
 
   const watchlist = useAppStore((s) => s.watchlist);
   const logged = useAppStore((s) => s.user.logged);
+
+  /**
+   * ⚠️ **后端接入** —— 拉取后端自选列表（未登录时静默跳过）。
+   */
+  useRemoteWatchlist();
 
   /** 交易状态时钟（原型 `data-clock`，每秒跳动） */
   const clock = useMarketClock();

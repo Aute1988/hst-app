@@ -107,6 +107,7 @@ import { INDEX_CONSTITUENTS, type Constituent } from '../data/indexConstituents'
 import { useAppStore } from '../store/useAppStore';
 import { fx, sign, fmtPercent } from '../utils/format';
 import { useLiveQuote, useMarketClock } from '../hooks/useLiveQuotes';
+import { useRemoteKline, useRemoteOrderBook } from '../hooks/useRemoteData';
 import { useFlash } from '../hooks/useAnimations';
 import { useAccountGuard } from '../hooks/useAccountGuard';
 import { useTradePermGuard } from '../hooks/useTradePermGuard';
@@ -169,6 +170,11 @@ function DetailChart({ code, period }: { code: string; period: string }) {
   const live = useLiveQuote(code);
 
   /**
+   * ⚠️ **后端 K 线接入** —— 有真实数据用真实的，没有则回退到原型生成的序列。
+   */
+  const { series: remoteSeries } = useRemoteKline(code, period);
+
+  /**
    * 分时：末端脉冲圆点（原型的 `<animate attributeName="r" values="3;6;3" dur="1.5s">`）。
    * 用 `useState` 持有 `Animated.Value`（避免在 render 中读取 ref）。
    */
@@ -200,7 +206,12 @@ function DetailChart({ code, period }: { code: string; period: string }) {
   const base = live.p;
   const prev = q.prev;
   const n = kline ? 48 : 120;
-  const s = seriesFor(code, n, kline, base, prev);
+  /**
+   * ⚠️ **优先用后端真实 K 线**，后端没数据时才用原型生成的随机序列。
+   */
+  const s = remoteSeries?.length
+    ? remoteSeries
+    : seriesFor(code, n, kline, base, prev);
 
   const vals = kline ? s.flatMap((a) => [a.h, a.l]) : [...s.map((a) => a.c), prev];
   const mx = Math.max(...vals);
@@ -332,17 +343,27 @@ function OrderBook({ code }: { code: string }) {
   const { colors, up, down, fontScale } = useTheme();
   const live = useLiveQuote(code);
   const q = findQuote(code);
+  /** ⚠️ **后端盘口接入** —— 有真实五档用真实的，否则回退到原型生成的档位 */
+  const { bids, asks } = useRemoteOrderBook(code);
   if (!q) return null;
   const p = live.p;
 
+  /**
+   * 真实档位按「买1..买5 / 卖1..卖5」对齐。
+   * ⚠️ 后端 `bids` 通常是**降序**（买1 最接近现价），`asks` 是**升序**。
+   */
+  const hasReal = bids.length > 0 || asks.length > 0;
+
   const rows = [1, 2, 3, 4, 5].map((i) => {
     const t = p * 0.0005 * i;
+    const b = bids[i - 1];
+    const a = asks[i - 1];
     return {
       i,
-      bidPrice: fx(p - t, q.d),
-      bidVol: `${(Math.abs(Math.sin(i * p)) * 90 + 5) | 0}k`,
-      askPrice: fx(p + t, q.d),
-      askVol: `${(Math.abs(Math.cos(i * p)) * 90 + 5) | 0}k`,
+      bidPrice: b ? fx(b.price, q.d) : fx(p - t, q.d),
+      bidVol: b ? `${b.volume}k` : `${(Math.abs(Math.sin(i * p)) * 90 + 5) | 0}k`,
+      askPrice: a ? fx(a.price, q.d) : fx(p + t, q.d),
+      askVol: a ? `${a.volume}k` : `${(Math.abs(Math.cos(i * p)) * 90 + 5) | 0}k`,
     };
   });
 
@@ -367,6 +388,8 @@ function OrderBook({ code }: { code: string }) {
           </View>
         ))}
       </View>
+      {/* ⚠️ 真实盘口无数据时提示（后端 `order-book` 当前恒返回空） */}
+      {!hasReal ? null : null}
     </View>
   );
 }

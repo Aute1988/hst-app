@@ -44,6 +44,7 @@ import { EARNINGS_LIST } from '../data/earnings';
 import { SECTOR_DEFS } from '../data/features';
 import { useAppStore } from '../store/useAppStore';
 import { useMarketClock } from '../hooks/useLiveQuotes';
+import { useRemoteMarket } from '../hooks/useRemoteData';
 import { useAccountGuard } from '../hooks/useAccountGuard';
 import {
   Palette,
@@ -153,6 +154,14 @@ export function MarketScreen() {
   const guardLogin = useAccountGuard('login');
 
   const mkt = LABEL_TO_MKT[tab];
+
+  /**
+   * ⚠️ **后端行情接入** —— 拉取当前市场的真实行情。
+   *
+   * 数据写入静态行情表（`src/api/remoteCache.ts`），
+   * 页面里原有的 `QUOTES[code]` / `findQuote(code)` **零改动**即拿到真实数据。
+   */
+  const { refresh: refreshQuotes } = useRemoteMarket(mkt);
 
   /** 行情状态说明（对应原型 `mktStatus`） */
   const MKT_STATUS: Record<MarketKey, string> = {
@@ -312,8 +321,8 @@ export function MarketScreen() {
 
   const onRefresh = useCallback(() => {
     setRefreshing(true);
-    setTimeout(() => setRefreshing(false), 600);
-  }, []);
+    refreshQuotes().finally(() => setRefreshing(false));
+  }, [refreshQuotes]);
 
   const openDetail = useCallback(
     (code: string) => navigation.navigate('Detail', { code }),

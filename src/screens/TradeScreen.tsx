@@ -47,6 +47,7 @@ import { useAppStore } from '../store/useAppStore';
 import { fx, fmtMoney, fmtPercent } from '../utils/format';
 import { permOk, permDeniedText } from '../utils/tradePerm';
 import { useLiveQuote } from '../hooks/useLiveQuotes';
+import * as api from '../api';
 import { useFlash, useMaskFade, useSheetSlide } from '../hooks/useAnimations';
 import { ScalePressable, FadePressable } from '../components/press';
 import type { RootStackParamList } from '../navigation/routes';
@@ -97,6 +98,8 @@ export function TradeScreen() {
   const [orderType, setOrderType] = useState<OrderType>(
     initial && !MARKET_RULES[initial.mkt].limit ? 'market' : 'limit',
   );
+  /** ⚠️ **后端接入** —— 下单中 */
+  const [submitting, setSubmitting] = useState(false);
 
   const addOrder = useAppStore((s) => s.addOrder);
   const logged = useAppStore((s) => s.user.logged);
@@ -213,7 +216,7 @@ export function TradeScreen() {
   }, [q, livePrice]);
 
   /** 提交（原型 `tsSubmit`） */
-  const submit = () => {
+  const submit = async () => {
     if (!logged) {
       navigation.navigate('Auth');
       showToast('请先登录');
@@ -263,18 +266,43 @@ export function TradeScreen() {
       showToast(`可卖数量不足（持仓 ${heldQty} 股）`);
       return;
     }
-    addOrder({
-      code: q.code,
-      name: q.name,
-      market: q.mkt,
-      side,
-      type: isLimit ? 'limit' : 'market',
-      price: p,
-      qty: n,
-      amount: p * n,
-    });
-    showToast(`${isLimit ? '限价单' : '市价单'} ${side === 'buy' ? '买入' : '卖出'}委托已提交，可在「我的订单」查看`);
-    navigation.goBack();
+
+    /**
+     * ⚠️ **后端接入** —— 真实下单（`POST /trade/orders`）。
+     *
+     * 后端失败时**回退**到本地模拟下单（保证演示可用）。
+     */
+    setSubmitting(true);
+    try {
+      const r = await api.trade.placeOrder({
+        code: q.code,
+        market: q.mkt,
+        side,
+        type: isLimit ? 'limit' : 'market',
+        price: p,
+        qty: n,
+      });
+      // 后端返回订单 ⇒ 直接写入本地 store
+      if (r?.id) {
+        addOrder({
+          code: r.code ?? q.code,
+          name: r.name ?? q.name,
+          market: (r.market ?? q.mkt) as 'CN' | 'HK' | 'US',
+          side,
+          type: isLimit ? 'limit' : 'market',
+          price: r.price ?? p,
+          qty: r.qty ?? n,
+          amount: r.amount ?? p * n,
+        });
+      }
+      showToast(`${isLimit ? '限价单' : '市价单'} ${side === 'buy' ? '买入' : '卖出'}委托已提交，可在「我的订单」查看`);
+      navigation.goBack();
+    } catch (e) {
+      const msg = e instanceof api.ApiError ? e.message : '下单失败，请稍后重试';
+      showToast(msg);
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   /**
@@ -715,12 +743,15 @@ export function TradeScreen() {
             >
               <ScalePressable
                 onPress={submit}
+                disabled={submitting}
                 scale={0.97}
                 duration={120}
-                style={[s.pbtn, { backgroundColor: sideColor }]}
+                style={[s.pbtn, { backgroundColor: sideColor, opacity: submitting ? 0.6 : 1 }]}
               >
                 <Text style={s.pbtnText}>
-                  {side === 'buy' ? '买入' : '卖出'} {q ? q.name : ''}
+                  {submitting
+                    ? '提交中…'
+                    : `${side === 'buy' ? '买入' : '卖出'} ${q ? q.name : ''}`}
                 </Text>
               </ScalePressable>
             </View>

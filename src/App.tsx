@@ -7,11 +7,22 @@ import { IconSemanticsProvider } from './icons/IconContext';
 import { ToastProvider } from './components/toast';
 import { RootNavigator } from './navigation/RootNavigator';
 import { SplashScreen } from './screens/SplashScreen';
+import { useSessionBootstrap } from './hooks/useSession';
 
 /** 状态栏主题跟随应用主题 */
 function ThemedStatusBar() {
   const { isDark } = useTheme();
   return <StatusBar style={isDark ? 'light' : 'dark'} />;
+}
+
+/**
+ * ⚠️ **后端接入** —— 会话引导（恢复 token / 同步资料 / 同步交易权限）。
+ *
+ * 不阻塞启动，网络失败时静默降级。
+ */
+function SessionGate({ children }: { children: React.ReactNode }) {
+  useSessionBootstrap();
+  return <>{children}</>;
 }
 
 export default function App() {
@@ -39,7 +50,9 @@ export default function App() {
           <IconSemanticsProvider>
             <ThemedStatusBar />
             <ToastProvider>
-              <RootNavigator />
+              <SessionGate>
+                <RootNavigator />
+              </SessionGate>
             </ToastProvider>
           </IconSemanticsProvider>
         </ThemeProvider>

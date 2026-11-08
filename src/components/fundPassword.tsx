@@ -15,6 +15,7 @@ import { Sheet, SheetButton } from '../components/sheet';
 import { ScalePressable } from '../components/press';
 import { useToast } from '../components/toast';
 import { 显示密码, 隐藏密码 } from '../icons/generated';
+import * as api from '../api';
 
 /** 资金密码规则：6 位纯数字 */
 export const FUND_PW_LENGTH = 6;
@@ -183,6 +184,8 @@ export function VerifyFundPasswordSheet({
   const [pw, setPw] = useState('');
   const [show, setShow] = useState(false);
   const [error, setError] = useState(false);
+  /** ⚠️ **后端接入** —— 校验中 */
+  const [verifying, setVerifying] = useState(false);
 
   /** 打开时重置表单 */
   const [lastVisible, setLastVisible] = useState(visible);
@@ -195,7 +198,7 @@ export function VerifyFundPasswordSheet({
     }
   }
 
-  const submit = () => {
+  const submit = async () => {
     /**
      * ⚠️ 尚未设置资金密码时 —— 允许直接通过
      *    （老用户升级后没有该字段，不应阻塞提现）。
@@ -205,13 +208,35 @@ export function VerifyFundPasswordSheet({
       onClose();
       return;
     }
-    if (pw !== expected) {
+
+    /**
+     * ⚠️ **后端接入** —— 优先让后端校验资金密码
+     * （`POST /account/fund-password/verify`）。
+     *
+     * 后端不可用时回退到本地比对（离线兜底）。
+     */
+    setVerifying(true);
+    try {
+      const r = await api.account.verifyFundPassword(pw);
+      if (r?.valid) {
+        onSuccess?.();
+        onClose();
+        return;
+      }
       setError(true);
       showToast('资金密码错误');
-      return;
+    } catch {
+      // 后端失败 ⇒ 本地比对
+      if (pw !== expected) {
+        setError(true);
+        showToast('资金密码错误');
+        return;
+      }
+      onSuccess?.();
+      onClose();
+    } finally {
+      setVerifying(false);
     }
-    onSuccess?.();
-    onClose();
   };
 
   return (
@@ -240,7 +265,11 @@ export function VerifyFundPasswordSheet({
         </Text>
       ) : null}
 
-      <SheetButton label="确认提取" disabled={!isValidFundPassword(pw)} onPress={submit} />
+      <SheetButton
+        label={verifying ? '验证中…' : '确认提取'}
+        disabled={!isValidFundPassword(pw) || verifying}
+        onPress={submit}
+      />
     </Sheet>
   );
 }

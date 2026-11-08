@@ -41,6 +41,8 @@ import { SegRow } from '../components/forms';
 import { ScalePressable, ShiftPressable } from '../components/press';
 import { useToast } from '../components/toast';
 import { useAppStore, type OrderItem, type WithdrawStatus } from '../store/useAppStore';
+import { useRemoteOrders } from '../hooks/useRemoteData';
+import * as api from '../api';
 import { fx, fmtMoney } from '../utils/format';
 import type { RootStackParamList } from '../navigation/routes';
 
@@ -155,11 +157,23 @@ export function MyOrdersScreen() {
     return m ? orders.filter((o) => o.status === m) : orders;
   }, [orders, filter, isWithdrawTab]);
 
-  /** 撤单（原型 `odCancel`：仅「已报 / 待审核」可撤） */
-  const handleCancel = (o: OrderItem) => {
+  /**
+   * ⚠️ **后端接入** —— 拉取真实订单 / 提现订单。
+   */
+  const { refresh: refreshOrders } = useRemoteOrders();
+
+  /** 撤单（原型 `odCancel`：仅「已报 / 待审核」可撤）—— **走真实后端** */
+  const handleCancel = async (o: OrderItem) => {
     if (o.status !== 'pending' && o.status !== 'reviewing') return;
-    cancelOrder(o.id);
-    showToast('撤单成功');
+    try {
+      await api.trade.cancelOrder(o.id);
+      cancelOrder(o.id);
+      showToast('撤单成功');
+      refreshOrders();
+    } catch (e) {
+      const msg = e instanceof api.ApiError ? e.message : '撤单失败，请稍后重试';
+      showToast(msg);
+    }
   };
 
   return (

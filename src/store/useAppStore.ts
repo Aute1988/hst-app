@@ -396,11 +396,19 @@ export interface AppState {
   setWatchlist: (codes: string[]) => void;
   isWatched: (code: string) => boolean;
   addOrder: (order: Omit<OrderItem, 'id' | 'createdAt' | 'status'>) => OrderItem;
+  /**
+   * ⚠️ **后端接入** —— 直接覆盖订单列表（来自 `GET /trade/orders`）。
+   */
+  setOrders: (orders: OrderItem[]) => void;
   /** 推进订单状态（待审核 → 待成交 → 已成交） */
   advanceOrder: (id: string) => void;
   cancelOrder: (id: string) => void;
   /** 新增一条提现订单（用户需求 4） */
   addWithdrawOrder: (order: Omit<WithdrawOrderItem, 'id' | 'createdAt' | 'status'>) => WithdrawOrderItem;
+  /**
+   * ⚠️ **后端接入** —— 直接覆盖提现订单列表（来自 `GET /fund/withdrawals`）。
+   */
+  setWithdrawOrders: (orders: WithdrawOrderItem[]) => void;
   /** 推进提现订单状态（待审核 → 已到账） */
   advanceWithdrawOrder: (id: string) => void;
   /** 取消提现订单 */
@@ -527,6 +535,10 @@ export const useAppStore = create<AppState>()(
       isWatched: (code) => get().watchlist.includes(code),
       /** 直接覆盖自选列表 */
       setWatchlist: (codes) => set({ watchlist: codes }),
+      /** ⚠️ **后端接入** —— 直接覆盖订单列表 */
+      setOrders: (orders) => set({ orders }),
+      /** ⚠️ **后端接入** —— 直接覆盖提现订单列表 */
+      setWithdrawOrders: (orders) => set({ withdrawOrders: orders }),
       addOrder: (order) => {
         const item: OrderItem = {
           ...order,

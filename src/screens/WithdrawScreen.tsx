@@ -40,6 +40,8 @@ import {
 import { fmtMoney } from '../utils/format';
 import { useAppStore } from '../store/useAppStore';
 import { VerifyFundPasswordSheet } from '../components/fundPassword';
+import { useToast } from '../components/toast';
+import * as api from '../api';
 import type { RootStackParamList } from '../navigation/routes';
 
 type Nav = NativeStackNavigationProp<RootStackParamList>;
@@ -87,6 +89,7 @@ export function WithdrawScreen() {
   const navigation = useNavigation<Nav>();
   const insets = useSafeAreaInsets();
   const { colors, fontScale, up } = useTheme();
+  const { showToast } = useToast();
 
   const account = useAppStore((s) => s.account);
   const addWithdrawOrder = useAppStore((s) => s.addWithdrawOrder);
@@ -95,6 +98,8 @@ export function WithdrawScreen() {
   const [amount, setAmount] = useState('');
   const [net, setNet] = useState<UsdtNetwork>('TRC20');
   const [address, setAddress] = useState('');
+  /** ⚠️ **后端接入** —— 提交中 */
+  const [submitting, setSubmitting] = useState(false);
 
   /**
    * ⚠️ 用户需求 1：提现需要**输入资金密码**
@@ -146,21 +151,51 @@ export function WithdrawScreen() {
 
   /**
    * 真正提交提现单（用户需求 1：需先通过资金密码验证）
+   *
+   * ⚠️ **后端接入** —— 真实提现（`POST /fund/withdrawals`）。
    */
-  const doSubmit = () => {
+  const doSubmit = async () => {
     const amt = Number(amount) || 0;
-    addWithdrawOrder({
-      currency: cur,
-      amount: amt,
-      fee,
-      method: isUsdt ? 'usdt' : 'bank',
-      network: isUsdt ? net : undefined,
-    });
-    navigation.goBack();
+    setSubmitting(true);
+    try {
+      const r = await api.fund.submitWithdraw({
+        currency: cur,
+        amount: amt,
+        method: isUsdt ? 'usdt' : 'bank',
+        address: isUsdt ? address.trim() : undefined,
+        cardId: !isUsdt ? card?.id : undefined,
+        net: isUsdt ? net : undefined,
+      });
+      addWithdrawOrder({
+        currency: cur,
+        amount: amt,
+        fee: r?.fee ?? fee,
+        method: isUsdt ? 'usdt' : 'bank',
+        network: isUsdt ? net : undefined,
+      });
+      showToast('提取申请已提交，请等待审核');
+      navigation.goBack();
+    } catch (e) {
+      const msg = e instanceof api.ApiError ? e.message : '提交失败，请稍后重试';
+      showToast(msg);
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   /** 点击「确认提取」 —— 先弹资金密码验证 */
   const submit = () => {
+    /**
+     * ⚠️ USDT 链上提现 —— 校验地址格式（TRC20 / ERC20）。
+     */
+    if (isUsdt && !isValidUsdtAddress(address, net)) {
+      showToast(`请输入正确的 ${net} 地址`);
+      return;
+    }
+    if ((Number(amount) || 0) <= 0) {
+      showToast('请输入提现金额');
+      return;
+    }
     setVerifyVisible(true);
   };
 
@@ -404,8 +439,15 @@ export function WithdrawScreen() {
         </FCard>
 
         <PrimaryButton
-          label={isUsdt ? '确认链上提现' : '确认提取'}
+          label={
+            submitting
+              ? '提交中…'
+              : isUsdt
+                ? '确认链上提现'
+                : '确认提取'
+          }
           onPress={submit}
+          disabled={submitting}
         />
       </ScrollView>
 

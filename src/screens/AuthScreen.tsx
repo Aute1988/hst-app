@@ -29,6 +29,9 @@ import { ScalePressable } from '../components/press';
 import { PasswordMeter } from '../components/forms';
 import { useMaskFade, useSheetSlide } from '../hooks/useAnimations';
 import { useKeyboardHeight } from '../hooks/useKeyboardHeight';
+import { useToast } from '../components/toast';
+import { persistTokens } from '../hooks/useSession';
+import * as api from '../api';
 import type { RootStackParamList } from '../navigation/routes';
 
 type Nav = NativeStackNavigationProp<RootStackParamList>;
@@ -77,11 +80,16 @@ export function AuthScreen() {
 
   const setUser = useAppStore((s) => s.setUser);
   const user = useAppStore((s) => s.user);
+  /** ⚠️ **后端接入** —— 错误提示 */
+  const { showToast } = useToast();
 
   const [mode, setMode] = useState<Mode>('password');
   const [org, setOrg] = useState(user.org || '');
   const [email, setEmail] = useState(user.email || '');
   const [phone] = useState(user.phone || '');
+  /** ⚠️ **后端接入** —— 提交中 / 发码中状态 */
+  const [submitting, setSubmitting] = useState(false);
+  const [sending, setSending] = useState(false);
   const [password, setPassword] = useState('');
   const [confirmPw, setConfirmPw] = useState('');
   const [code, setCode] = useState('');
@@ -161,30 +169,87 @@ export function AuthScreen() {
   const maskOpacity = useMaskFade(!closing, 250);
   const slide = useSheetSlide(!closing, 280);
 
-  /** 提交登录 / 注册 */
-  const submit = () => {
-    if (!canSubmit) return;
-    /**
-     * ⚠️ 用户需求：机构码**只在注册时填写**。
-     * ⇒ 登录时不提交 org，避免把已注册的机构码清空。
-     */
-    setUser({
-      logged: true,
-      ...(needOrg ? { org: org.trim().toUpperCase() } : {}),
-      email: email.trim(),
-      phone: phone.trim(),
-    });
-    // 注册成功后直接进入开户流程（PRD：注册 → 自动进入开户）
-    if (mode === 'register') {
-      navigation.replace('OpenAccount');
-      return;
+  /**
+   * 提交登录 / 注册 —— **走真实后端**。
+   *
+   * ⚠️ 后端 `send-code` 在测试环境会返回 `testCode`（明文验证码），
+   *    便于联调；正式环境该字段应移除。
+   */
+  const submit = async () => {
+    if (!canSubmit || submitting) return;
+    setSubmitting(true);
+    try {
+      let res: Awaited<ReturnType<typeof api.auth.loginWithPassword>>;
+      if (mode === 'register') {
+        res = await api.auth.register(
+          email.trim(),
+          password,
+          code.trim(),
+          org.trim().toUpperCase(),
+        );
+      } else if (mode === 'code') {
+        res = await api.auth.loginWithCode(email.trim(), code.trim());
+      } else {
+        res = await api.auth.loginWithPassword(email.trim(), password);
+      }
+
+      const u = res?.user;
+      /**
+       * ⚠️ **后端接入** —— 持久化 token（供下次启动恢复会话）。
+       */
+      if (res?.accessToken) {
+        await persistTokens(res.accessToken, res.refreshToken);
+      }
+      /**
+       * ⚠️ 用户需求：机构码**只在注册时填写**。
+       * ⇒ 登录时不提交 org，避免把已注册的机构码清空。
+       */
+      setUser({
+        logged: true,
+        ...(needOrg ? { org: org.trim().toUpperCase() } : {}),
+        email: u?.email ?? email.trim(),
+        phone: u?.phone ?? phone.trim(),
+        nickname: u?.nickname,
+        avatar: u?.avatar,
+      });
+      // 注册成功后直接进入开户流程（PRD：注册 → 自动进入开户）
+      if (mode === 'register') {
+        navigation.replace('OpenAccount');
+        return;
+      }
+      close();
+    } catch (e) {
+      const msg = e instanceof api.ApiError ? e.message : '网络异常，请稍后重试';
+      showToast(msg);
+    } finally {
+      setSubmitting(false);
     }
-    close();
   };
 
-  const sendCode = () => {
-    if (!orgValid || !emailValid) return;
-    setCountdown(60);
+  /** 发送验证码 —— 走真实后端 */
+  const sendCode = async () => {
+    if (!orgValid || !emailValid || countdown > 0) return;
+    setSending(true);
+    try {
+      const scene = mode === 'register' ? 'register' : 'login';
+      const r = await api.auth.sendCode(email.trim(), scene);
+      setCountdown(r?.resendAfter ?? 60);
+      /**
+       * ⚠️ 后端测试环境直接返回验证码 ⇒ 展示出来便于联调。
+       *    正式环境该字段应为空。
+       */
+      if (r?.testCode) {
+        setCode(r.testCode);
+        showToast(`验证码已发送：${r.testCode}`);
+      } else {
+        showToast('验证码已发送');
+      }
+    } catch (e) {
+      const msg = e instanceof api.ApiError ? e.message : '网络异常，请稍后重试';
+      showToast(msg);
+    } finally {
+      setSending(false);
+    }
   };
 
   const title = mode === 'register' ? '注册账户' : '邮箱登录';
@@ -348,14 +413,19 @@ export function AuthScreen() {
                   { color: colors.t1, fontSize: 14.5 * fontScale },
                 ]}
               />
-              <ScalePressable onPress={sendCode} disabled={countdown > 0} scale={0.9} hitSlop={8}>
+              <ScalePressable
+                onPress={sendCode}
+                disabled={countdown > 0 || sending}
+                scale={0.9}
+                hitSlop={8}
+              >
                 <Text
                   style={{
-                    color: countdown > 0 ? colors.t3 : colors.ac,
+                    color: countdown > 0 || sending ? colors.t3 : colors.ac,
                     fontSize: FONT_SIZE.body * fontScale,
                   }}
                 >
-                  {countdown > 0 ? `${countdown}s` : '获取验证码'}
+                  {sending ? '发送中…' : countdown > 0 ? `${countdown}s` : '获取验证码'}
                 </Text>
               </ScalePressable>
             </View>
@@ -464,14 +534,14 @@ export function AuthScreen() {
           {/* 主按钮 */}
           <ScalePressable
             onPress={submit}
-            disabled={!canSubmit}
+            disabled={!canSubmit || submitting}
             scale={0.97}
             duration={120}
             style={[
               s.primaryBtn,
               {
                 backgroundColor: colors.ac,
-                opacity: canSubmit ? 1 : 0.45,
+                opacity: canSubmit && !submitting ? 1 : 0.45,
                 /**
                  * ⚠️ **必须用 `boxShadow`** —— legacy `shadow*` + `elevation`
                  *    在 Android 上会渲染成系统黑色阴影（用户实测反馈）。
@@ -481,7 +551,11 @@ export function AuthScreen() {
             ]}
           >
             <Text style={[s.primaryText, { color: colors.card }]}>
-              {mode === 'register' ? '注册并登录' : '登录'}
+              {submitting
+                ? '处理中…'
+                : mode === 'register'
+                  ? '注册并登录'
+                  : '登录'}
             </Text>
           </ScalePressable>
 

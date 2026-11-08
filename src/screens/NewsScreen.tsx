@@ -24,6 +24,7 @@ import { cardShadowCss } from '../theme/shadows';
 import { Header, TabBar, HeaderIcon, MailButton, MoreButton } from '../components/ui';
 import { useToast } from '../components/toast';
 import { usePulse, usePodcastProgress, useSlideInTop } from '../hooks/useAnimations';
+import { useRemoteNews } from '../hooks/useRemoteData';
 import { ScalePressable } from '../components/press';
 import { EARNINGS_PREVIEW, EARNINGS_LIST } from '../data/earnings';
 import {
@@ -431,6 +432,10 @@ export function NewsScreen() {
   const { colors, fontScale, cycleTheme, up, headerFg } = useTheme();
   const { showToast } = useToast();
   const [channel, setChannel] = useState('要闻');
+  /**
+   * ⚠️ **后端接入** —— 频道新闻（后端有数据才用，没有保留静态内容）。
+   */
+  const { items: remoteNews } = useRemoteNews(channel);
   /** 7×24 筛选 */
   const [liveFilter, setLiveFilter] = useState<LiveFilter>('全部');
   /** 快讯筛选 */
@@ -570,7 +575,7 @@ export function NewsScreen() {
             </View>
 
             {/* 新闻列表 —— 原型 `.nitem`（同一白底通栏，无卡片框） */}
-            <NewsList items={NEWS} onOpen={openArticle} />
+            <NewsList items={remoteNews.length ? remoteNews : NEWS} onOpen={openArticle} />
           </View>
         )}
 
