@@ -88,8 +88,8 @@ export function DepositScreen() {
   /**
    * ⚠️ **后端接入** —— 真实充值（`POST /fund/deposits`）。
    *
-   * ⚠️ 后端缺 `POST /files/upload` ⇒ 凭证图片暂时无法上传，
-   *    这里先传本地 `file://` URI（后端若忽略该字段则不影响）。
+   * ⚠️ 转账凭证先走 `POST /files/upload` 换成后端 `fileId`，
+   *    再作为 `voucherImageId` 提交。
    */
   const submit = async () => {
     if (belowMin) return;
@@ -103,12 +103,15 @@ export function DepositScreen() {
     }
     setSubmitting(true);
     try {
+      // 1) 上传凭证 → 拿 fileId
+      const up = await api.files.uploadFile(voucher, 'voucher');
+      // 2) 提交充值
       const r = await api.fund.submitDeposit({
         currency: cur,
         amount: amountNum,
         method: isUsdt ? 'usdt' : 'bank',
         network: isUsdt ? net : undefined,
-        voucherImageId: voucher,
+        voucherImageId: up.fileId,
       });
       /**
        * ⚠️ 用户需求 1：提交充值 → 生成一条**充值订单**（初始「审核中」）。

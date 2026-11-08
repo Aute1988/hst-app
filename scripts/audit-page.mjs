@@ -712,6 +712,31 @@ await r.send('Page.navigate', {
 await new Promise((res) => setTimeout(res, 9000));
 
 /**
+ * ⚠️ **等待 RN 侧路由根节点出现** —— bundle 首次编译可能超过 9 秒，
+ *    此时 `document.querySelector('[data-testid="route-X"]')` 为 null，
+ *    抽取结果会是 `{"err":"no root"}` ⇒ 全部文本被误报为「缺失」。
+ *
+ *    故轮询等待根节点就绪（最多 60 秒），再进入抽取。
+ */
+const RN_ROOT_SEL = IS_TAB
+  ? '[data-testid="route-Tabs"]'
+  : `[data-testid="route-${REAL_ROUTE}"]`;
+let rnReady = false;
+for (let i = 0; i < 60; i++) {
+  const ok = await r.evaluate(
+    `!!document.querySelector(${JSON.stringify(RN_ROOT_SEL)})`,
+  );
+  if (ok) {
+    rnReady = true;
+    break;
+  }
+  await new Promise((res) => setTimeout(res, 1000));
+}
+if (!rnReady) {
+  console.error(`⚠️ RN 侧根节点 ${RN_ROOT_SEL} 等待超时（60s）`);
+}
+
+/**
  * ⚠️ 冻结 RN 侧行情跳动 —— 与原型侧的 `REFRESH=false` 对齐。
  *    `?audit=1` 已在模块加载时被 `src/utils/audit.ts` 读取；
  *    这里再显式调一次以防 URL 被路由逻辑吞掉。

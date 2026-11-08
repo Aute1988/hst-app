@@ -1,14 +1,35 @@
 /**
  * 文件上传
  *
- * ⚠️ **后端 api.html 只有 `GET /files/{fileId}`（查询文件信息），
- * 缺 `POST /files/upload`（上传）** ⇒ 上传接口**暂不实现**，
- * 等后端补齐后再接（见 `docs/后端接口需求文档.md` 9.1）。
+ * ## 后端实测（2026-11-09）
  *
- * 期间前端仍可用本地 `file://` URI 占位（见 `utils/imagePicker.ts`）。
+ * `POST /files/upload` **可用**，与文档 9.1 完全一致：
+ *
+ * ```
+ * POST /files/upload
+ * Content-Type: multipart/form-data
+ *
+ * fields:
+ *   file   (binary)   必填   ← ⚠️ 字段名只认 `file`（`image` / `upload` / `files` 均报 40001）
+ *   scene  (string)   可选   ← `idFront` | `idBack` | `voucher` | `avatar`（缺省也返回成功）
+ *
+ * → {
+ *   "code": 0,
+ *   "data": {
+ *     "fileId": "OSS_00000028",
+ *     "url": "http://159.75.129.77:89/storage/upload/xxx.png",
+ *     "width": 1, "height": 1, "size": 70, "mimeType": "image/png"
+ *   }
+ * }
+ * ```
+ *
+ * ⚠️ 返回的 `url` 是**绝对地址**（含 IP），`fileUrl()` 不需要再补 base。
  */
-import { get } from './client';
+import { get, postForm } from './client';
 import type { ApiFileInfo } from './types';
+
+/** 上传场景 */
+export type UploadScene = 'idFront' | 'idBack' | 'voucher' | 'avatar';
 
 /**
  * 查询文件信息。
@@ -31,14 +52,45 @@ export function fileUrl(fileId: string, base: string): string {
 }
 
 /**
- * ⚠️ **待后端补齐上传接口后启用**
+ * 上传文件。
  *
- * 期望签名（见文档 9.1）：
- * ```
- * POST /files/upload
- * Content-Type: multipart/form-data
- * fields: file (binary), scene ('idFront' | 'idBack' | 'voucher' | 'avatar')
- * → { fileId, url, width, height, size, mimeType }
- * ```
+ * @param uri 本地文件 URI（`file://` / `content://` / `data:`）
+ * @param scene 上传场景
+ * @param mimeType MIME 类型（可从 `expo-file-system` 推断）
  */
-export const UPLOAD_SUPPORTED = false;
+export async function uploadFile(
+  uri: string,
+  scene: UploadScene = 'voucher',
+  mimeType = 'image/jpeg',
+): Promise<ApiFileInfo> {
+  const form = new FormData();
+  /**
+   * ⚠️ React Native 的 `FormData` 接受 `{ uri, name, type }` 三元组
+   *    （Web 端不接受这种形态 ⇒ Web 用 Blob）。
+   */
+  const isWeb = typeof document !== 'undefined';
+  if (isWeb) {
+    const blob = await (await fetch(uri)).blob();
+    form.append('file', blob, fileNameOf(uri, mimeType));
+  } else {
+    form.append('file', {
+      uri,
+      name: fileNameOf(uri, mimeType),
+      type: mimeType,
+    } as unknown as Blob);
+  }
+  form.append('scene', scene);
+  return postForm<ApiFileInfo>('/files/upload', form);
+}
+
+/** 从 URI 推断文件名 */
+function fileNameOf(uri: string, mimeType: string): string {
+  const clean = uri.split('?')[0];
+  const last = clean.split('/').pop() || '';
+  if (last && /\.[a-z0-9]+$/i.test(last)) return last;
+  const ext = mimeType.split('/')[1] ?? 'jpg';
+  return `upload.${ext}`;
+}
+
+/** 后端是否支持上传（现已支持） */
+export const UPLOAD_SUPPORTED = true;

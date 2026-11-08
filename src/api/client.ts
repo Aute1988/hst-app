@@ -79,6 +79,13 @@ export interface RequestOptions {
   query?: Record<string, string | number | boolean | undefined | null>;
   /** JSON body */
   body?: unknown;
+  /**
+   * **multipart/form-data** body（文件上传）。
+   *
+   * ⚠️ 与 `body` 互斥；同时给出会报错。
+   * ⚠️ 此时**不能**手动设 `Content-Type`（要留给浏览器带 boundary）。
+   */
+  form?: FormData;
   /** 是否需要鉴权（默认 true） */
   auth?: boolean;
   /** 超时（毫秒） */
@@ -113,10 +120,15 @@ export async function request<T>(
     method = 'GET',
     query,
     body,
+    form,
     auth = true,
     timeout = API_TIMEOUT,
     headers: extra,
   } = opts;
+
+  if (body !== undefined && form !== undefined) {
+    throw new ApiError(-1, 'body 与 form 不能同时使用');
+  }
 
   const url = `${API_BASE}${path}${buildQuery(query)}`;
 
@@ -125,6 +137,10 @@ export async function request<T>(
     ...extra,
   };
   if (body !== undefined) headers['Content-Type'] = 'application/json';
+  /**
+   * ⚠️ multipart 的 `Content-Type` 必须由浏览器自动生成（带 boundary），
+   *    手动设置会导致后端解析失败 ⇒ 此处**不设**。
+   */
   if (auth && accessToken) headers[AUTH_HEADER] = `Bearer ${accessToken}`;
 
   const ctrl = new AbortController();
@@ -135,7 +151,7 @@ export async function request<T>(
     res = await fetch(url, {
       method,
       headers,
-      body: body === undefined ? undefined : JSON.stringify(body),
+      body: form !== undefined ? form : body === undefined ? undefined : JSON.stringify(body),
       signal: ctrl.signal,
     });
   } catch (e) {
@@ -184,6 +200,19 @@ export function post<T>(
   opts: Omit<RequestOptions, 'method' | 'body'> = {},
 ) {
   return request<T>(path, { ...opts, method: 'POST', body });
+}
+
+/**
+ * POST —— multipart/form-data（文件上传）。
+ *
+ * ⚠️ **不要**手动设 `Content-Type`，浏览器会自动带 boundary。
+ */
+export function postForm<T>(
+  path: string,
+  form: FormData,
+  opts: Omit<RequestOptions, 'method' | 'body' | 'form'> = {},
+) {
+  return request<T>(path, { ...opts, method: 'POST', form });
 }
 
 /** PUT */

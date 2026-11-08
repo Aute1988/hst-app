@@ -14,6 +14,7 @@ import { useEffect } from 'react';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as api from '../api';
 import { useAppStore } from '../store/useAppStore';
+import { isAuditMode } from '../utils/audit';
 
 /** token 存储 key（与 `api/config.ts` 一致） */
 const TOKEN_KEY = 'hst.token';
@@ -31,6 +32,14 @@ export function useSessionBootstrap(onUnauthorized?: () => void): void {
 
   useEffect(() => {
     let alive = true;
+
+    /**
+     * ⚠️ **审计模式** —— `?audit=1` 时不恢复会话。
+     *
+     * 审计脚本会自行注入「已登录 / 已开户」状态到 localStorage，
+     * 若这里再拉后端资料覆盖，1:1 基线就被污染了。
+     */
+    if (isAuditMode()) return;
 
     // 绑定 401 回调
     api.setUnauthorizedHandler(() => {

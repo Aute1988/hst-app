@@ -26,7 +26,17 @@ import {
   applyRemotePositions,
   applyRemoteWallet,
 } from '../api/remoteCache';
+import { isAuditMode } from '../utils/audit';
 import type { MarketKey } from '../types/market';
+
+/**
+ * ⚠️ **审计模式守卫** —— `?audit=1` 时不拉远程数据。
+ *
+ * 原因：`remoteCache` 会把后端行情**原地覆盖**静态行情表，
+ * 而静态表比原型多（mock 补充标的）⇒ 叠加后与原型完全对不上，
+ * 导致 1:1 审计失真（表现为「RN 多出几十行股票」）。
+ */
+const AUDIT = isAuditMode();
 
 /** 取错误文案 */
 function errMsg(e: unknown): string {
@@ -57,7 +67,10 @@ export function useRemoteMarket(market?: MarketKey): RemoteMarketState {
 
   /** 只负责请求，不 setState */
   const load = useCallback(
-    () => api.market.fetchQuotes(market).then((list) => applyRemoteQuotes(list ?? [])),
+    () =>
+      AUDIT
+        ? Promise.resolve(0)
+        : api.market.fetchQuotes(market).then((list) => applyRemoteQuotes(list ?? [])),
     [market],
   );
 
@@ -122,6 +135,11 @@ export function useRemoteIndices(): {
 
   useEffect(() => {
     let alive = true;
+    if (AUDIT) {
+      return () => {
+        alive = false;
+      };
+    }
     api.market.fetchIndices().then(
       (r) => {
         if (!alive) return;
@@ -164,6 +182,7 @@ export function useRemoteFunds(): RemoteFundsState {
 
   /** 只负责请求，不 setState */
   const load = useCallback(async () => {
+    if (AUDIT) return;
     // 汇率（公开接口，未登录也能拉）
     try {
       const rates = await api.fund.fetchFxRates();
@@ -231,6 +250,7 @@ export function useRemoteOrders(): {
   const alive = useRef(true);
 
   const load = useCallback(async () => {
+    if (AUDIT) return;
     const [orders, withdrawals] = await Promise.all([
       api.trade.fetchOrders({ pageSize: 100 }),
       api.fund.fetchWithdrawals({ pageSize: 100 }),
@@ -291,6 +311,7 @@ export function useRemoteWatchlist(): {
   const alive = useRef(true);
 
   const load = useCallback(async () => {
+    if (AUDIT) return;
     const list = await api.user.fetchWatchlist();
     if (list?.length) useAppStore.getState().setWatchlist(list.map((w) => w.code));
   }, []);
@@ -370,7 +391,7 @@ export function useRemoteKline(
 
   useEffect(() => {
     let alive = true;
-    if (!code) return;
+    if (!code || AUDIT) return;
     api.market
       .fetchKline(code, PERIOD_MAP[period] ?? 'day', period === '分时' ? 120 : 48)
       .then(
@@ -420,7 +441,7 @@ export function useRemoteOrderBook(
 
   useEffect(() => {
     let alive = true;
-    if (!code) return;
+    if (!code || AUDIT) return;
     api.market.fetchOrderBook(code).then(
       (r) => {
         if (!alive) return;
@@ -482,7 +503,7 @@ export function useRemoteNews(
   useEffect(() => {
     let alive = true;
     const ch = CHANNEL_MAP[channel];
-    if (!ch) return;
+    if (!ch || AUDIT) return;
     api.content.fetchNewsList({ channel: ch, pageSize: 20 }).then(
       (r) => {
         if (!alive) return;
@@ -559,7 +580,7 @@ export function useRemote<T>(
 
   useEffect(() => {
     alive.current = true;
-    if (immediate) {
+    if (immediate && !AUDIT) {
       load().then(
         (r) => {
           if (!alive.current) return;

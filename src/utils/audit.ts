@@ -33,6 +33,22 @@ export function isAuditFrozen(): boolean {
   return auditFrozen;
 }
 
+/**
+ * 是否处于「原型 1:1 比对」模式。
+ *
+ * ⚠️ 比 `isAuditFrozen()` 更强 —— 除了冻结随机跳动，
+ *    还要**禁止接入后端远程数据**。
+ *
+ * 原因：`src/api/remoteCache.ts` 会把后端行情**原地覆盖**静态行情表，
+ *    而静态表本身比原型多（RN 有 mock 补充标的），
+ *    再叠加远程数据后，行数 / 价格与原型完全对不上 ⇒ 审计结果失真。
+ *
+ * ⇒ 审计模式下所有 `useRemote*` Hook **不发起请求**。
+ */
+export function isAuditMode(): boolean {
+  return auditFrozen;
+}
+
 /** 设置冻结状态（审计脚本在页面注入后调用） */
 export function setAuditFrozen(v: boolean): void {
   auditFrozen = v;
