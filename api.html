@@ -1,0 +1,873 @@
+<!DOCTYPE html>
+<!-- saved from url=(0033)http://159.75.129.77:88/text.html -->
+<html lang="zh-CN"><head><meta http-equiv="Content-Type" content="text/html; charset=UTF-8">
+    
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>华华盛通 API 完整测试工具 - 全105接口</title>
+    <style>
+        *{margin:0;padding:0;box-sizing:border-box}
+        body{font-family:'Microsoft YaHei',Arial,sans-serif;background:linear-gradient(135deg,#667eea 0%,#764ba2 100%);padding:20px;min-height:100vh}
+        .container{max-width:1600px;margin:0 auto;background:#fff;border-radius:15px;box-shadow:0 20px 60px rgba(0,0,0,.3);overflow:hidden}
+        .header{background:linear-gradient(135deg,#667eea 0%,#764ba2 100%);color:#fff;padding:30px;text-align:center}
+        .header h1{font-size:32px;margin-bottom:10px}
+        .header p{font-size:14px;opacity:.9}
+        .config-section{padding:25px 30px;background:#f8f9fa;border-bottom:2px solid #e9ecef}
+        .config-section h3{margin-bottom:15px;color:#495057;font-size:18px}
+        .config-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:15px}
+        .config-item{display:flex;flex-direction:column}
+        .config-item label{font-weight:bold;margin-bottom:5px;color:#495057;font-size:13px}
+        .config-item input,.config-item select{padding:10px;border:2px solid #dee2e6;border-radius:5px;font-size:13px;font-family:'Courier New',monospace;transition:border-color .3s}
+        .config-item input:focus,.config-item select:focus{outline:none;border-color:#667eea}
+        .module-section{border-bottom:1px solid #e9ecef}
+        .module-header{padding:18px 30px;background:#f8f9fa;cursor:pointer;display:flex;justify-content:space-between;align-items:center;transition:background .3s;user-select:none}
+        .module-header:hover{background:#e9ecef}
+        .module-header h2{font-size:18px;color:#495057;display:flex;align-items:center;gap:10px}
+        .module-icon{font-size:22px}
+        .module-actions{display:flex;gap:10px;align-items:center}
+        .collapse-icon{font-size:18px;transition:transform .3s}
+        .module-header.collapsed .collapse-icon{transform:rotate(-90deg)}
+        .module-content{padding:20px 30px;display:block}
+        .module-content.collapsed{display:none}
+        .api-item{margin-bottom:18px;padding:18px;background:#f8f9fa;border-radius:8px;border-left:4px solid #667eea}
+        .api-header{display:flex;justify-content:space-between;align-items:center;margin-bottom:12px}
+        .api-title{font-weight:bold;color:#495057;font-size:15px}
+        .api-method{padding:4px 12px;border-radius:4px;font-size:12px;font-weight:bold;color:#fff}
+        .method-get{background:#28a745}
+        .method-post{background:#007bff}
+        .method-put{background:#fd7e14}
+        .method-delete{background:#dc3545}
+        .api-path{font-family:'Courier New',monospace;color:#6c757d;font-size:13px;margin-bottom:12px;padding:6px 10px;background:#fff;border-radius:4px;border:1px solid #dee2e6}
+        .params-section{margin-top:8px}
+        .param-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:8px;margin-top:8px}
+        .param-item{display:flex;flex-direction:column}
+        .param-item label{font-size:11px;color:#6c757d;margin-bottom:2px}
+        .param-item input,.param-item select{padding:7px;border:1px solid #dee2e6;border-radius:4px;font-size:12px;font-family:'Courier New',monospace}
+        .btn{padding:8px 16px;border:none;border-radius:5px;cursor:pointer;font-size:13px;font-weight:bold;transition:all .3s;display:inline-flex;align-items:center;gap:5px}
+        .btn-primary{background:#667eea;color:#fff}
+        .btn-primary:hover{background:#5568d3;transform:translateY(-1px);box-shadow:0 3px 6px rgba(102,126,234,.3)}
+        .btn-success{background:#28a745;color:#fff}
+        .btn-success:hover{background:#218838}
+        .btn-sm{padding:5px 10px;font-size:11px}
+        .result-section{margin-top:12px}
+        .result-tabs{display:flex;gap:4px;margin-bottom:8px}
+        .result-tab{padding:6px 12px;background:#e9ecef;border:none;border-radius:4px 4px 0 0;cursor:pointer;font-size:12px;font-weight:bold;transition:all .3s}
+        .result-tab.active{background:#fff;color:#667eea}
+        .result-content{display:none}
+        .result-content.active{display:block}
+        .result-box{padding:12px;background:#fff;border:1px solid #dee2e6;border-radius:4px;max-height:350px;overflow-y:auto;font-family:'Courier New',monospace;font-size:11px;white-space:pre-wrap;word-break:break-all}
+        .result-success{border-left:4px solid #28a745}
+        .result-error{border-left:4px solid #dc3545}
+        .request-info{background:#e7f3ff;padding:12px;border-radius:5px;margin-bottom:8px;border-left:4px solid #007bff;font-size:12px}
+        .request-info-item{margin-bottom:5px;display:flex;gap:8px}
+        .request-info-label{font-weight:bold;color:#495057;min-width:80px}
+        .request-info-value{color:#6c757d;font-family:'Courier New',monospace;word-break:break-all}
+        .code-block{background:#2d2d2d;color:#f8f8f2;padding:12px;border-radius:5px;overflow-x:auto;font-family:'Courier New',monospace;font-size:11px;line-height:1.5}
+        .code-container{position:relative}
+        .copy-btn{position:absolute;top:8px;right:8px;padding:4px 8px;background:rgba(255,255,255,.2);color:#fff;border:none;border-radius:3px;cursor:pointer;font-size:11px}
+        .copy-btn:hover{background:rgba(255,255,255,.3)}
+        .response-time{display:inline-block;padding:2px 6px;background:#28a745;color:#fff;border-radius:3px;font-size:11px;margin-left:8px}
+        .required{color:#dc3545}
+        .path-param{color:#fd7e14;font-weight:bold}
+        .api-count{background:#667eea;color:#fff;padding:2px 8px;border-radius:10px;font-size:12px;margin-left:8px}
+        .global-actions{padding:15px 30px;background:#e9ecef;display:flex;gap:10px;flex-wrap:wrap;align-items:center;border-bottom:2px solid #dee2e6}
+    </style>
+</head>
+<body>
+<div class="container">
+    <div class="header">
+        <h1>🚀 华盛通 API 完整测试工具</h1>
+        <p>覆盖全部 105 个接口 · 支持批量测试 · 请求详情展示 · cURL/AJAX/PHP 代码生成 · 全局测试账号同步</p>
+    </div>
+
+    <div class="config-section">
+        <h3>⚙️ 全局配置（修改后所有接口同步生效）</h3>
+        <div class="config-grid">
+            <div class="config-item">
+                <label>API 基础地址</label>
+                <input type="text" id="baseUrl" value="http://192.168.56.101:91">
+            </div>
+            <div class="config-item">
+                <label>Access Token（登录后自动填充）</label>
+                <input type="text" id="accessToken" placeholder="自动填充">
+            </div>
+            <div class="config-item">
+                <label>测试邮箱（全局同步）</label>
+                <input type="text" id="testEmail" value="test@example.com" oninput="syncEmail()">
+            </div>
+            <div class="config-item">
+                <label>测试密码（全局同步）</label>
+                <input type="password" id="testPassword" value="Test1234" oninput="syncPassword()">
+            </div>
+            <div class="config-item">
+                <label>测试股票代码</label>
+                <input type="text" id="testStockCode" value="sh600519">
+            </div>
+            <div class="config-item">
+                <label>测试市场 (CN/HK/US)</label>
+                <input type="text" id="testMarket" value="CN">
+            </div>
+            <div class="config-item">
+                <label>资金密码（全局同步）</label>
+                <input type="password" id="testFundPwd" value="123456">
+            </div>
+            <div class="config-item">
+                <label>测试币种</label>
+                <input type="text" id="testCurrency" value="CNY">
+            </div>
+        </div>
+    </div>
+
+    <div class="global-actions">
+        <button class="btn btn-success" onclick="testAllModules()">🔥 一键测试全部接口</button>
+        <button class="btn btn-primary" onclick="expandAll()">📂 展开全部模块</button>
+        <button class="btn btn-primary" onclick="collapseAll()">📁 折叠全部模块</button>
+        <span style="margin-left:10px;color:#6c757d;font-size:13px" id="globalStatus">就绪</span>
+    </div>
+
+    <!-- ==================== 1. 认证与用户模块 ==================== -->
+    <div class="module-section">
+        <div class="module-header collapsed" onclick="toggleModule('auth')">
+            <h2><span class="module-icon">🔐</span> 1. 认证与用户模块 <span class="api-count">9 接口</span></h2>
+            <div class="module-actions"><button class="btn btn-success btn-sm" onclick="event.stopPropagation();testModule('auth')">批量测试</button><span class="collapse-icon">▼</span></div>
+        </div>
+        <div class="module-content" id="auth-content">
+            <!-- 1.1 发送验证码 -->
+            <div class="api-item"><div class="api-header"><span class="api-title">1.1 发送邮箱验证码</span><span class="api-method method-post">POST</span></div><div class="api-path">/auth/send-code</div><div class="params-section"><div class="param-grid"><div class="param-item"><label>邮箱 <span class="required">*</span></label><input type="text" class="sync-email" value="test@example.com"></div><div class="param-item"><label>场景 (login/register/resetPassword)</label><input type="text" id="sendCode_scene" value="login"></div></div></div><div style="margin-top:10px"><button class="btn btn-primary" onclick="testApi('POST','/auth/send-code',collectById(['sendCode_scene']).merge({email:getSyncEmail(),scene:val('sendCode_scene')||'login'}),false,'sendCode')">🧪 测试</button></div><div class="result-section" id="result_sendCode" style="display:none"></div></div>
+
+            <!-- 1.2 密码登录 -->
+            <div class="api-item"><div class="api-header"><span class="api-title">1.2 密码登录</span><span class="api-method method-post">POST</span></div><div class="api-path">/auth/login/password</div><div class="params-section"><div class="param-grid"><div class="param-item"><label>邮箱 <span class="required">*</span></label><input type="text" class="sync-email" value="test@example.com"></div><div class="param-item"><label>密码 <span class="required">*</span></label><input type="password" class="sync-password" value="Test1234"></div></div></div><div style="margin-top:10px"><button class="btn btn-primary" onclick="testLogin()">🔑 登录并保存Token</button></div><div class="result-section" id="result_login" style="display:none"></div></div>
+
+            <!-- 1.3 验证码登录 -->
+            <div class="api-item"><div class="api-header"><span class="api-title">1.3 验证码登录</span><span class="api-method method-post">POST</span></div><div class="api-path">/auth/login/code</div><div class="params-section"><div class="param-grid"><div class="param-item"><label>邮箱 <span class="required">*</span></label><input type="text" class="sync-email" value="test@example.com"></div><div class="param-item"><label>验证码 <span class="required">*</span></label><input type="text" id="loginCode_code" placeholder="从发送验证码接口获取"></div></div></div><div style="margin-top:10px"><button class="btn btn-primary" onclick="testApi('POST','/auth/login/code',{email:getSyncEmail(),code:val('loginCode_code')},false,'loginCode')">🧪 测试</button></div><div class="result-section" id="result_loginCode" style="display:none"></div></div>
+
+            <!-- 1.4 注册 -->
+            <div class="api-item"><div class="api-header"><span class="api-title">1.4 用户注册</span><span class="api-method method-post">POST</span></div><div class="api-path">/auth/register</div><div class="params-section"><div class="param-grid"><div class="param-item"><label>邮箱 <span class="required">*</span></label><input type="text" class="sync-email" value="test@example.com"></div><div class="param-item"><label>验证码 <span class="required">*</span></label><input type="text" id="register_code" placeholder="验证码"></div><div class="param-item"><label>密码 <span class="required">*</span></label><input type="password" class="sync-password" value="Test1234"></div><div class="param-item"><label>机构码 <span class="required">*</span> (4~12位)</label><input type="text" id="register_org" value="HST001"></div></div></div><div style="margin-top:10px"><button class="btn btn-primary" onclick="testApi('POST','/auth/register',{email:getSyncEmail(),password:getSyncPassword(),code:val('register_code'),org:val('register_org')},false,'register')">🧪 测试</button></div><div class="result-section" id="result_register" style="display:none"></div></div>
+
+            <!-- 1.5 刷新Token -->
+            <div class="api-item"><div class="api-header"><span class="api-title">1.5 刷新Token</span><span class="api-method method-post">POST</span></div><div class="api-path">/auth/refresh</div><div style="margin-top:10px"><button class="btn btn-primary" onclick="testApi('POST','/auth/refresh',{},true,'refresh')">🧪 测试</button></div><div class="result-section" id="result_refresh" style="display:none"></div></div>
+
+            <!-- 1.6 退出登录 -->
+            <div class="api-item"><div class="api-header"><span class="api-title">1.6 退出登录</span><span class="api-method method-post">POST</span></div><div class="api-path">/auth/logout</div><div style="margin-top:10px"><button class="btn btn-primary" onclick="testApi('POST','/auth/logout',{},true,'logout')">🧪 测试</button></div><div class="result-section" id="result_logout" style="display:none"></div></div>
+
+            <!-- 1.7 获取用户资料 -->
+            <div class="api-item"><div class="api-header"><span class="api-title">1.7 获取用户资料</span><span class="api-method method-get">GET</span></div><div class="api-path">/user/profile</div><div style="margin-top:10px"><button class="btn btn-primary" onclick="testApi('GET','/user/profile',{},true,'profile')">🧪 测试</button></div><div class="result-section" id="result_profile" style="display:none"></div></div>
+
+            <!-- 1.8 修改昵称 -->
+            <div class="api-item"><div class="api-header"><span class="api-title">1.8 修改昵称</span><span class="api-method method-put">PUT</span></div><div class="api-path">/user/profile/nickname</div><div class="params-section"><div class="param-grid"><div class="param-item"><label>昵称 <span class="required">*</span> (1~16字符)</label><input type="text" id="nickname_val" value="测试用户"></div></div></div><div style="margin-top:10px"><button class="btn btn-primary" onclick="testApi('PUT','/user/profile/nickname',{nickname:val('nickname_val')},true,'nickname')">🧪 测试</button></div><div class="result-section" id="result_nickname" style="display:none"></div></div>
+
+            <!-- 1.9 修改头像 -->
+            <div class="api-item"><div class="api-header"><span class="api-title">1.9 修改头像</span><span class="api-method method-put">PUT</span></div><div class="api-path">/user/profile/avatar</div><div class="params-section"><div class="param-grid"><div class="param-item"><label>头像索引 (0~5)</label><input type="number" id="avatar_val" value="0" min="0" max="5"></div></div></div><div style="margin-top:10px"><button class="btn btn-primary" onclick="testApi('PUT','/user/profile/avatar',{avatar:val('avatar_val')},true,'avatar')">🧪 测试</button></div><div class="result-section" id="result_avatar" style="display:none"></div></div>
+        </div>
+    </div>
+
+    <!-- ==================== 2. 行情模块 ==================== -->
+    <div class="module-section">
+        <div class="module-header collapsed" onclick="toggleModule('market')">
+            <h2><span class="module-icon">📊</span> 2. 行情模块 <span class="api-count">19 接口</span></h2>
+            <div class="module-actions"><button class="btn btn-success btn-sm" onclick="event.stopPropagation();testModule('market')">批量测试</button><span class="collapse-icon">▼</span></div>
+        </div>
+        <div class="module-content" id="market-content">
+            <!-- 2.1 行情快照 -->
+            <div class="api-item"><div class="api-header"><span class="api-title">2.1 行情快照</span><span class="api-method method-get">GET</span></div><div class="api-path">/market/quotes</div><div class="params-section"><div class="param-grid"><div class="param-item"><label>市场 (CN/HK/US, 空=全部)</label><input type="text" id="quotes_market" value=""></div><div class="param-item"><label>股票代码 (逗号分隔)</label><input type="text" id="quotes_codes" value=""></div></div></div><div style="margin-top:10px"><button class="btn btn-primary" onclick="testApi('GET','/market/quotes',{market:val('quotes_market'),codes:val('quotes_codes')},false,'quotes')">🧪 测试</button></div><div class="result-section" id="result_quotes" style="display:none"></div></div>
+
+            <!-- 2.2 指数列表 -->
+            <div class="api-item"><div class="api-header"><span class="api-title">2.2 指数列表</span><span class="api-method method-get">GET</span></div><div class="api-path">/market/indices</div><div style="margin-top:10px"><button class="btn btn-primary" onclick="testApi('GET','/market/indices',{},false,'indices')">🧪 测试</button></div><div class="result-section" id="result_indices" style="display:none"></div></div>
+
+            <!-- 2.3 指数成分股 -->
+            <div class="api-item"><div class="api-header"><span class="api-title">2.3 指数成分股</span><span class="api-method method-get">GET</span></div><div class="api-path">/market/indices/<span class="path-param">{code}</span>/constituents</div><div class="params-section"><div class="param-grid"><div class="param-item"><label>指数代码 <span class="required">*</span></label><input type="text" id="constituents_code" value="SH000001"></div></div></div><div style="margin-top:10px"><button class="btn btn-primary" onclick="testApi('GET','/market/indices/'+val('constituents_code')+'/constituents',{},false,'constituents')">🧪 测试</button></div><div class="result-section" id="result_constituents" style="display:none"></div></div>
+
+            <!-- 2.4 K线数据 -->
+            <div class="api-item"><div class="api-header"><span class="api-title">2.4 K线数据</span><span class="api-method method-get">GET</span></div><div class="api-path">/market/kline</div><div class="params-section"><div class="param-grid"><div class="param-item"><label>股票代码 <span class="required">*</span></label><input type="text" id="kline_code" value="sh600519"></div><div class="param-item"><label>周期 (min/day/week/month)</label><input type="text" id="kline_period" value="day"></div><div class="param-item"><label>数量</label><input type="number" id="kline_limit" value="50"></div></div></div><div style="margin-top:10px"><button class="btn btn-primary" onclick="testApi('GET','/market/kline',{code:val('kline_code'),period:val('kline_period'),limit:val('kline_limit')},false,'kline')">🧪 测试</button></div><div class="result-section" id="result_kline" style="display:none"></div></div>
+
+            <!-- 2.5 盘口数据 -->
+            <div class="api-item"><div class="api-header"><span class="api-title">2.5 五档盘口</span><span class="api-method method-get">GET</span></div><div class="api-path">/market/order-book</div><div class="params-section"><div class="param-grid"><div class="param-item"><label>股票代码 <span class="required">*</span></label><input type="text" id="orderbook_code" value="sh600519"></div></div></div><div style="margin-top:10px"><button class="btn btn-primary" onclick="testApi('GET','/market/order-book',{code:val('orderbook_code')},false,'orderbook')">🧪 测试</button></div><div class="result-section" id="result_orderbook" style="display:none"></div></div>
+
+            <!-- 2.6 搜索 -->
+            <div class="api-item"><div class="api-header"><span class="api-title">2.6 搜索标的</span><span class="api-method method-get">GET</span></div><div class="api-path">/market/search</div><div class="params-section"><div class="param-grid"><div class="param-item"><label>关键词 <span class="required">*</span></label><input type="text" id="search_keyword" value="茅台"></div><div class="param-item"><label>市场 (CN/HK/US)</label><input type="text" id="search_market" value=""></div><div class="param-item"><label>数量</label><input type="number" id="search_limit" value="20"></div></div></div><div style="margin-top:10px"><button class="btn btn-primary" onclick="testApi('GET','/market/search',{keyword:val('search_keyword'),market:val('search_market'),limit:val('search_limit')},false,'search')">🧪 测试</button></div><div class="result-section" id="result_search" style="display:none"></div></div>
+
+            <!-- 2.7 涨跌分布 -->
+            <div class="api-item"><div class="api-header"><span class="api-title">2.7 涨跌分布</span><span class="api-method method-get">GET</span></div><div class="api-path">/market/distribution</div><div class="params-section"><div class="param-grid"><div class="param-item"><label>市场 (CN/HK/US)</label><input type="text" id="dist_market" value="CN"></div></div></div><div style="margin-top:10px"><button class="btn btn-primary" onclick="testApi('GET','/market/distribution',{market:val('dist_market')},false,'distribution')">🧪 测试</button></div><div class="result-section" id="result_distribution" style="display:none"></div></div>
+
+            <!-- 2.8 行业板块 -->
+            <div class="api-item"><div class="api-header"><span class="api-title">2.8 行业板块列表</span><span class="api-method method-get">GET</span></div><div class="api-path">/market/sectors</div><div style="margin-top:10px"><button class="btn btn-primary" onclick="testApi('GET','/market/sectors',{},false,'sectors')">🧪 测试</button></div><div class="result-section" id="result_sectors" style="display:none"></div></div>
+
+            <!-- 2.9 板块详情 -->
+            <div class="api-item"><div class="api-header"><span class="api-title">2.9 行业板块详情</span><span class="api-method method-get">GET</span></div><div class="api-path">/market/sectors/<span class="path-param">{name}</span>/detail</div><div class="params-section"><div class="param-grid"><div class="param-item"><label>板块名称 <span class="required">*</span></label><input type="text" id="sector_name" value="半导体"></div></div></div><div style="margin-top:10px"><button class="btn btn-primary" onclick="testApi('GET','/market/sectors/'+encodeURIComponent(val('sector_name'))+'/detail',{},false,'sectorDetail')">🧪 测试</button></div><div class="result-section" id="result_sectorDetail" style="display:none"></div></div>
+
+            <!-- 2.10 榜单 -->
+            <div class="api-item"><div class="api-header"><span class="api-title">2.10 排行榜</span><span class="api-method method-get">GET</span></div><div class="api-path">/market/rank</div><div class="params-section"><div class="param-grid"><div class="param-item"><label>类型 (gain/loss/amount/turnover)</label><input type="text" id="rank_type" value="gain"></div><div class="param-item"><label>市场 (ALL/CN/HK/US)</label><input type="text" id="rank_market" value="all"></div><div class="param-item"><label>页码</label><input type="number" id="rank_page" value="1"></div><div class="param-item"><label>每页数量</label><input type="number" id="rank_pageSize" value="20"></div></div></div><div style="margin-top:10px"><button class="btn btn-primary" onclick="testApi('GET','/market/rank',{type:val('rank_type'),market:val('rank_market'),page:val('rank_page'),pageSize:val('rank_pageSize')},false,'rank')">🧪 测试</button></div><div class="result-section" id="result_rank" style="display:none"></div></div>
+
+            <!-- 2.11 资金流向 -->
+            <div class="api-item"><div class="api-header"><span class="api-title">2.11 大盘资金流向</span><span class="api-method method-get">GET</span></div><div class="api-path">/market/fund-flow</div><div class="params-section"><div class="param-grid"><div class="param-item"><label>市场 (CN/HK/US)</label><input type="text" id="flow_market" value="CN"></div></div></div><div style="margin-top:10px"><button class="btn btn-primary" onclick="testApi('GET','/market/fund-flow',{market:val('flow_market')},false,'fundFlow')">🧪 测试</button></div><div class="result-section" id="result_fundFlow" style="display:none"></div></div>
+
+            <!-- 2.12 资金流向排名 -->
+            <div class="api-item"><div class="api-header"><span class="api-title">2.12 资金流向排名</span><span class="api-method method-get">GET</span></div><div class="api-path">/market/fund-flow/ranking</div><div class="params-section"><div class="param-grid"><div class="param-item"><label>类型 (index/stock)</label><input type="text" id="flowRank_type" value="index"></div><div class="param-item"><label>市场 (CN/HK/US)</label><input type="text" id="flowRank_market" value=""></div></div></div><div style="margin-top:10px"><button class="btn btn-primary" onclick="testApi('GET','/market/fund-flow/ranking',{type:val('flowRank_type'),market:val('flowRank_market')},false,'flowRank')">🧪 测试</button></div><div class="result-section" id="result_flowRank" style="display:none"></div></div>
+
+            <!-- 2.13 大宗交易 -->
+            <div class="api-item"><div class="api-header"><span class="api-title">2.13 大宗交易</span><span class="api-method method-get">GET</span></div><div class="api-path">/market/block-trades</div><div class="params-section"><div class="param-grid"><div class="param-item"><label>市场</label><input type="text" id="block_market" value=""></div><div class="param-item"><label>页码</label><input type="number" id="block_page" value="1"></div><div class="param-item"><label>每页数量</label><input type="number" id="block_pageSize" value="20"></div></div></div><div style="margin-top:10px"><button class="btn btn-primary" onclick="testApi('GET','/market/block-trades',{market:val('block_market'),page:val('block_page'),pageSize:val('block_pageSize')},false,'blockTrades')">🧪 测试</button></div><div class="result-section" id="result_blockTrades" style="display:none"></div></div>
+
+            <!-- 2.14 盘前盘后 -->
+            <div class="api-item"><div class="api-header"><span class="api-title">2.14 盘前盘后交易</span><span class="api-method method-get">GET</span></div><div class="api-path">/market/pre-post</div><div class="params-section"><div class="param-grid"><div class="param-item"><label>时段 (pre/post)</label><input type="text" id="prepost_session" value="pre"></div></div></div><div style="margin-top:10px"><button class="btn btn-primary" onclick="testApi('GET','/market/pre-post',{session:val('prepost_session')},false,'prePost')">🧪 测试</button></div><div class="result-section" id="result_prePost" style="display:none"></div></div>
+
+            <!-- 2.15 轮证 -->
+            <div class="api-item"><div class="api-header"><span class="api-title">2.15 轮证(warrants)</span><span class="api-method method-get">GET</span></div><div class="api-path">/market/warrants</div><div class="params-section"><div class="param-grid"><div class="param-item"><label>类型 (bull/bear/call/put)</label><input type="text" id="warrants_type" value="bull"></div><div class="param-item"><label>标的代码</label><input type="text" id="warrants_underlying" value=""></div></div></div><div style="margin-top:10px"><button class="btn btn-primary" onclick="testApi('GET','/market/warrants',{type:val('warrants_type'),underlying:val('warrants_underlying')},false,'warrants')">🧪 测试</button></div><div class="result-section" id="result_warrants" style="display:none"></div></div>
+
+            <!-- 2.16 ADR -->
+            <div class="api-item"><div class="api-header"><span class="api-title">2.16 港股ADR</span><span class="api-method method-get">GET</span></div><div class="api-path">/market/adr</div><div style="margin-top:10px"><button class="btn btn-primary" onclick="testApi('GET','/market/adr',{},false,'adr')">🧪 测试</button></div><div class="result-section" id="result_adr" style="display:none"></div></div>
+
+            <!-- 2.17 OTC -->
+            <div class="api-item"><div class="api-header"><span class="api-title">2.17 OTC市场</span><span class="api-method method-get">GET</span></div><div class="api-path">/market/otc</div><div style="margin-top:10px"><button class="btn btn-primary" onclick="testApi('GET','/market/otc',{},false,'otc')">🧪 测试</button></div><div class="result-section" id="result_otc" style="display:none"></div></div>
+
+            <!-- 2.18 期权 -->
+            <div class="api-item"><div class="api-header"><span class="api-title">2.18 期权榜单</span><span class="api-method method-get">GET</span></div><div class="api-path">/market/options</div><div class="params-section"><div class="param-grid"><div class="param-item"><label>排序 (volume/openInterest/iv)</label><input type="text" id="options_sort" value="volume"></div></div></div><div style="margin-top:10px"><button class="btn btn-primary" onclick="testApi('GET','/market/options',{sort:val('options_sort')},false,'options')">🧪 测试</button></div><div class="result-section" id="result_options" style="display:none"></div></div>
+
+            <!-- 2.19 CCASS -->
+            <div class="api-item"><div class="api-header"><span class="api-title">2.19 CCASS持股</span><span class="api-method method-get">GET</span></div><div class="api-path">/market/ccass/<span class="path-param">{code}</span></div><div class="params-section"><div class="param-grid"><div class="param-item"><label>标的代码 <span class="required">*</span></label><input type="text" id="ccass_code" value="00700"></div></div></div><div style="margin-top:10px"><button class="btn btn-primary" onclick="testApi('GET','/market/ccass/'+val('ccass_code'),{},false,'ccass')">🧪 测试</button></div><div class="result-section" id="result_ccass" style="display:none"></div></div>
+        </div>
+    </div>
+
+    <!-- ==================== 3. 开户与账户模块 ==================== -->
+    <div class="module-section">
+        <div class="module-header collapsed" onclick="toggleModule('account')">
+            <h2><span class="module-icon">🏦</span> 3. 开户与账户模块 <span class="api-count">13 接口</span></h2>
+            <div class="module-actions"><button class="btn btn-success btn-sm" onclick="event.stopPropagation();testModule('account')">批量测试</button><span class="collapse-icon">▼</span></div>
+        </div>
+        <div class="module-content" id="account-content">
+            <!-- 3.1 开户状态 -->
+            <div class="api-item"><div class="api-header"><span class="api-title">3.1 获取开户状态</span><span class="api-method method-get">GET</span></div><div class="api-path">/account/status</div><div style="margin-top:10px"><button class="btn btn-primary" onclick="testApi('GET','/account/status',{},true,'accountStatus')">🧪 测试</button></div><div class="result-section" id="result_accountStatus" style="display:none"></div></div>
+
+            <!-- 3.2 实名认证 -->
+            <div class="api-item"><div class="api-header"><span class="api-title">3.2 提交实名认证</span><span class="api-method method-post">POST</span></div><div class="api-path">/account/identity</div><div class="params-section"><div class="param-grid"><div class="param-item"><label>账户类型 (comprehensive/cn/hk/us)</label><input type="text" id="id_accountType" value="comprehensive"></div><div class="param-item"><label>真实姓名 <span class="required">*</span></label><input type="text" id="id_realName" value="张三"></div><div class="param-item"><label>证件号码 <span class="required">*</span></label><input type="text" id="id_idCard" value="110101199001011234"></div><div class="param-item"><label>证件类型</label><input type="text" id="id_docType" value="居民身份证"></div><div class="param-item"><label>证件正面图片ID <span class="required">*</span></label><input type="text" id="id_idFront" value="img_front_001"></div><div class="param-item"><label>证件反面图片ID <span class="required">*</span></label><input type="text" id="id_idBack" value="img_back_001"></div></div></div><div style="margin-top:10px"><button class="btn btn-primary" onclick="testApi('POST','/account/identity',{accountType:val('id_accountType'),realName:val('id_realName'),idCard:val('id_idCard'),docType:val('id_docType'),idFrontImageId:val('id_idFront'),idBackImageId:val('id_idBack')},true,'identity')">🧪 测试</button></div><div class="result-section" id="result_identity" style="display:none"></div></div>
+
+            <!-- 3.3 绑定银行卡 -->
+            <div class="api-item"><div class="api-header"><span class="api-title">3.3 绑定银行卡</span><span class="api-method method-post">POST</span></div><div class="api-path">/account/bank-cards</div><div class="params-section"><div class="param-grid"><div class="param-item"><label>持卡人 <span class="required">*</span></label><input type="text" id="card_holder" value="张三"></div><div class="param-item"><label>银行名称 <span class="required">*</span></label><input type="text" id="card_bank" value="中国银行"></div><div class="param-item"><label>支行</label><input type="text" id="card_branch" value="北京分行"></div><div class="param-item"><label>卡号 <span class="required">*</span></label><input type="text" id="card_cardNo" value="6222000000001234"></div></div></div><div style="margin-top:10px"><button class="btn btn-primary" onclick="testApi('POST','/account/bank-cards',{holder:val('card_holder'),bank:val('card_bank'),branch:val('card_branch'),cardNo:val('card_cardNo')},true,'bindCard')">🧪 测试</button></div><div class="result-section" id="result_bindCard" style="display:none"></div></div>
+
+            <!-- 3.4 银行卡列表 -->
+            <div class="api-item"><div class="api-header"><span class="api-title">3.4 银行卡列表</span><span class="api-method method-get">GET</span></div><div class="api-path">/account/bank-cards</div><div style="margin-top:10px"><button class="btn btn-primary" onclick="testApi('GET','/account/bank-cards',{},true,'cards')">🧪 测试</button></div><div class="result-section" id="result_cards" style="display:none"></div></div>
+
+            <!-- 3.5 删除银行卡 -->
+            <div class="api-item"><div class="api-header"><span class="api-title">3.5 删除银行卡</span><span class="api-method method-delete">DELETE</span></div><div class="api-path">/account/bank-cards/<span class="path-param">{id}</span></div><div class="params-section"><div class="param-grid"><div class="param-item"><label>卡ID <span class="required">*</span></label><input type="text" id="delCard_id" value="1"></div></div></div><div style="margin-top:10px"><button class="btn btn-primary" onclick="testApi('DELETE','/account/bank-cards/'+val('delCard_id'),{},true,'delCard')">🧪 测试</button></div><div class="result-section" id="result_delCard" style="display:none"></div></div>
+
+            <!-- 3.6 设为默认卡 -->
+            <div class="api-item"><div class="api-header"><span class="api-title">3.6 设为默认银行卡</span><span class="api-method method-put">PUT</span></div><div class="api-path">/account/bank-cards/<span class="path-param">{id}</span>/default</div><div class="params-section"><div class="param-grid"><div class="param-item"><label>卡ID <span class="required">*</span></label><input type="text" id="defCard_id" value="1"></div></div></div><div style="margin-top:10px"><button class="btn btn-primary" onclick="testApi('PUT','/account/bank-cards/'+val('defCard_id')+'/default',{},true,'defCard')">🧪 测试</button></div><div class="result-section" id="result_defCard" style="display:none"></div></div>
+
+            <!-- 3.7 风险测评 -->
+            <div class="api-item"><div class="api-header"><span class="api-title">3.7 风险测评+设置资金密码</span><span class="api-method method-post">POST</span></div><div class="api-path">/account/risk-assessment</div><div class="params-section"><div class="param-grid"><div class="param-item"><label>答案1 (A/B/C/D)</label><input type="text" id="risk_a1" value="B"></div><div class="param-item"><label>答案2 (A/B/C/D)</label><input type="text" id="risk_a2" value="A"></div><div class="param-item"><label>答案3 (A/B/C/D)</label><input type="text" id="risk_a3" value="B"></div><div class="param-item"><label>资金密码 <span class="required">*</span> (6位数字)</label><input type="password" class="sync-fundpwd" value="123456"></div></div></div><div style="margin-top:10px"><button class="btn btn-primary" onclick="testApi('POST','/account/risk-assessment',{answers:[val('risk_a1'),val('risk_a2'),val('risk_a3')],fundPassword:getSyncFundPwd()},true,'risk')">🧪 测试</button></div><div class="result-section" id="result_risk" style="display:none"></div></div>
+
+            <!-- 3.8 设置资金密码 -->
+            <div class="api-item"><div class="api-header"><span class="api-title">3.8 设置/修改资金密码</span><span class="api-method method-put">PUT</span></div><div class="api-path">/account/fund-password</div><div class="params-section"><div class="param-grid"><div class="param-item"><label>原密码 (首次可空)</label><input type="password" id="fp_old" value=""></div><div class="param-item"><label>新密码 <span class="required">*</span> (6位数字)</label><input type="password" class="sync-fundpwd" value="123456"></div></div></div><div style="margin-top:10px"><button class="btn btn-primary" onclick="testApi('PUT','/account/fund-password',{oldPassword:val('fp_old'),newPassword:getSyncFundPwd()},true,'fundPwd')">🧪 测试</button></div><div class="result-section" id="result_fundPwd" style="display:none"></div></div>
+
+            <!-- 3.9 校验资金密码 -->
+            <div class="api-item"><div class="api-header"><span class="api-title">3.9 校验资金密码</span><span class="api-method method-post">POST</span></div><div class="api-path">/account/fund-password/verify</div><div class="params-section"><div class="param-grid"><div class="param-item"><label>密码 <span class="required">*</span></label><input type="password" class="sync-fundpwd" value="123456"></div></div></div><div style="margin-top:10px"><button class="btn btn-primary" onclick="testApi('POST','/account/fund-password/verify',{password:getSyncFundPwd()},true,'verifyFundPwd')">🧪 测试</button></div><div class="result-section" id="result_verifyFundPwd" style="display:none"></div></div>
+
+            <!-- 3.10 USDT地址列表 -->
+            <div class="api-item"><div class="api-header"><span class="api-title">3.10 USDT地址列表</span><span class="api-method method-get">GET</span></div><div class="api-path">/account/usdt-addresses</div><div style="margin-top:10px"><button class="btn btn-primary" onclick="testApi('GET','/account/usdt-addresses',{},true,'usdtList')">🧪 测试</button></div><div class="result-section" id="result_usdtList" style="display:none"></div></div>
+
+            <!-- 3.11 新增USDT地址 -->
+            <div class="api-item"><div class="api-header"><span class="api-title">3.11 新增USDT地址</span><span class="api-method method-post">POST</span></div><div class="api-path">/account/usdt-addresses</div><div class="params-section"><div class="param-grid"><div class="param-item"><label>网络 (TRC20/ERC20) <span class="required">*</span></label><input type="text" id="usdt_net" value="TRC20"></div><div class="param-item"><label>地址 <span class="required">*</span></label><input type="text" id="usdt_addr" value="TN2Y1aFZgMq7LhsWbGq9eFGkRkz3XVcJe"></div><div class="param-item"><label>备注</label><input type="text" id="usdt_remark" value="我的TRC20钱包"></div></div></div><div style="margin-top:10px"><button class="btn btn-primary" onclick="testApi('POST','/account/usdt-addresses',{net:val('usdt_net'),addr:val('usdt_addr'),remark:val('usdt_remark')},true,'usdtAdd')">🧪 测试</button></div><div class="result-section" id="result_usdtAdd" style="display:none"></div></div>
+
+            <!-- 3.12 删除USDT地址 -->
+            <div class="api-item"><div class="api-header"><span class="api-title">3.12 删除USDT地址</span><span class="api-method method-delete">DELETE</span></div><div class="api-path">/account/usdt-addresses/<span class="path-param">{id}</span></div><div class="params-section"><div class="param-grid"><div class="param-item"><label>地址ID <span class="required">*</span></label><input type="text" id="delUsdt_id" value="1"></div></div></div><div style="margin-top:10px"><button class="btn btn-primary" onclick="testApi('DELETE','/account/usdt-addresses/'+val('delUsdt_id'),{},true,'delUsdt')">🧪 测试</button></div><div class="result-section" id="result_delUsdt" style="display:none"></div></div>
+
+            <!-- 3.13 USDT设默认 -->
+            <div class="api-item"><div class="api-header"><span class="api-title">3.13 USDT设为默认</span><span class="api-method method-put">PUT</span></div><div class="api-path">/account/usdt-addresses/<span class="path-param">{id}</span>/default</div><div class="params-section"><div class="param-grid"><div class="param-item"><label>地址ID <span class="required">*</span></label><input type="text" id="defUsdt_id" value="1"></div></div></div><div style="margin-top:10px"><button class="btn btn-primary" onclick="testApi('PUT','/account/usdt-addresses/'+val('defUsdt_id')+'/default',{},true,'defUsdt')">🧪 测试</button></div><div class="result-section" id="result_defUsdt" style="display:none"></div></div>
+        </div>
+    </div>
+
+    <!-- ==================== 4. 资金模块 ==================== -->
+    <div class="module-section">
+        <div class="module-header" onclick="toggleModule('fund')">
+            <h2><span class="module-icon">💰</span> 4. 资金与出入金模块 <span class="api-count">14 接口</span></h2>
+            <div class="module-actions"><button class="btn btn-success btn-sm" onclick="event.stopPropagation();testModule('fund')">批量测试</button><span class="collapse-icon">▼</span></div>
+        </div>
+        <div class="module-content collapsed" id="fund-content">
+            <!-- 4.1 钱包列表 -->
+            <div class="api-item"><div class="api-header"><span class="api-title">4.1 钱包列表</span><span class="api-method method-get">GET</span></div><div class="api-path">/fund/wallet</div><div style="margin-top:10px"><button class="btn btn-primary" onclick="testApi('GET','/fund/wallet',{},true,'wallet')">🧪 测试</button></div><div class="result-section" id="result_wallet" style="display:none"></div></div>
+
+            <!-- 4.2 汇率 -->
+            <div class="api-item"><div class="api-header"><span class="api-title">4.2 外汇汇率</span><span class="api-method method-get">GET</span></div><div class="api-path">/fund/fx-rates</div><div style="margin-top:10px"><button class="btn btn-primary" onclick="testApi('GET','/fund/fx-rates',{},true,'fxRates')">🧪 测试</button></div><div class="result-section" id="result_fxRates" style="display:none"></div></div>
+
+            <!-- 4.3 持仓 -->
+            <div class="api-item"><div class="api-header"><span class="api-title">4.3 持仓查询</span><span class="api-method method-get">GET</span></div><div class="api-path">/fund/positions</div><div style="margin-top:10px"><button class="btn btn-primary" onclick="testApi('GET','/fund/positions',{},true,'positions')">🧪 测试</button></div><div class="result-section" id="result_positions" style="display:none"></div></div>
+
+            <!-- 4.4 充值渠道 -->
+            <div class="api-item"><div class="api-header"><span class="api-title">4.4 充值渠道</span><span class="api-method method-get">GET</span></div><div class="api-path">/fund/deposit-channels</div><div style="margin-top:10px"><button class="btn btn-primary" onclick="testApi('GET','/fund/deposit-channels',{},true,'depChannels')">🧪 测试</button></div><div class="result-section" id="result_depChannels" style="display:none"></div></div>
+
+            <!-- 4.5 USDT充值配置 -->
+            <div class="api-item"><div class="api-header"><span class="api-title">4.5 USDT充值配置</span><span class="api-method method-get">GET</span></div><div class="api-path">/fund/usdt-deposit-config</div><div class="params-section"><div class="param-grid"><div class="param-item"><label>网络 (TRC20/ERC20)</label><input type="text" id="usdtCfg_network" value="TRC20"></div></div></div><div style="margin-top:10px"><button class="btn btn-primary" onclick="testApi('GET','/fund/usdt-deposit-config',{network:val('usdtCfg_network')},true,'usdtCfg')">🧪 测试</button></div><div class="result-section" id="result_usdtCfg" style="display:none"></div></div>
+
+            <!-- 4.6 创建充值 -->
+            <div class="api-item"><div class="api-header"><span class="api-title">4.6 创建充值</span><span class="api-method method-post">POST</span></div><div class="api-path">/fund/deposits</div><div class="params-section"><div class="param-grid"><div class="param-item"><label>币种 (HKD/USD/USDT) <span class="required">*</span></label><input type="text" id="dep_currency" value="HKD"></div><div class="param-item"><label>金额 <span class="required">*</span></label><input type="number" id="dep_amount" value="10000" step="0.01"></div></div></div><div style="margin-top:10px"><button class="btn btn-primary" onclick="testApi('POST','/fund/deposits',{currency:val('dep_currency'),amount:val('dep_amount')},true,'createDep')">🧪 测试</button></div><div class="result-section" id="result_createDep" style="display:none"></div></div>
+
+            <!-- 4.7 充值列表 -->
+            <div class="api-item"><div class="api-header"><span class="api-title">4.7 充值记录</span><span class="api-method method-get">GET</span></div><div class="api-path">/fund/deposits</div><div style="margin-top:10px"><button class="btn btn-primary" onclick="testApi('GET','/fund/deposits',{},true,'deps')">🧪 测试</button></div><div class="result-section" id="result_deps" style="display:none"></div></div>
+
+            <!-- 4.8 创建提现 -->
+            <div class="api-item"><div class="api-header"><span class="api-title">4.8 创建提现</span><span class="api-method method-post">POST</span></div><div class="api-path">/fund/withdrawals</div><div class="params-section"><div class="param-grid"><div class="param-item"><label>币种 (HKD/USD/CNY/USDT) <span class="required">*</span></label><input type="text" id="wd_currency" value="HKD"></div><div class="param-item"><label>金额 <span class="required">*</span></label><input type="number" id="wd_amount" value="1000" step="0.01"></div><div class="param-item"><label>资金密码 <span class="required">*</span></label><input type="password" class="sync-fundpwd" value="123456"></div><div class="param-item"><label>银行名称(法币必填)</label><input type="text" id="wd_bankName" value="中国银行"></div><div class="param-item"><label>银行卡号(法币必填)</label><input type="text" id="wd_bankNo" value="6222000000001234"></div><div class="param-item"><label>持卡人(法币必填)</label><input type="text" id="wd_holder" value="张三"></div><div class="param-item"><label>网络(USDT必填 TRC20/ERC20)</label><input type="text" id="wd_network" value="TRC20"></div><div class="param-item"><label>提币地址(USDT必填)</label><input type="text" id="wd_address" value=""></div></div></div><div style="margin-top:10px"><button class="btn btn-primary" onclick="testApi('POST','/fund/withdrawals',{currency:val('wd_currency'),amount:val('wd_amount'),fundPassword:getSyncFundPwd(),bankName:val('wd_bankName'),bankAccount:val('wd_bankNo'),holder:val('wd_holder'),network:val('wd_network'),address:val('wd_address')},true,'createWd')">🧪 测试</button></div><div class="result-section" id="result_createWd" style="display:none"></div></div>
+
+            <!-- 4.9 提现列表 -->
+            <div class="api-item"><div class="api-header"><span class="api-title">4.9 提现记录</span><span class="api-method method-get">GET</span></div><div class="api-path">/fund/withdrawals</div><div style="margin-top:10px"><button class="btn btn-primary" onclick="testApi('GET','/fund/withdrawals',{},true,'wds')">🧪 测试</button></div><div class="result-section" id="result_wds" style="display:none"></div></div>
+
+            <!-- 4.10 取消提现 -->
+            <div class="api-item"><div class="api-header"><span class="api-title">4.10 取消提现</span><span class="api-method method-post">POST</span></div><div class="api-path">/fund/withdrawals/<span class="path-param">{id}</span>/cancel</div><div class="params-section"><div class="param-grid"><div class="param-item"><label>提现单ID <span class="required">*</span></label><input type="text" id="cancelWd_id" value="1"></div></div></div><div style="margin-top:10px"><button class="btn btn-primary" onclick="testApi('POST','/fund/withdrawals/'+val('cancelWd_id')+'/cancel',{},true,'cancelWd')">🧪 测试</button></div><div class="result-section" id="result_cancelWd" style="display:none"></div></div>
+
+            <!-- 4.11 资金流水 -->
+            <div class="api-item"><div class="api-header"><span class="api-title">4.11 资金流水查询</span><span class="api-method method-get">GET</span></div><div class="api-path">/fund/records</div><div class="params-section"><div class="param-grid"><div class="param-item"><label>类型 (DEPOSIT/WITHDRAW/空=全部)</label><input type="text" id="rec_type" value=""></div></div></div><div style="margin-top:10px"><button class="btn btn-primary" onclick="testApi('GET','/fund/records',{type:val('rec_type')},true,'records')">🧪 测试</button></div><div class="result-section" id="result_records" style="display:none"></div></div>
+
+            <!-- 4.12 兑换 -->
+            <div class="api-item"><div class="api-header"><span class="api-title">4.12 创建兑换</span><span class="api-method method-post">POST</span></div><div class="api-path">/fund/exchanges</div><div class="params-section"><div class="param-grid"><div class="param-item"><label>源币种 <span class="required">*</span> (HKD/USD/CNY/USDT)</label><input type="text" id="ex_from" value="USD"></div><div class="param-item"><label>目标币种 <span class="required">*</span></label><input type="text" id="ex_to" value="HKD"></div><div class="param-item"><label>金额 <span class="required">*</span></label><input type="number" id="ex_amount" value="1000" step="0.01"></div></div></div><div style="margin-top:10px"><button class="btn btn-primary" onclick="testApi('POST','/fund/exchanges',{from:val('ex_from'),to:val('ex_to'),amount:val('ex_amount')},true,'createEx')">🧪 测试</button></div><div class="result-section" id="result_createEx" style="display:none"></div></div>
+
+            <!-- 4.13 兑换列表 -->
+            <div class="api-item"><div class="api-header"><span class="api-title">4.13 兑换记录</span><span class="api-method method-get">GET</span></div><div class="api-path">/fund/exchanges</div><div style="margin-top:10px"><button class="btn btn-primary" onclick="testApi('GET','/fund/exchanges',{},true,'exs')">🧪 测试</button></div><div class="result-section" id="result_exs" style="display:none"></div></div>
+
+            <!-- 4.14 费率 -->
+            <div class="api-item"><div class="api-header"><span class="api-title">4.14 手续费查询</span><span class="api-method method-get">GET</span></div><div class="api-path">/fund/fees</div><div style="margin-top:10px"><button class="btn btn-primary" onclick="testApi('GET','/fund/fees',{},true,'fees')">🧪 测试</button></div><div class="result-section" id="result_fees" style="display:none"></div></div>
+        </div>
+    </div>
+
+    <!-- ==================== 5. 交易模块 ==================== -->
+    <div class="module-section">
+        <div class="module-header" onclick="toggleModule('trade')">
+            <h2><span class="module-icon">📈</span> 5. 交易模块 <span class="api-count">6 接口</span></h2>
+            <div class="module-actions"><button class="btn btn-success btn-sm" onclick="event.stopPropagation();testModule('trade')">批量测试</button><span class="collapse-icon">▼</span></div>
+        </div>
+        <div class="module-content collapsed" id="trade-content">
+            <!-- 5.1 交易规则 -->
+            <div class="api-item"><div class="api-header"><span class="api-title">5.1 交易规则</span><span class="api-method method-get">GET</span></div><div class="api-path">/trade/rules</div><div style="margin-top:10px"><button class="btn btn-primary" onclick="testApi('GET','/trade/rules',{},true,'rules')">🧪 测试</button></div><div class="result-section" id="result_rules" style="display:none"></div></div>
+
+            <!-- 5.2 创建订单 -->
+            <div class="api-item"><div class="api-header"><span class="api-title">5.2 创建订单</span><span class="api-method method-post">POST</span></div><div class="api-path">/trade/orders</div><div class="params-section"><div class="param-grid"><div class="param-item"><label>股票代码 <span class="required">*</span></label><input type="text" id="ord_code" value="sh600519"></div><div class="param-item"><label>市场 (CN/HK/US) <span class="required">*</span></label><input type="text" id="ord_market" value="CN"></div><div class="param-item"><label>方向 (buy/sell) <span class="required">*</span></label><input type="text" id="ord_side" value="buy"></div><div class="param-item"><label>类型 (limit/market)</label><input type="text" id="ord_type" value="limit"></div><div class="param-item"><label>价格 <span class="required">*</span></label><input type="number" id="ord_price" value="1800" step="0.01"></div><div class="param-item"><label>数量 <span class="required">*</span></label><input type="number" id="ord_qty" value="100"></div></div></div><div style="margin-top:10px"><button class="btn btn-primary" onclick="testApi('POST','/trade/orders',{code:val('ord_code'),market:val('ord_market'),side:val('ord_side'),type:val('ord_type'),price:val('ord_price'),qty:val('ord_qty')},true,'createOrd')">🧪 测试</button></div><div class="result-section" id="result_createOrd" style="display:none"></div></div>
+
+            <!-- 5.3 订单列表 -->
+            <div class="api-item"><div class="api-header"><span class="api-title">5.3 订单列表</span><span class="api-method method-get">GET</span></div><div class="api-path">/trade/orders</div><div class="params-section"><div class="param-grid"><div class="param-item"><label>状态 (open/filled/cancelled)</label><input type="text" id="ords_status" value=""></div><div class="param-item"><label>市场 (CN/HK/US)</label><input type="text" id="ords_market" value=""></div><div class="param-item"><label>页码</label><input type="number" id="ords_page" value="1"></div><div class="param-item"><label>每页数量</label><input type="number" id="ords_pageSize" value="20"></div></div></div><div style="margin-top:10px"><button class="btn btn-primary" onclick="testApi('GET','/trade/orders',{status:val('ords_status'),market:val('ords_market'),page:val('ords_page'),pageSize:val('ords_pageSize')},true,'ords')">🧪 测试</button></div><div class="result-section" id="result_ords" style="display:none"></div></div>
+
+            <!-- 5.4 订单计算 -->
+            <div class="api-item"><div class="api-header"><span class="api-title">5.4 订单计算</span><span class="api-method method-get">GET</span></div><div class="api-path">/trade/orders/calc</div><div class="params-section"><div class="param-grid"><div class="param-item"><label>股票代码 <span class="required">*</span></label><input type="text" id="calc_code" value="sh600519"></div><div class="param-item"><label>方向 (buy/sell) <span class="required">*</span></label><input type="text" id="calc_side" value="buy"></div><div class="param-item"><label>市场 (CN/HK/US) <span class="required">*</span></label><input type="text" id="calc_market" value="CN"></div><div class="param-item"><label>价格 (0=用实时价)</label><input type="number" id="calc_price" value="0" step="0.01"></div></div></div><div style="margin-top:10px"><button class="btn btn-primary" onclick="testApi('GET','/trade/orders/calc',{code:val('calc_code'),side:val('calc_side'),market:val('calc_market'),price:val('calc_price')},true,'calc')">🧪 测试</button></div><div class="result-section" id="result_calc" style="display:none"></div></div>
+
+            <!-- 5.5 取消订单 -->
+            <div class="api-item"><div class="api-header"><span class="api-title">5.5 取消订单</span><span class="api-method method-post">POST</span></div><div class="api-path">/trade/orders/<span class="path-param">{id}</span>/cancel</div><div class="params-section"><div class="param-grid"><div class="param-item"><label>订单ID <span class="required">*</span></label><input type="text" id="cancelOrd_id" value="1"></div></div></div><div style="margin-top:10px"><button class="btn btn-primary" onclick="testApi('POST','/trade/orders/'+val('cancelOrd_id')+'/cancel',{},true,'cancelOrd')">🧪 测试</button></div><div class="result-section" id="result_cancelOrd" style="display:none"></div></div>
+        </div>
+    </div>
+
+    <!-- ==================== 6. 自选与偏好模块 ==================== -->
+    <div class="module-section">
+        <div class="module-header" onclick="toggleModule('watch')">
+            <h2><span class="module-icon">⭐</span> 6. 自选与偏好模块 <span class="api-count">11 接口</span></h2>
+            <div class="module-actions"><button class="btn btn-success btn-sm" onclick="event.stopPropagation();testModule('watch')">批量测试</button><span class="collapse-icon">▼</span></div>
+        </div>
+        <div class="module-content collapsed" id="watch-content">
+            <!-- 6.1 自选列表 -->
+            <div class="api-item"><div class="api-header"><span class="api-title">6.1 自选列表</span><span class="api-method method-get">GET</span></div><div class="api-path">/user/watchlist</div><div style="margin-top:10px"><button class="btn btn-primary" onclick="testApi('GET','/user/watchlist',{},true,'watchlist')">🧪 测试</button></div><div class="result-section" id="result_watchlist" style="display:none"></div></div>
+
+            <!-- 6.2 添加自选 -->
+            <div class="api-item"><div class="api-header"><span class="api-title">6.2 添加自选</span><span class="api-method method-post">POST</span></div><div class="api-path">/user/watchlist</div><div class="params-section"><div class="param-grid"><div class="param-item"><label>股票代码 <span class="required">*</span></label><input type="text" id="addWatch_code" value="sh600519"></div></div></div><div style="margin-top:10px"><button class="btn btn-primary" onclick="testApi('POST','/user/watchlist',{code:val('addWatch_code')},true,'addWatch')">🧪 测试</button></div><div class="result-section" id="result_addWatch" style="display:none"></div></div>
+
+            <!-- 6.3 删除自选 -->
+            <div class="api-item"><div class="api-header"><span class="api-title">6.3 删除自选</span><span class="api-method method-delete">DELETE</span></div><div class="api-path">/user/watchlist/<span class="path-param">{code}</span></div><div class="params-section"><div class="param-grid"><div class="param-item"><label>股票代码 <span class="required">*</span></label><input type="text" id="delWatch_code" value="sh600519"></div></div></div><div style="margin-top:10px"><button class="btn btn-primary" onclick="testApi('DELETE','/user/watchlist/'+val('delWatch_code'),{},true,'delWatch')">🧪 测试</button></div><div class="result-section" id="result_delWatch" style="display:none"></div></div>
+
+            <!-- 6.4 自选排序 -->
+            <div class="api-item"><div class="api-header"><span class="api-title">6.4 自选排序</span><span class="api-method method-put">PUT</span></div><div class="api-path">/user/watchlist</div><div class="params-section"><div class="param-grid"><div class="param-item"><label>代码列表 (JSON数组)</label><input type="text" id="sortWatch_codes" value="[&quot;sh600519&quot;,&quot;sz000858&quot;]"></div></div></div><div style="margin-top:10px"><button class="btn btn-primary" onclick="testApi('PUT','/user/watchlist',{codes:JSON.parse(val('sortWatch_codes')||'[]')},true,'sortWatch')">🧪 测试</button></div><div class="result-section" id="result_sortWatch" style="display:none"></div></div>
+
+            <!-- 6.5 频道列表 -->
+            <div class="api-item"><div class="api-header"><span class="api-title">6.5 获取频道</span><span class="api-method method-get">GET</span></div><div class="api-path">/user/channels</div><div class="params-section"><div class="param-grid"><div class="param-item"><label>范围 (market/watch/news)</label><input type="text" id="ch_scope" value="news"></div></div></div><div style="margin-top:10px"><button class="btn btn-primary" onclick="testApi('GET','/user/channels',{scope:val('ch_scope')},true,'channels')">🧪 测试</button></div><div class="result-section" id="result_channels" style="display:none"></div></div>
+
+            <!-- 6.6 保存频道 -->
+            <div class="api-item"><div class="api-header"><span class="api-title">6.6 保存频道排序</span><span class="api-method method-put">PUT</span></div><div class="api-path">/user/channels</div><div class="params-section"><div class="param-grid"><div class="param-item"><label>范围 (market/watch/news) <span class="required">*</span></label><input type="text" id="sch_scope" value="news"></div><div class="param-item"><label>排序 (JSON数组,须与默认集合一致)</label><input type="text" id="sch_order" value="[&quot;要闻&quot;,&quot;财报站&quot;,&quot;美股&quot;,&quot;港股&quot;,&quot;新股&quot;]"></div></div></div><div style="margin-top:10px"><button class="btn btn-primary" onclick="testApi('PUT','/user/channels',{scope:val('sch_scope'),order:JSON.parse(val('sch_order')||'[]')},true,'saveChannels')">🧪 测试</button></div><div class="result-section" id="result_saveChannels" style="display:none"></div></div>
+
+            <!-- 6.7 偏好 -->
+            <div class="api-item"><div class="api-header"><span class="api-title">6.7 获取偏好设置</span><span class="api-method method-get">GET</span></div><div class="api-path">/user/preferences</div><div style="margin-top:10px"><button class="btn btn-primary" onclick="testApi('GET','/user/preferences',{},true,'prefs')">🧪 测试</button></div><div class="result-section" id="result_prefs" style="display:none"></div></div>
+
+            <!-- 6.8 保存偏好 -->
+            <div class="api-item"><div class="api-header"><span class="api-title">6.8 保存偏好设置</span><span class="api-method method-put">PUT</span></div><div class="api-path">/user/preferences</div><div class="params-section"><div class="param-grid"><div class="param-item"><label>主题 (white/gray/gold/dark/platinum)</label><input type="text" id="pref_theme" value="white"></div><div class="param-item"><label>涨跌色 (redUp/greenUp)</label><input type="text" id="pref_riseFall" value="redUp"></div><div class="param-item"><label>字号 (small/normal/large/xlarge)</label><input type="text" id="pref_fontSize" value="normal"></div><div class="param-item"><label>推送 (true/false)</label><input type="text" id="pref_push" value="true"></div><div class="param-item"><label>实时刷新 (true/false)</label><input type="text" id="pref_live" value="true"></div></div></div><div style="margin-top:10px"><button class="btn btn-primary" onclick="testApi('PUT','/user/preferences',{theme:val('pref_theme'),riseFall:val('pref_riseFall'),fontSizeLevel:val('pref_fontSize'),pushEnabled:val('pref_push')==='true',liveRefreshEnabled:val('pref_live')==='true'},true,'savePrefs')">🧪 测试</button></div><div class="result-section" id="result_savePrefs" style="display:none"></div></div>
+
+            <!-- 6.9 消息列表 -->
+            <div class="api-item"><div class="api-header"><span class="api-title">6.9 消息列表</span><span class="api-method method-get">GET</span></div><div class="api-path">/user/messages</div><div class="params-section"><div class="param-grid"><div class="param-item"><label>分类 (all/trade/system/activity)</label><input type="text" id="msg_cat" value="all"></div><div class="param-item"><label>页码</label><input type="number" id="msg_page" value="1"></div><div class="param-item"><label>每页数量</label><input type="number" id="msg_pageSize" value="20"></div></div></div><div style="margin-top:10px"><button class="btn btn-primary" onclick="testApi('GET','/user/messages',{cat:val('msg_cat'),page:val('msg_page'),pageSize:val('msg_pageSize')},true,'messages')">🧪 测试</button></div><div class="result-section" id="result_messages" style="display:none"></div></div>
+
+            <!-- 6.10 全部已读 -->
+            <div class="api-item"><div class="api-header"><span class="api-title">6.10 全部已读</span><span class="api-method method-post">POST</span></div><div class="api-path">/user/messages/read-all</div><div style="margin-top:10px"><button class="btn btn-primary" onclick="testApi('POST','/user/messages/read-all',{},true,'readAll')">🧪 测试</button></div><div class="result-section" id="result_readAll" style="display:none"></div></div>
+
+            <!-- 6.11 标记已读 -->
+            <div class="api-item"><div class="api-header"><span class="api-title">6.11 标记单条已读</span><span class="api-method method-post">POST</span></div><div class="api-path">/user/messages/<span class="path-param">{id}</span>/read</div><div class="params-section"><div class="param-grid"><div class="param-item"><label>消息ID <span class="required">*</span></label><input type="text" id="readMsg_id" value="1"></div></div></div><div style="margin-top:10px"><button class="btn btn-primary" onclick="testApi('POST','/user/messages/'+val('readMsg_id')+'/read',{},true,'readMsg')">🧪 测试</button></div><div class="result-section" id="result_readMsg" style="display:none"></div></div>
+        </div>
+    </div>
+
+    <!-- ==================== 7. 资讯与内容模块 ==================== -->
+    <div class="module-section">
+        <div class="module-header" onclick="toggleModule('content')">
+            <h2><span class="module-icon">📰</span> 7. 资讯与内容模块 <span class="api-count">12 接口</span></h2>
+            <div class="module-actions"><button class="btn btn-success btn-sm" onclick="event.stopPropagation();testModule('content')">批量测试</button><span class="collapse-icon">▼</span></div>
+        </div>
+        <div class="module-content collapsed" id="content-content">
+            <!-- 7.1 新闻列表 -->
+            <div class="api-item"><div class="api-header"><span class="api-title">7.1 新闻列表</span><span class="api-method method-get">GET</span></div><div class="api-path">/news/list</div><div class="params-section"><div class="param-grid"><div class="param-item"><label>频道 (main/earnings/us/hk/ipo)</label><input type="text" id="news_channel" value=""></div><div class="param-item"><label>页码</label><input type="number" id="news_page" value="1"></div><div class="param-item"><label>每页数量</label><input type="number" id="news_pageSize" value="20"></div></div></div><div style="margin-top:10px"><button class="btn btn-primary" onclick="testApi('GET','/news/list',{channel:val('news_channel'),page:val('news_page'),pageSize:val('news_pageSize')},false,'newsList')">🧪 测试</button></div><div class="result-section" id="result_newsList" style="display:none"></div></div>
+
+            <!-- 7.2 头条 -->
+            <div class="api-item"><div class="api-header"><span class="api-title">7.2 头条新闻</span><span class="api-method method-get">GET</span></div><div class="api-path">/news/headlines</div><div style="margin-top:10px"><button class="btn btn-primary" onclick="testApi('GET','/news/headlines',{},false,'headlines')">🧪 测试</button></div><div class="result-section" id="result_headlines" style="display:none"></div></div>
+
+            <!-- 7.3 直播 -->
+            <div class="api-item"><div class="api-header"><span class="api-title">7.3 财经直播</span><span class="api-method method-get">GET</span></div><div class="api-path">/news/live</div><div class="params-section"><div class="param-grid"><div class="param-item"><label>过滤 (全部/重要)</label><input type="text" id="live_filter" value="全部"></div></div></div><div style="margin-top:10px"><button class="btn btn-primary" onclick="testApi('GET','/news/live',{filter:val('live_filter')},false,'live')">🧪 测试</button></div><div class="result-section" id="result_live" style="display:none"></div></div>
+
+            <!-- 7.4 快讯 -->
+            <div class="api-item"><div class="api-header"><span class="api-title">7.4 快讯</span><span class="api-method method-get">GET</span></div><div class="api-path">/news/flash</div><div style="margin-top:10px"><button class="btn btn-primary" onclick="testApi('GET','/news/flash',{},false,'flash')">🧪 测试</button></div><div class="result-section" id="result_flash" style="display:none"></div></div>
+
+            <!-- 7.5 财报日历 -->
+            <div class="api-item"><div class="api-header"><span class="api-title">7.5 财报日历</span><span class="api-method method-get">GET</span></div><div class="api-path">/news/earnings-calendar</div><div class="params-section"><div class="param-grid"><div class="param-item"><label>开始日期 (YYYY-MM-DD)</label><input type="text" id="cal_start" value=""></div><div class="param-item"><label>结束日期 (YYYY-MM-DD)</label><input type="text" id="cal_end" value=""></div></div></div><div style="margin-top:10px"><button class="btn btn-primary" onclick="testApi('GET','/news/earnings-calendar',{startDate:val('cal_start'),endDate:val('cal_end')},false,'earnCal')">🧪 测试</button></div><div class="result-section" id="result_earnCal" style="display:none"></div></div>
+
+            <!-- 7.6 财报预览 -->
+            <div class="api-item"><div class="api-header"><span class="api-title">7.6 财报预览</span><span class="api-method method-get">GET</span></div><div class="api-path">/news/earnings-preview</div><div style="margin-top:10px"><button class="btn btn-primary" onclick="testApi('GET','/news/earnings-preview',{},false,'earnPreview')">🧪 测试</button></div><div class="result-section" id="result_earnPreview" style="display:none"></div></div>
+
+            <!-- 7.7 新闻详情 -->
+            <div class="api-item"><div class="api-header"><span class="api-title">7.7 新闻详情</span><span class="api-method method-get">GET</span></div><div class="api-path">/news/<span class="path-param">{id}</span></div><div class="params-section"><div class="param-grid"><div class="param-item"><label>新闻ID <span class="required">*</span></label><input type="text" id="news_id" value="1"></div></div></div><div style="margin-top:10px"><button class="btn btn-primary" onclick="testApi('GET','/news/'+val('news_id'),{},false,'newsDetail')">🧪 测试</button></div><div class="result-section" id="result_newsDetail" style="display:none"></div></div>
+
+            <!-- 7.8 活动列表 -->
+            <div class="api-item"><div class="api-header"><span class="api-title">7.8 活动列表</span><span class="api-method method-get">GET</span></div><div class="api-path">/activities</div><div style="margin-top:10px"><button class="btn btn-primary" onclick="testApi('GET','/activities',{},false,'activities')">🧪 测试</button></div><div class="result-section" id="result_activities" style="display:none"></div></div>
+
+            <!-- 7.9 Banner -->
+            <div class="api-item"><div class="api-header"><span class="api-title">7.9 Banner列表</span><span class="api-method method-get">GET</span></div><div class="api-path">/content/banners</div><div style="margin-top:10px"><button class="btn btn-primary" onclick="testApi('GET','/content/banners',{},false,'banners')">🧪 测试</button></div><div class="result-section" id="result_banners" style="display:none"></div></div>
+
+            <!-- 7.10 在线客服 -->
+            <div class="api-item"><div class="api-header"><span class="api-title">7.10 在线客服问答</span><span class="api-method method-post">POST</span></div><div class="api-path">/support/chat</div><div class="params-section"><div class="param-grid"><div class="param-item"><label>问题 <span class="required">*</span></label><input type="text" id="chat_question" value="如何开户"></div></div></div><div style="margin-top:10px"><button class="btn btn-primary" onclick="testApi('POST','/support/chat',{question:val('chat_question')},false,'chat')">🧪 测试</button></div><div class="result-section" id="result_chat" style="display:none"></div></div>
+
+            <!-- 7.11 快捷问题 -->
+            <div class="api-item"><div class="api-header"><span class="api-title">7.11 快捷问题列表</span><span class="api-method method-get">GET</span></div><div class="api-path">/support/quick-questions</div><div style="margin-top:10px"><button class="btn btn-primary" onclick="testApi('GET','/support/quick-questions',{},false,'quickQ')">🧪 测试</button></div><div class="result-section" id="result_quickQ" style="display:none"></div></div>
+
+            <!-- 7.12 FAQ -->
+            <div class="api-item"><div class="api-header"><span class="api-title">7.12 常见问题(FAQ)</span><span class="api-method method-get">GET</span></div><div class="api-path">/support/faq</div><div style="margin-top:10px"><button class="btn btn-primary" onclick="testApi('GET','/support/faq',{},false,'faq')">🧪 测试</button></div><div class="result-section" id="result_faq" style="display:none"></div></div>
+        </div>
+    </div>
+
+    <!-- ==================== 8. 活动参与 ==================== -->
+    <div class="module-section">
+        <div class="module-header" onclick="toggleModule('activity')">
+            <h2><span class="module-icon">🎉</span> 8. 活动参与模块 <span class="api-count">1 接口</span></h2>
+            <div class="module-actions"><button class="btn btn-success btn-sm" onclick="event.stopPropagation();testModule('activity')">批量测试</button><span class="collapse-icon">▼</span></div>
+        </div>
+        <div class="module-content collapsed" id="activity-content">
+            <div class="api-item"><div class="api-header"><span class="api-title">8.1 参与活动</span><span class="api-method method-post">POST</span></div><div class="api-path">/activities/<span class="path-param">{id}</span>/join</div><div class="params-section"><div class="param-grid"><div class="param-item"><label>活动ID <span class="required">*</span></label><input type="text" id="joinAct_id" value="ACT001"></div></div></div><div style="margin-top:10px"><button class="btn btn-primary" onclick="testApi('POST','/activities/'+val('joinAct_id')+'/join',{},true,'joinAct')">🧪 测试</button></div><div class="result-section" id="result_joinAct" style="display:none"></div></div>
+        </div>
+    </div>
+
+    <!-- ==================== 9. 配置与申购模块 ==================== -->
+    <div class="module-section">
+        <div class="module-header" onclick="toggleModule('config')">
+            <h2><span class="module-icon">⚙️</span> 9. 配置与申购模块 <span class="api-count">11 接口</span></h2>
+            <div class="module-actions"><button class="btn btn-success btn-sm" onclick="event.stopPropagation();testModule('config')">批量测试</button><span class="collapse-icon">▼</span></div>
+        </div>
+        <div class="module-content collapsed" id="config-content">
+            <!-- 9.1 费率 -->
+            <div class="api-item"><div class="api-header"><span class="api-title">9.1 收费标准</span><span class="api-method method-get">GET</span></div><div class="api-path">/config/fee-rates</div><div style="margin-top:10px"><button class="btn btn-primary" onclick="testApi('GET','/config/fee-rates',{},false,'feeRates')">🧪 测试</button></div><div class="result-section" id="result_feeRates" style="display:none"></div></div>
+
+            <!-- 9.2 两融规则 -->
+            <div class="api-item"><div class="api-header"><span class="api-title">9.2 融资融券规则</span><span class="api-method method-get">GET</span></div><div class="api-path">/config/margin-rules</div><div style="margin-top:10px"><button class="btn btn-primary" onclick="testApi('GET','/config/margin-rules',{},false,'marginRules')">🧪 测试</button></div><div class="result-section" id="result_marginRules" style="display:none"></div></div>
+
+            <!-- 9.3 融资标的 -->
+            <div class="api-item"><div class="api-header"><span class="api-title">9.3 融资标的列表</span><span class="api-method method-get">GET</span></div><div class="api-path">/config/margin-targets</div><div style="margin-top:10px"><button class="btn btn-primary" onclick="testApi('GET','/config/margin-targets',{},false,'marginTargets')">🧪 测试</button></div><div class="result-section" id="result_marginTargets" style="display:none"></div></div>
+
+            <!-- 9.4 融券池 -->
+            <div class="api-item"><div class="api-header"><span class="api-title">9.4 融券池</span><span class="api-method method-get">GET</span></div><div class="api-path">/config/short-pool</div><div style="margin-top:10px"><button class="btn btn-primary" onclick="testApi('GET','/config/short-pool',{},false,'shortPool')">🧪 测试</button></div><div class="result-section" id="result_shortPool" style="display:none"></div></div>
+
+            <!-- 9.5 配售列表 -->
+            <div class="api-item"><div class="api-header"><span class="api-title">9.5 战略配售列表</span><span class="api-method method-get">GET</span></div><div class="api-path">/config/placements</div><div style="margin-top:10px"><button class="btn btn-primary" onclick="testApi('GET','/config/placements',{},false,'placements')">🧪 测试</button></div><div class="result-section" id="result_placements" style="display:none"></div></div>
+
+            <!-- 9.6 配售认购 -->
+            <div class="api-item"><div class="api-header"><span class="api-title">9.6 配售认购</span><span class="api-method method-post">POST</span></div><div class="api-path">/config/placements/<span class="path-param">{code}</span>/subscribe</div><div class="params-section"><div class="param-grid"><div class="param-item"><label>配售代码 <span class="required">*</span></label><input type="text" id="subPlace_code" value="P001"></div></div></div><div style="margin-top:10px"><button class="btn btn-primary" onclick="testApi('POST','/config/placements/'+val('subPlace_code')+'/subscribe',{},true,'subPlace')">🧪 测试</button></div><div class="result-section" id="result_subPlace" style="display:none"></div></div>
+
+            <!-- 9.7 配售取消 -->
+            <div class="api-item"><div class="api-header"><span class="api-title">9.7 配售取消认购</span><span class="api-method method-post">POST</span></div><div class="api-path">/config/placements/<span class="path-param">{code}</span>/unsubscribe</div><div class="params-section"><div class="param-grid"><div class="param-item"><label>配售代码 <span class="required">*</span></label><input type="text" id="unsubPlace_code" value="P001"></div></div></div><div style="margin-top:10px"><button class="btn btn-primary" onclick="testApi('POST','/config/placements/'+val('unsubPlace_code')+'/unsubscribe',{},true,'unsubPlace')">🧪 测试</button></div><div class="result-section" id="result_unsubPlace" style="display:none"></div></div>
+
+            <!-- 9.8 IPO列表 -->
+            <div class="api-item"><div class="api-header"><span class="api-title">9.8 新股IPO列表</span><span class="api-method method-get">GET</span></div><div class="api-path">/ipo/list</div><div class="params-section"><div class="param-grid"><div class="param-item"><label>状态 (可认购/待上市/已上市)</label><input type="text" id="ipo_status" value=""></div><div class="param-item"><label>市场 (CN/HK/US)</label><input type="text" id="ipo_market" value=""></div></div></div><div style="margin-top:10px"><button class="btn btn-primary" onclick="testApi('GET','/ipo/list',{status:val('ipo_status'),market:val('ipo_market')},false,'ipoList')">🧪 测试</button></div><div class="result-section" id="result_ipoList" style="display:none"></div></div>
+
+            <!-- 9.9 IPO认购 -->
+            <div class="api-item"><div class="api-header"><span class="api-title">9.9 新股认购</span><span class="api-method method-post">POST</span></div><div class="api-path">/ipo/subscribe</div><div class="params-section"><div class="param-grid"><div class="param-item"><label>股票代码 <span class="required">*</span></label><input type="text" id="ipoSub_code" value=""></div><div class="param-item"><label>认购手数 <span class="required">*</span></label><input type="number" id="ipoSub_lots" value="1"></div></div></div><div style="margin-top:10px"><button class="btn btn-primary" onclick="testApi('POST','/ipo/subscribe',{code:val('ipoSub_code'),lots:val('ipoSub_lots')},true,'ipoSub')">🧪 测试</button></div><div class="result-section" id="result_ipoSub" style="display:none"></div></div>
+
+            <!-- 9.10 我的认购 -->
+            <div class="api-item"><div class="api-header"><span class="api-title">9.10 我的认购</span><span class="api-method method-get">GET</span></div><div class="api-path">/ipo/my</div><div class="params-section"><div class="param-grid"><div class="param-item"><label>状态筛选 (all/pending/won/lost)</label><input type="text" id="ipoMy_status" value="all"></div></div></div><div style="margin-top:10px"><button class="btn btn-primary" onclick="testApi('GET','/ipo/my',{status:val('ipoMy_status')},true,'ipoMy')">🧪 测试</button></div><div class="result-section" id="result_ipoMy" style="display:none"></div></div>
+
+            <!-- 9.11 协议文档 -->
+            <div class="api-item"><div class="api-header"><span class="api-title">9.11 协议文档</span><span class="api-method method-get">GET</span></div><div class="api-path">/config/docs/<span class="path-param">{type}</span></div><div class="params-section"><div class="param-grid"><div class="param-item"><label>类型 <span class="required">*</span> (userAgreement/privacyPolicy/riskDisclosure)</label><input type="text" id="doc_type" value="userAgreement"></div></div></div><div style="margin-top:10px"><button class="btn btn-primary" onclick="testApi('GET','/config/docs/'+val('doc_type'),{},false,'docs')">🧪 测试</button></div><div class="result-section" id="result_docs" style="display:none"></div></div>
+
+            <!-- 9.12 App信息 -->
+            <div class="api-item"><div class="api-header"><span class="api-title">9.12 App信息</span><span class="api-method method-get">GET</span></div><div class="api-path">/app/info</div><div style="margin-top:10px"><button class="btn btn-primary" onclick="testApi('GET','/app/info',{},false,'appInfo')">🧪 测试</button></div><div class="result-section" id="result_appInfo" style="display:none"></div></div>
+        </div>
+    </div>
+    <!-- ==================== 10. 交易权限模块（2bis · v2.0 新增）==================== -->
+    <div class="module-section">
+        <div class="module-header" onclick="toggleModule('tradePerm')">
+            <h2><span class="module-icon">🔑</span> 10. 交易权限模块 <span class="api-count">4 接口</span> <span style="background:#fd7e14;color:#fff;padding:2px 8px;border-radius:10px;font-size:11px;margin-left:8px">v2.0 NEW</span></h2>
+            <div class="module-actions"><button class="btn btn-success btn-sm" onclick="event.stopPropagation();testModule('tradePerm')">批量测试</button><span class="collapse-icon">▼</span></div>
+        </div>
+        <div class="module-content collapsed" id="tradePerm-content">
+            <!-- 10.1 权限列表 -->
+            <div class="api-item"><div class="api-header"><span class="api-title">10.1 交易权限列表</span><span class="api-method method-get">GET</span></div><div class="api-path">/account/trade-permissions</div><div style="margin-top:10px"><button class="btn btn-primary" onclick="testApi('GET','/account/trade-permissions',{},true,'tpList')">🧪 测试</button></div><div class="result-section" id="result_tpList" style="display:none"></div></div>
+
+            <!-- 10.2 查询门槛 -->
+            <div class="api-item"><div class="api-header"><span class="api-title">10.2 查询单市场门槛</span><span class="api-method method-get">GET</span></div><div class="api-path">/account/trade-permissions/<span class="path-param">{market}</span>/threshold</div><div class="params-section"><div class="param-grid"><div class="param-item"><label>市场 (CN/HK/US) <span class="required">*</span></label><input type="text" id="tpTh_market" value="HK"></div></div></div><div style="margin-top:10px"><button class="btn btn-primary" onclick="testApi('GET','/account/trade-permissions/'+val('tpTh_market')+'/threshold',{},true,'tpThreshold')">🧪 测试</button></div><div class="result-section" id="result_tpThreshold" style="display:none"></div></div>
+
+            <!-- 10.3 申请开通 -->
+            <div class="api-item"><div class="api-header"><span class="api-title">10.3 申请开通权限</span><span class="api-method method-post">POST</span></div><div class="api-path">/account/trade-permissions/apply</div><div class="params-section"><div class="param-grid"><div class="param-item"><label>目标市场 (CN/HK/US) <span class="required">*</span></label><input type="text" id="tpApply_market" value="HK"></div></div></div><div style="margin-top:10px"><button class="btn btn-primary" onclick="testApi('POST','/account/trade-permissions/apply',{market:val('tpApply_market')},true,'tpApply')">🧪 测试</button></div><div class="result-section" id="result_tpApply" style="display:none"></div></div>
+
+            <!-- 10.4 撤销申请 -->
+            <div class="api-item"><div class="api-header"><span class="api-title">10.4 撤销权限申请</span><span class="api-method method-post">POST</span></div><div class="api-path">/account/trade-permissions/<span class="path-param">{market}</span>/cancel</div><div class="params-section"><div class="param-grid"><div class="param-item"><label>市场 (CN/HK/US) <span class="required">*</span></label><input type="text" id="tpCancel_market" value="HK"></div></div></div><div style="margin-top:10px"><button class="btn btn-primary" onclick="testApi('POST','/account/trade-permissions/'+val('tpCancel_market')+'/cancel',{},true,'tpCancel')">🧪 测试</button></div><div class="result-section" id="result_tpCancel" style="display:none"></div></div>
+        </div>
+    </div>
+    <!-- ==================== 11. 文件上传模块（9. · v2.0 新增）==================== -->
+    <div class="module-section">
+        <div class="module-header" onclick="toggleModule('files')">
+            <h2><span class="module-icon">📁</span> 11. 文件上传模块 <span class="api-count">2 接口</span> <span style="background:#fd7e14;color:#fff;padding:2px 8px;border-radius:10px;font-size:11px;margin-left:8px">v2.0 NEW</span></h2>
+            <div class="module-actions"><button class="btn btn-success btn-sm" onclick="event.stopPropagation();testModule('files')">批量测试</button><span class="collapse-icon">▼</span></div>
+        </div>
+        <div class="module-content collapsed" id="files-content">
+            <!-- 11.1 上传文件 -->
+            <div class="api-item">
+                <div class="api-header"><span class="api-title">11.1 上传文件</span><span class="api-method method-post">POST</span></div>
+                <div class="api-path">/files/upload</div>
+                <div class="params-section">
+                    <div class="param-grid">
+                        <div class="param-item"><label>图片文件 <span class="required">*</span> (JPG/PNG/WEBP, ≤10MB)</label><input type="file" id="upload_file" accept="image/jpeg,image/png,image/webp"></div>
+                    </div>
+                    <div style="margin-top:8px;padding:8px;background:#fff3cd;border-radius:4px;font-size:11px;color:#856404">⚠️ 此接口使用 multipart/form-data 格式上传（非 JSON）</div>
+                </div>
+                <div style="margin-top:10px"><button class="btn btn-primary" onclick="testFileUpload()">📤 上传并测试</button></div>
+                <div class="result-section" id="result_fileUpload" style="display:none"></div>
+            </div>
+
+            <!-- 11.2 查询文件 -->
+            <div class="api-item"><div class="api-header"><span class="api-title">11.2 查询文件信息</span><span class="api-method method-get">GET</span></div><div class="api-path">/files/<span class="path-param">{fileId}</span></div><div class="params-section"><div class="param-grid"><div class="param-item"><label>文件ID <span class="required">*</span> (OSS_xxx格式)</label><input type="text" id="fileInfo_id" value=""></div></div></div><div style="margin-top:10px"><button class="btn btn-primary" onclick="testApi('GET','/files/'+val('fileInfo_id'),{},true,'fileInfo')">🧪 测试</button></div><div class="result-section" id="result_fileInfo" style="display:none"></div></div>
+        </div>
+    </div>
+
+    <!-- ==================== 12. 汇率折算模块（5.2ter · v2.1 新增）==================== -->
+    <div class="module-section">
+        <div class="module-header" onclick="toggleModule('fxConvert')">
+            <h2><span class="module-icon">💱</span> 12. 汇率折算模块 <span class="api-count">2 接口</span> <span style="background:#fd7e14;color:#fff;padding:2px 8px;border-radius:10px;font-size:11px;margin-left:8px">v2.1 NEW</span></h2>
+            <div class="module-actions"><button class="btn btn-success btn-sm" onclick="event.stopPropagation();testModule('fxConvert')">批量测试</button><span class="collapse-icon">▼</span></div>
+        </div>
+        <div class="module-content collapsed" id="fxConvert-content">
+            <!-- 12.1 单笔折算 -->
+            <div class="api-item"><div class="api-header"><span class="api-title">12.1 单笔汇率折算</span><span class="api-method method-post">POST</span></div><div class="api-path">/fund/fx/convert</div><div class="params-section"><div class="param-grid"><div class="param-item"><label>源币种 <span class="required">*</span> (HKD/USD/CNY/USDT)</label><input type="text" id="fxc_from" value="USD"></div><div class="param-item"><label>目标币种 <span class="required">*</span></label><input type="text" id="fxc_to" value="CNY"></div><div class="param-item"><label>金额 <span class="required">*</span></label><input type="number" id="fxc_amount" value="1000" step="0.01"></div></div></div><div style="margin-top:10px"><button class="btn btn-primary" onclick="testApi('POST','/fund/fx/convert',{from:val('fxc_from'),to:val('fxc_to'),amount:val('fxc_amount')},true,'fxConvert')">🧪 测试</button></div><div class="result-section" id="result_fxConvert" style="display:none"></div></div>
+
+            <!-- 12.2 批量折算 -->
+            <div class="api-item"><div class="api-header"><span class="api-title">12.2 批量汇率折算</span><span class="api-method method-post">POST</span></div><div class="api-path">/fund/fx/convert-batch</div><div class="params-section"><div class="param-grid"><div class="param-item"><label>折算列表 (JSON) <span class="required">*</span></label><input type="text" id="fxcBatch_items" value="[{&quot;from&quot;:&quot;USD&quot;,&quot;to&quot;:&quot;CNY&quot;,&quot;amount&quot;:1000},{&quot;from&quot;:&quot;HKD&quot;,&quot;to&quot;:&quot;CNY&quot;,&quot;amount&quot;:10000}]"></div></div></div><div style="margin-top:10px"><button class="btn btn-primary" onclick="testApi('POST','/fund/fx/convert-batch',{items:JSON.parse(val('fxcBatch_items')||'[]')},true,'fxConvertBatch')">🧪 测试</button></div><div class="result-section" id="result_fxConvertBatch" style="display:none"></div></div>
+        </div>
+    </div>
+</div>
+
+<script>
+    let requestStartTime = 0;
+
+    // ===== 文件上传专用函数 =====
+    async function testFileUpload() {
+        const fileInput = document.getElementById('upload_file');
+        if (!fileInput || !fileInput.files || fileInput.files.length === 0) {
+            alert('⚠️ 请先选择一个图片文件');
+            return;
+        }
+        requestStartTime = Date.now();
+        const url = buildUrl('/files/upload');
+        const token = document.getElementById('accessToken').value;
+        const formData = new FormData();
+        formData.append('file', fileInput.files[0]);
+        const headers = {};
+        if (token) headers['Authorization'] = 'Bearer ' + token;
+        try {
+            const response = await fetch(url, { method: 'POST', headers, body: formData });
+            const data = await response.json();
+            const rt = Date.now() - requestStartTime;
+            showResult('fileUpload', 'POST', url, headers, { file: fileInput.files[0].name }, data, rt, data.code !== 0);
+            document.getElementById('globalStatus').textContent = `✅ fileUpload 完成 (${rt}ms)`;
+            if (data.code === 0 && data.data && data.data.fileId) {
+                document.getElementById('fileInfo_id').value = data.data.fileId;
+                alert('✅ 上传成功！fileId 已自动填充到查询框');
+            }
+            return data;
+        } catch (error) {
+            const rt = Date.now() - requestStartTime;
+            showResult('fileUpload', 'POST', url, headers, { file: fileInput.files[0].name }, { error: error.message }, rt, true);
+            document.getElementById('globalStatus').textContent = `❌ fileUpload 失败 (${rt}ms)`;
+            return null;
+        }
+    }
+
+    // ===== 全局同步函数 =====
+    function val(id) { const el = document.getElementById(id); return el ? el.value.trim() : ''; }
+    function getSyncEmail() { return document.getElementById('testEmail').value.trim(); }
+    function getSyncPassword() { return document.getElementById('testPassword').value; }
+    function getSyncFundPwd() { return document.getElementById('testFundPwd').value; }
+
+    function syncEmail() {
+        const v = document.getElementById('testEmail').value;
+        document.querySelectorAll('.sync-email').forEach(el => el.value = v);
+    }
+    function syncPassword() {
+        const v = document.getElementById('testPassword').value;
+        document.querySelectorAll('.sync-password').forEach(el => el.value = v);
+    }
+    function syncFundPwd() {
+        const v = document.getElementById('testFundPwd').value;
+        document.querySelectorAll('.sync-fundpwd').forEach(el => el.value = v);
+    }
+
+    // 初始化同步
+    document.getElementById('testEmail').addEventListener('input', syncEmail);
+    document.getElementById('testPassword').addEventListener('input', syncPassword);
+    document.getElementById('testFundPwd').addEventListener('input', syncFundPwd);
+
+    // ===== 模块折叠 =====
+    function toggleModule(name) {
+        const header = document.querySelector(`#${name}-content`).previousElementSibling;
+        const content = document.getElementById(`${name}-content`);
+        header.classList.toggle('collapsed');
+        content.classList.toggle('collapsed');
+    }
+    function expandAll() { document.querySelectorAll('.module-content').forEach(el => { el.classList.remove('collapsed'); el.previousElementSibling.classList.remove('collapsed'); }); }
+    function collapseAll() { document.querySelectorAll('.module-content').forEach(el => { el.classList.add('collapsed'); el.previousElementSibling.classList.add('collapsed'); }); }
+
+    // ===== 请求工具 =====
+    function buildUrl(path) { return document.getElementById('baseUrl').value + path; }
+    function buildHeaders(needAuth) {
+        const h = { 'Content-Type': 'application/json' };
+        if (needAuth) { const t = document.getElementById('accessToken').value; if (t) h['Authorization'] = 'Bearer ' + t; }
+        return h;
+    }
+
+    async function testApi(method, path, params, needAuth, resultId) {
+        requestStartTime = Date.now();
+        const url = buildUrl(path);
+        const headers = buildHeaders(needAuth);
+        // 过滤空值参数
+        const cleanParams = {};
+        if (params && typeof params === 'object' && !Array.isArray(params)) {
+            for (const [k, v] of Object.entries(params)) {
+                if (v !== '' && v !== undefined && v !== null) cleanParams[k] = v;
+            }
+        }
+        try {
+            let response, fullUrl = url;
+            const opts = { method, headers };
+            if (method === 'GET' || method === 'DELETE') {
+                const qs = new URLSearchParams(cleanParams).toString();
+                if (qs) fullUrl = url + '?' + qs;
+                opts.body = undefined;
+            } else {
+                opts.body = JSON.stringify(cleanParams);
+            }
+            response = await fetch(fullUrl, opts);
+            const data = await response.json();
+            const rt = Date.now() - requestStartTime;
+            showResult(resultId, method, url, headers, cleanParams, data, rt, data.code !== 0);
+            document.getElementById('globalStatus').textContent = `✅ ${resultId} 完成 (${rt}ms)`;
+            return data;
+        } catch (error) {
+            const rt = Date.now() - requestStartTime;
+            showResult(resultId, method, url, headers, cleanParams, { error: error.message }, rt, true);
+            document.getElementById('globalStatus').textContent = `❌ ${resultId} 失败 (${rt}ms)`;
+            return null;
+        }
+    }
+
+    async function testLogin() {
+        const data = await testApi('POST', '/auth/login/password', { email: getSyncEmail(), password: getSyncPassword() }, false, 'login');
+        if (data && data.code === 0 && data.data && data.data.accessToken) {
+            document.getElementById('accessToken').value = data.data.accessToken;
+            alert('✅ 登录成功！Token已自动保存');
+        }
+    }
+
+    // ===== 批量测试 =====
+    const moduleApis = {
+        auth: [
+            { m:'POST', p:'/auth/send-code', params:()=>({email:getSyncEmail(),scene:'login'}), auth:false, id:'sendCode' },
+            { m:'POST', p:'/auth/login/password', params:()=>({email:getSyncEmail(),password:getSyncPassword()}), auth:false, id:'login' },
+            { m:'GET', p:'/user/profile', params:()=>({}), auth:true, id:'profile' },
+        ],
+        market: [
+            { m:'GET', p:'/market/quotes', params:()=>({}), auth:false, id:'quotes' },
+            { m:'GET', p:'/market/indices', params:()=>({}), auth:false, id:'indices' },
+            { m:'GET', p:'/market/kline', params:()=>({code:val('kline_code'),period:'day',limit:10}), auth:false, id:'kline' },
+            { m:'GET', p:'/market/search', params:()=>({keyword:'茅台'}), auth:false, id:'search' },
+            { m:'GET', p:'/market/distribution', params:()=>({market:'CN'}), auth:false, id:'distribution' },
+            { m:'GET', p:'/market/sectors', params:()=>({}), auth:false, id:'sectors' },
+            { m:'GET', p:'/market/rank', params:()=>({type:'gain',market:'all',page:1,pageSize:10}), auth:false, id:'rank' },
+            { m:'GET', p:'/market/fund-flow', params:()=>({market:'CN'}), auth:false, id:'fundFlow' },
+            { m:'GET', p:'/market/fund-flow/ranking', params:()=>({type:'index'}), auth:false, id:'flowRank' },
+            { m:'GET', p:'/market/block-trades', params:()=>({page:1,pageSize:10}), auth:false, id:'blockTrades' },
+            { m:'GET', p:'/market/pre-post', params:()=>({session:'pre'}), auth:false, id:'prePost' },
+            { m:'GET', p:'/market/warrants', params:()=>({type:'bull'}), auth:false, id:'warrants' },
+            { m:'GET', p:'/market/adr', params:()=>({}), auth:false, id:'adr' },
+            { m:'GET', p:'/market/otc', params:()=>({}), auth:false, id:'otc' },
+            { m:'GET', p:'/market/options', params:()=>({sort:'volume'}), auth:false, id:'options' },
+        ],
+        account: [
+            { m:'GET', p:'/account/status', params:()=>({}), auth:true, id:'accountStatus' },
+            { m:'GET', p:'/account/bank-cards', params:()=>({}), auth:true, id:'cards' },
+            { m:'GET', p:'/account/usdt-addresses', params:()=>({}), auth:true, id:'usdtList' },
+        ],
+        fund: [
+            { m:'GET', p:'/fund/wallet', params:()=>({}), auth:true, id:'wallet' },
+            { m:'GET', p:'/fund/fx-rates', params:()=>({}), auth:true, id:'fxRates' },
+            { m:'GET', p:'/fund/positions', params:()=>({}), auth:true, id:'positions' },
+            { m:'GET', p:'/fund/deposit-channels', params:()=>({}), auth:true, id:'depChannels' },
+            { m:'GET', p:'/fund/deposits', params:()=>({}), auth:true, id:'deps' },
+            { m:'GET', p:'/fund/withdrawals', params:()=>({}), auth:true, id:'wds' },
+            { m:'GET', p:'/fund/records', params:()=>({}), auth:true, id:'records' },
+            { m:'GET', p:'/fund/exchanges', params:()=>({}), auth:true, id:'exs' },
+            { m:'GET', p:'/fund/fees', params:()=>({}), auth:true, id:'fees' },
+        ],
+        trade: [
+            { m:'GET', p:'/trade/rules', params:()=>({}), auth:true, id:'rules' },
+            { m:'GET', p:'/trade/orders', params:()=>({page:1,pageSize:10}), auth:true, id:'ords' },
+            { m:'GET', p:'/trade/orders/calc', params:()=>({code:val('calc_code'),side:'buy',market:val('calc_market')||'CN',price:0}), auth:true, id:'calc' },
+        ],
+        watch: [
+            { m:'GET', p:'/user/watchlist', params:()=>({}), auth:true, id:'watchlist' },
+            { m:'GET', p:'/user/channels', params:()=>({scope:'news'}), auth:true, id:'channels' },
+            { m:'GET', p:'/user/preferences', params:()=>({}), auth:true, id:'prefs' },
+            { m:'GET', p:'/user/messages', params:()=>({cat:'all',page:1,pageSize:10}), auth:true, id:'messages' },
+        ],
+        content: [
+            { m:'GET', p:'/news/list', params:()=>({page:1,pageSize:10}), auth:false, id:'newsList' },
+            { m:'GET', p:'/news/headlines', params:()=>({}), auth:false, id:'headlines' },
+            { m:'GET', p:'/news/live', params:()=>({filter:'全部'}), auth:false, id:'live' },
+            { m:'GET', p:'/news/flash', params:()=>({}), auth:false, id:'flash' },
+            { m:'GET', p:'/news/earnings-calendar', params:()=>({}), auth:false, id:'earnCal' },
+            { m:'GET', p:'/news/earnings-preview', params:()=>({}), auth:false, id:'earnPreview' },
+            { m:'GET', p:'/activities', params:()=>({}), auth:false, id:'activities' },
+            { m:'GET', p:'/content/banners', params:()=>({}), auth:false, id:'banners' },
+            { m:'POST', p:'/support/chat', params:()=>({question:'开户'}), auth:false, id:'chat' },
+            { m:'GET', p:'/support/quick-questions', params:()=>({}), auth:false, id:'quickQ' },
+            { m:'GET', p:'/support/faq', params:()=>({}), auth:false, id:'faq' },
+        ],
+        activity: [
+            { m:'GET', p:'/activities', params:()=>({}), auth:false, id:'activities' },
+        ],
+        config: [
+            { m:'GET', p:'/config/fee-rates', params:()=>({}), auth:false, id:'feeRates' },
+            { m:'GET', p:'/config/margin-rules', params:()=>({}), auth:false, id:'marginRules' },
+            { m:'GET', p:'/config/margin-targets', params:()=>({}), auth:false, id:'marginTargets' },
+            { m:'GET', p:'/config/short-pool', params:()=>({}), auth:false, id:'shortPool' },
+            { m:'GET', p:'/config/placements', params:()=>({}), auth:false, id:'placements' },
+            { m:'GET', p:'/ipo/list', params:()=>({}), auth:false, id:'ipoList' },
+            { m:'GET', p:'/config/docs/userAgreement', params:()=>({}), auth:false, id:'docs' },
+            { m:'GET', p:'/app/info', params:()=>({}), auth:false, id:'appInfo' },
+        ],
+        tradePerm: [
+            { m:'GET', p:'/account/trade-permissions', params:()=>({}), auth:true, id:'tpList' },
+            { m:'GET', p:'/account/trade-permissions/'+val('tpTh_market')+'/threshold', params:()=>({}), auth:true, id:'tpThreshold' },
+        ],
+        files: [
+            { m:'GET', p:'/files/'+val('fileInfo_id'), params:()=>({}), auth:true, id:'fileInfo' },
+        ],
+        fxConvert: [
+            { m:'POST', p:'/fund/fx/convert', params:()=>({from:'USD',to:'CNY',amount:1000}), auth:true, id:'fxConvert' },
+            { m:'POST', p:'/fund/fx/convert-batch', params:()=>({items:[{from:'USD',to:'CNY',amount:1000},{from:'HKD',to:'CNY',amount:10000}]}), auth:true, id:'fxConvertBatch' },
+        ],
+    };
+
+    async function testModule(name) {
+        if (!confirm(`确定批量测试 ${name} 模块？`)) return;
+        const apis = moduleApis[name];
+        if (!apis) return;
+        for (const api of apis) {
+            await testApi(api.m, api.p, typeof api.params === 'function' ? api.params() : api.params, api.auth, api.id);
+            await new Promise(r => setTimeout(r, 300));
+        }
+        alert(`✅ ${name} 模块测试完成！`);
+    }
+
+    async function testAllModules() {
+        if (!confirm('确定测试全部模块的所有公开/安全接口？（将跳过写入类POST操作）')) return;
+        const safeModules = ['market','content','config'];
+        for (const m of safeModules) {
+            document.getElementById('globalStatus').textContent = `正在测试 ${m}...`;
+            const apis = moduleApis[m];
+            if (!apis) continue;
+            for (const api of apis) {
+                await testApi(api.m, api.p, typeof api.params === 'function' ? api.params() : api.params, api.auth, api.id);
+                await new Promise(r => setTimeout(r, 200));
+            }
+        }
+        // 需要登录的模块
+        await testLogin();
+        const authModules = ['account','fund','trade','watch','tradePerm','fxConvert'];
+        for (const m of authModules) {
+            document.getElementById('globalStatus').textContent = `正在测试 ${m}...`;
+            const apis = moduleApis[m];
+            if (!apis) continue;
+            for (const api of apis) {
+                await testApi(api.m, api.p, typeof api.params === 'function' ? api.params() : api.params, api.auth, api.id);
+                await new Promise(r => setTimeout(r, 200));
+            }
+        }
+        document.getElementById('globalStatus').textContent = '✅ 全部测试完成！';
+    }
+
+    // ===== 结果展示 =====
+    function showResult(elementId, method, url, headers, params, data, rt, isError) {
+        const sec = document.getElementById('result_' + elementId);
+        if (!sec) return;
+        sec.style.display = 'block';
+        const curl = genCurl(method, url, headers, params);
+        const ajax = genAjax(method, url, headers, params);
+        const php = genPhp(method, url, headers, params);
+        sec.innerHTML = `
+        <div class="request-info">
+            <div class="request-info-item"><span class="request-info-label">请求地址:</span><span class="request-info-value">${url}</span></div>
+            <div class="request-info-item"><span class="request-info-label">请求方式:</span><span class="request-info-value">${method}</span></div>
+            <div class="request-info-item"><span class="request-info-label">完整URL:</span><span class="request-info-value">${method==='GET'&&Object.keys(params).length>0?url+'?'+new URLSearchParams(params).toString():url}</span></div>
+            <div class="request-info-item"><span class="request-info-label">响应时间:</span><span class="response-time">${rt}ms</span></div>
+        </div>
+        <div class="result-tabs">
+            <button class="result-tab active" onclick="switchTab('${elementId}','response')">📊 响应</button>
+            <button class="result-tab" onclick="switchTab('${elementId}','curl')">💻 cURL</button>
+            <button class="result-tab" onclick="switchTab('${elementId}','ajax')">🌐 AJAX</button>
+            <button class="result-tab" onclick="switchTab('${elementId}','php')">🐘 PHP</button>
+        </div>
+        <div class="result-content active" id="${elementId}_response"><div class="result-box ${isError?'result-error':'result-success'}">${escHtml(JSON.stringify(data,null,2))}</div></div>
+        <div class="result-content" id="${elementId}_curl"><div class="code-container"><button class="copy-btn" onclick="copyCode('${elementId}_curl_code')">📋 复制</button><div class="code-block" id="${elementId}_curl_code">${escHtml(curl)}</div></div></div>
+        <div class="result-content" id="${elementId}_ajax"><div class="code-container"><button class="copy-btn" onclick="copyCode('${elementId}_ajax_code')">📋 复制</button><div class="code-block" id="${elementId}_ajax_code">${escHtml(ajax)}</div></div></div>
+        <div class="result-content" id="${elementId}_php"><div class="code-container"><button class="copy-btn" onclick="copyCode('${elementId}_php_code')">📋 复制</button><div class="code-block" id="${elementId}_php_code">${escHtml(php)}</div></div></div>`;
+    }
+
+    function escHtml(t) { const d = document.createElement('div'); d.textContent = t; return d.innerHTML; }
+    function switchTab(eid, tab) {
+        const sec = document.getElementById('result_' + eid);
+        sec.querySelectorAll('.result-tab').forEach(t => t.classList.remove('active'));
+        sec.querySelectorAll('.result-content').forEach(c => c.classList.remove('active'));
+        event.target.classList.add('active');
+        document.getElementById(`${eid}_${tab}`).classList.add('active');
+    }
+    function copyCode(id) { navigator.clipboard.writeText(document.getElementById(id).textContent).then(() => alert('✅ 已复制')); }
+
+    function genCurl(method, url, headers, params) {
+        let c = `curl -X ${method} '${url}'`;
+        for (const [k,v] of Object.entries(headers)) c += ` \\\n  -H '${k}: ${v}'`;
+        if ((method==='GET'||method==='DELETE') && Object.keys(params).length>0) {
+            c = `curl -X ${method} '${url}?${new URLSearchParams(params).toString()}'`;
+            for (const [k,v] of Object.entries(headers)) c += ` \\\n  -H '${k}: ${v}'`;
+        } else if ((method==='POST'||method==='PUT') && Object.keys(params).length>0) {
+            c += ` \\\n  -d '${JSON.stringify(params)}'`;
+        }
+        return c;
+    }
+    function genAjax(method, url, headers, params) {
+        if (method==='GET'||method==='DELETE') {
+            const qs = Object.keys(params).length>0 ? '?'+new URLSearchParams(params).toString() : '';
+            return `$.ajax({\n  url: '${url}${qs}',\n  method: '${method}',\n  headers: ${JSON.stringify(headers,null,2)},\n  success: r => console.log(r),\n  error: e => console.error(e)\n});`;
+        }
+        return `$.ajax({\n  url: '${url}',\n  method: '${method}',\n  headers: ${JSON.stringify(headers,null,2)},\n  data: JSON.stringify(${JSON.stringify(params,null,2)}),\n  contentType: 'application/json',\n  success: r => console.log(r),\n  error: e => console.error(e)\n});`;
+    }
+    function genPhp(method, url, headers, params) {
+        const hs = Object.entries(headers).map(([k,v])=>`    '${k}: ${v}'`).join(',\n');
+        if (method==='GET'||method==='DELETE') {
+            const qs = Object.keys(params).length>0 ? '?'.http_build_query : '';
+            return `$ch = curl_init();\ncurl_setopt($ch, CURLOPT_URL, '${url}');\ncurl_setopt($ch, CURLOPT_RETURNTRANSFER, true);\ncurl_setopt($ch, CURLOPT_CUSTOMREQUEST, '${method}');\ncurl_setopt($ch, CURLOPT_HTTPHEADER, [\n${hs}\n]);\n$resp = curl_exec($ch);\ncurl_close($ch);\necho $resp;`;
+        }
+        return `$ch = curl_init();\ncurl_setopt($ch, CURLOPT_URL, '${url}');\ncurl_setopt($ch, CURLOPT_RETURNTRANSFER, true);\ncurl_setopt($ch, CURLOPT_CUSTOMREQUEST, '${method}');\ncurl_setopt($ch, CURLOPT_POSTFIELDS, json_encode(${JSON.stringify(params,null,2)}));\ncurl_setopt($ch, CURLOPT_HTTPHEADER, [\n${hs}\n]);\n$resp = curl_exec($ch);\ncurl_close($ch);\necho $resp;`;
+    }
+
+    // 页面加载同步
+    window.addEventListener('load', () => { syncEmail(); syncPassword(); syncFundPwd(); });
+</script>
+
+</body></html>
