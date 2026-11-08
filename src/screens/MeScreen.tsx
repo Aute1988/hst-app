@@ -57,6 +57,9 @@ const ACCOUNT_TYPE_LABEL: Record<'cn' | 'hk' | 'us', string> = {
  *
  * ⚠️ 原型 L1666：菜单列表中新增「**活动中心**」（在「资金记录」与「帮助中心」之间），
  *    故宫格中的「活动中心」已被「交易权限」替换（总数仍为 8 项）。
+ *
+ * ⚠️ 用户需求（2026-11-08）：「活动中心」入口**已在菜单列表中屏蔽**（仅隐藏入口，
+ *    页面与路由保留）。
  */
 const GRID = [
   { label: '我的资金', icon: 资产 },
@@ -523,16 +526,13 @@ export function MeScreen() {
               value: '',
               action: 'fundRecords',
             },
-            {
-              /**
-               * ⚠️ 原型 `20261106.html` L1666：
-               *   「活动中心」从功能宫格**下移到菜单列表**，
-               *   位置在「资金记录」与「帮助中心」之间。
-               */
-              label: '活动中心',
-              value: '',
-              action: 'activities',
-            },
+            /**
+             * ⚠️ 用户需求（2026-11-08）：「**活动中心**」入口**已屏蔽**。
+             *
+             * 原型 `20261106.html` L1666 把它从功能宫格下移到菜单列表
+             * （位置在「资金记录」与「帮助中心」之间），
+             * 现按需求从菜单列表移除 ⇒ 页面 / 路由保留，仅隐藏入口。
+             */
             { label: '帮助中心', value: '', action: 'help' },
             { label: '关于华盛通', value: 'v7.8.0', action: 'about' },
           ].map((m) => (
@@ -583,12 +583,6 @@ export function MeScreen() {
                    *   同样需要登录（出入金流水是账户数据）。
                    */
                   guardLogin(() => navigation.navigate('FundOrders', { kind: 'all' }));
-                } else if (m.action === 'activities') {
-                  /**
-                   * ⚠️ 原型 `20261106.html` L1666：「活动中心」下移到菜单列表。
-                   *   原型 `openFeat('活动')` 未加 `needLogin()` 拦截 ⇒ 直接进页面。
-                   */
-                  navigation.navigate('Activities');
                 } else if (m.action === 'help') {
                   navigation.navigate('HelpCenter');
                 } else {
