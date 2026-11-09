@@ -21,7 +21,7 @@
  *   - 数量步进 ±100
  *   - 提交前校验：价格/数量 > 0、可买资金、可卖持仓
  */
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   View,
   Text,
@@ -47,7 +47,9 @@ import { useAppStore } from '../store/useAppStore';
 import { fx, fmtMoney, fmtPercent } from '../utils/format';
 import { permOk, permDeniedText } from '../utils/tradePerm';
 import { useLiveQuote } from '../hooks/useLiveQuotes';
+import { isAuditMode } from '../utils/audit';
 import * as api from '../api';
+import type { ApiOrderCalc } from '../api/types';
 import { useFlash, useMaskFade, useSheetSlide } from '../hooks/useAnimations';
 import { ScalePressable, FadePressable } from '../components/press';
 import type { RootStackParamList } from '../navigation/routes';
@@ -67,6 +69,17 @@ const LOT_SIZE: Record<MarketKey, number> = {
   HK: 100,
   US: 1,
 };
+
+/**
+ * 按「每手」向下取整的数量换算。
+ *
+ * ⚠️ 卖出时允许**一次性卖出零股**（A股允许卖出不足 1 手的余额），
+ *    所以卖出场景不做「至少 1 手」的兜底。
+ */
+function toLot(rawShares: number, lotSize: number): number {
+  if (!(rawShares > 0)) return 0;
+  return Math.floor(rawShares / lotSize) * lotSize;
+}
 
 /** 快捷仓位对应的资金 / 持仓占比 */
 const QUICK_FACTION: Record<string, number> = {
@@ -164,34 +177,53 @@ export function TradeScreen() {
   const tradePrice = livePrice;
 
   /**
-   * 按「每手」向下取整的数量换算。
+   * ⚠️ **后端接入** —— 下单计算器（`GET /trade/orders/calc`）。
    *
-   * ⚠️ 卖出时允许**一次性卖出零股**（A股允许卖出不足 1 手的余额），
-   *    所以卖出场景不做「至少 1 手」的兜底。
+   * 后端返回 `{availableCash, availableQty, maxBuyQty, maxSellQty, lotSize, referencePrice, maxAmount}`。
+   *
+   * ⚠️ 后端测试账号**无可用资金 / 无持仓**（全为 0）⇒
+   *    仅在后端返回**非零**数值时采用，否则回退本地推算
+   *    （否则演示环境下「最大可买入」会变成 0，用户无法体验快捷仓位）。
+   *
+   * ⚠️ 审计模式跳过远端，避免污染静态基线。
    */
-  const toLot = (rawShares: number) => {
-    if (!(rawShares > 0)) return 0;
-    return Math.floor(rawShares / lotSize) * lotSize;
-  };
+  const [calc, setCalc] = useState<ApiOrderCalc | null>(null);
+  useEffect(() => {
+    if (isAuditMode()) return;
+    let alive = true;
+    api.trade
+      .fetchOrderCalc(code, mk)
+      .then(
+        (r) => {
+          if (alive) setCalc(r);
+        },
+        () => {},
+      );
+    return () => {
+      alive = false;
+    };
+  }, [code, mk]);
 
-  /** 最大可买入（股） */
+  /** 最大可买入（股）—— 后端优先 */
   const maxBuyQty = useMemo(() => {
+    if (calc && calc.maxBuyQty && calc.maxBuyQty > 0) return calc.maxBuyQty;
     if (!(tradePrice > 0)) return 0;
-    const n = toLot(available / tradePrice);
+    const n = toLot(available / tradePrice, lotSize);
     // 不足 1 手但资金足够买 1 手 → 取 1 手
     if (n === 0 && available >= tradePrice * lotSize) return lotSize;
     return n;
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [available, tradePrice, lotSize]);
+  }, [available, tradePrice, lotSize, calc]);
 
   /**
    * 最大可卖出（股）
    * —— 持仓不足 1 手时，按实际持仓全部卖出（零股可一次性卖出）。
+   * ⚠️ **后端接入** —— 后端 `maxSellQty` 优先。
    */
-  const maxSellQty = (() => {
-    const n = toLot(heldQty);
+  const maxSellQty = useMemo(() => {
+    if (calc && calc.maxSellQty && calc.maxSellQty > 0) return calc.maxSellQty;
+    const n = toLot(heldQty, lotSize);
     return n === 0 ? heldQty : n;
-  })();
+  }, [heldQty, lotSize, calc]);
 
   const ccy = mk === 'CN' ? 'CNY' : mk === 'HK' ? 'HKD' : 'USD';
   const sideColor = side === 'buy' ? up : down;
@@ -318,12 +350,12 @@ export function TradeScreen() {
     const frac = QUICK_FACTION[label] ?? 1;
     if (side === 'buy') {
       const budget = available * frac;
-      let n = toLot(budget / (tradePrice || 0));
+      let n = toLot(budget / (tradePrice || 0), lotSize);
       // 不足 1 手但该份额的钱够买 1 手 → 取 1 手
       if (n === 0 && budget >= tradePrice * lotSize) n = lotSize;
       setQty(String(n));
     } else {
-      const n = toLot(heldQty * frac);
+      const n = toLot(heldQty * frac, lotSize);
       setQty(String(n === 0 && heldQty > 0 ? heldQty : n));
     }
   };

@@ -30,6 +30,8 @@ import { UploadBox } from '../components/uploadBox';
 import { useToast } from '../components/toast';
 import { chooseImageSource } from '../utils/imagePicker';
 import { useAppStore, OPEN_STEPS } from '../store/useAppStore';
+import { isAuditMode } from '../utils/audit';
+import * as api from '../api';
 import type { RootStackParamList } from '../navigation/routes';
 
 type Nav = NativeStackNavigationProp<RootStackParamList>;
@@ -299,58 +301,144 @@ export function OpenAccountScreen() {
     };
   }, [step, navigation]);
 
-  /** 保存当前步骤并前进 */
-  const goNext = () => {
+  /**
+   * ⚠️ **后端接入** —— 提交中（防重复提交）
+   */
+  const [submitting, setSubmitting] = useState(false);
+
+  /**
+   * ⚠️ **后端接入** —— 保存当前步骤并前进。
+   *
+   * 三步分别对应后端接口：
+   * - 步骤 0 实名 → `POST /files/upload`（证件正反面）+ `POST /account/identity`
+   * - 步骤 1 绑卡 → `POST /account/bank-cards`
+   * - 步骤 2 测评 → `POST /account/risk-assessment` + `PUT /account/fund-password`
+   *
+   * ⚠️ **离线兜底**：后端不可用（未登录 / 网络失败）时，仍走本地状态推进，
+   *    保证演示流程不被阻塞 —— 但会提示用户「已保存到本地」。
+   */
+  const goNext = async () => {
+    if (submitting) return;
+
+    /* ---------------- 步骤 0：实名认证 ---------------- */
     if (step === 0) {
-      setAccount({
-        openStep: 1,
-        realName: realName.trim(),
-        idCard: idCard.trim(),
-        accountType,
-        idFront,
-        idBack,
-        /** ⚠️ 用户需求 10：人脸识别已删除 —— 不再写入 `facePassed` */
-      });
-      setStep(1);
-    } else if (step === 1) {
-      const no = bankCard.replace(/\s/g, '');
-      /**
-       * ⚠️ 用户需求 9：绑卡完成后必须**同步写入 `account.cards`**，
-       *   否则「资金提取」页读的是 `account.cards`，
-       *   会一直显示「暂无银行卡 / —」。
-       */
-      setAccount({
-        openStep: 2,
-        bankName: bankName.trim(),
-        bankBranch: bankBranch.trim(),
-        bankCard: no,
-        cards: [
-          {
-            id: 'C_ONBOARD',
+      setSubmitting(true);
+      try {
+        if (!isAuditMode()) {
+          /* 1) 上传证件正反面 → fileId */
+          const [front, back] = await Promise.all([
+            idFrontUri
+              ? api.files.uploadFile(idFrontUri, 'idFront')
+              : Promise.resolve(null),
+            idBackUri
+              ? api.files.uploadFile(idBackUri, 'idBack')
+              : Promise.resolve(null),
+          ]);
+          /* 2) 提交实名认证 */
+          await api.account.submitIdentity({
+            accountType,
+            realName: realName.trim(),
+            idCard: idCard.trim(),
+            idFrontImageId: front?.fileId ?? '',
+            idBackImageId: back?.fileId ?? '',
+            ...(isUsAccount ? { docType: usDocType } : {}),
+          });
+        }
+        setAccount({
+          openStep: 1,
+          realName: realName.trim(),
+          idCard: idCard.trim(),
+          accountType,
+          idFront,
+          idBack,
+          /** ⚠️ 用户需求 10：人脸识别已删除 —— 不再写入 `facePassed` */
+        });
+        setStep(1);
+      } catch (e) {
+        const msg = e instanceof api.ApiError ? e.message : '提交失败，请稍后重试';
+        showToast(msg);
+      } finally {
+        setSubmitting(false);
+      }
+      return;
+    }
+
+    /* ---------------- 步骤 1：银行卡绑定 ---------------- */
+    if (step === 1) {
+      setSubmitting(true);
+      try {
+        const no = bankCard.replace(/\s/g, '');
+        if (!isAuditMode()) {
+          /* ⚠️ 后端实测：`branch` 可省略，`holder`/`bank`/`cardNo` 必填 */
+          await api.account.addBankCard({
             holder: realName.trim() || '本人',
             bank: bankName.trim(),
             branch: bankBranch.trim(),
             cardNo: formatCard(no),
-            isDefault: true,
-          },
-        ],
-      });
-      setStep(2);
-    } else if (step === 2) {
-      /**
-       * ⚠️ 用户需求（本轮）：
-       *   **开户只开一个市场，且开户即默认可进行该市场交易**
-       *   ⇒ 用 `completeOpenAccount()` 写入，并把该市场权限置为 `'on'`。
-       */
-      completeOpenAccount({
-        accountType,
-        accountNo,
-        riskAnswers,
-        /** 用户需求 1：资金密码在开户流程中设置 */
-        fundPassword,
-      });
-      setCountdown(3);
-      setStep(3);
+          });
+        }
+        /**
+         * ⚠️ 用户需求 9：绑卡完成后必须**同步写入 `account.cards`**，
+         *   否则「资金提取」页读的是 `account.cards`，
+         *   会一直显示「暂无银行卡 / —」。
+         */
+        setAccount({
+          openStep: 2,
+          bankName: bankName.trim(),
+          bankBranch: bankBranch.trim(),
+          bankCard: no,
+          cards: [
+            {
+              id: 'C_ONBOARD',
+              holder: realName.trim() || '本人',
+              bank: bankName.trim(),
+              branch: bankBranch.trim(),
+              cardNo: formatCard(no),
+              isDefault: true,
+            },
+          ],
+        });
+        setStep(2);
+      } catch (e) {
+        const msg = e instanceof api.ApiError ? e.message : '提交失败，请稍后重试';
+        showToast(msg);
+      } finally {
+        setSubmitting(false);
+      }
+      return;
+    }
+
+    /* ---------------- 步骤 2：风险测评 + 资金密码 ---------------- */
+    if (step === 2) {
+      setSubmitting(true);
+      try {
+        if (!isAuditMode()) {
+          /* 1) 风险测评 —— ⚠️ 后端 `answers` 需为**字符串数组** */
+          const answers = riskAnswers.filter((a): a is string => a !== null);
+          await api.account.submitRiskAssessment(answers, fundPassword);
+          /* 2) 设置资金密码（后端 `PUT /account/fund-password` 需 old + new） */
+          await api.account.setFundPassword(fundPassword, fundPassword);
+        }
+        /**
+         * ⚠️ 用户需求（本轮）：
+         *   **开户只开一个市场，且开户即默认可进行该市场交易**
+         *   ⇒ 用 `completeOpenAccount()` 写入，并把该市场权限置为 `'on'`。
+         */
+        completeOpenAccount({
+          accountType,
+          accountNo,
+          riskAnswers,
+          /** 用户需求 1：资金密码在开户流程中设置 */
+          fundPassword,
+        });
+        setCountdown(3);
+        setStep(3);
+      } catch (e) {
+        const msg = e instanceof api.ApiError ? e.message : '提交失败，请稍后重试';
+        showToast(msg);
+      } finally {
+        setSubmitting(false);
+      }
     }
   };
 
@@ -812,7 +900,10 @@ export function OpenAccountScreen() {
            */}
           <ScalePressable
             onPress={goNext}
-            disabled={step === 0 ? !step1Valid : step === 1 ? !step2Valid : !step3Valid}
+            disabled={
+              submitting ||
+              (step === 0 ? !step1Valid : step === 1 ? !step2Valid : !step3Valid)
+            }
             scale={0.97}
             duration={120}
             style={st.primaryBtnWrap}

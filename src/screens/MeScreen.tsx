@@ -35,6 +35,7 @@ import { FEATURE_ROUTES } from '../navigation/featureRoutes';
 import { useAccountGuard } from '../hooks/useAccountGuard';
 import { useToast } from '../components/toast';
 import { openProgress } from '../utils/openProgress';
+import * as api from '../api';
 import type { RootStackParamList } from '../navigation/routes';
 import { TABBAR_CONTENT_PADDING } from '../navigation/RootNavigator';
 
@@ -606,11 +607,20 @@ export function MeScreen() {
         {user.logged && (
           <Block>
             <ScalePressable
-              onPress={() => {
+              onPress={async () => {
                 /**
                  * ⚠️ 用户需求 3：用 `logout()` 而不是 `setUser({ logged:false })`，
                  *    否则 `account.opened` 不变 ⇒ 底栏「资产」图标不会回归「开户」。
                  */
+                /**
+                 * ⚠️ **后端接入** —— 先调 `POST /auth/logout` 注销服务端会话，
+                 *    再清本地状态（无论后端成败都清本地，保证用户能退出）。
+                 */
+                try {
+                  await api.auth.logout();
+                } catch {
+                  /* 后端不可用 ⇒ 仍清本地 */
+                }
                 logout();
               }}
               scale={0.98}

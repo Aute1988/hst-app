@@ -14,7 +14,7 @@
  * ⚠️ 与「我的订单」页（`MyOrdersScreen`）的**交易订单**不同 ——
  *    这里只展示**出入金**流水，不含股票委托。
  */
-import React, { useMemo } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { View, Text, ScrollView, StyleSheet } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useNavigation, useRoute } from '@react-navigation/native';
@@ -24,7 +24,15 @@ import { useTheme } from '../theme/ThemeContext';
 import { cardShadowCss } from '../theme/shadows';
 import { NavBar } from '../components/ui';
 import { useAppStore } from '../store/useAppStore';
+import type { DepositOrderItem, WithdrawOrderItem } from '../store/useAppStore';
 import { fmtMoney } from '../utils/format';
+import { isAuditMode } from '../utils/audit';
+import * as api from '../api';
+import type {
+  ApiDepositOrder,
+  ApiWithdrawOrder,
+  ApiFundRecords,
+} from '../api/types';
 import type { RootStackParamList } from '../navigation/routes';
 
 type Nav = NativeStackNavigationProp<RootStackParamList>;
@@ -45,6 +53,40 @@ interface UnifiedFundRecord {
   status: string;
   createdAt: number;
   arrivedAt?: number;
+}
+
+/**
+ * ⚠️ 后端缺时间戳时的兜底值。
+ *
+ * ⚠️ **不能**用 `Date.now()` —— React 的 `react-hooks/purity` 规则禁止
+ *    在 render 期调用 impure 函数（会导致每次渲染结果不一致）。
+ *    统一用 0（= 1970-01-01），列表按 `createdAt` 排序时仍能稳定工作。
+ */
+const TS_FALLBACK = 0;
+
+/**
+ * ⚠️ 后端 `status` 口径与前端不完全一致 —— 统一映射：
+ *   后端 `pending` / `reviewing` → 前端 `reviewing`（审核中）
+ *   后端 `arrived` / `success`   → 前端 `arrived`（已到账）
+ *   后端 `cancelled` / `failed`  → 前端 `cancelled`（已取消）
+ */
+function mapStatus(raw: string): 'reviewing' | 'arrived' | 'cancelled' {
+  const s = String(raw ?? '').toLowerCase();
+  if (s === 'arrived' || s === 'success' || s === 'completed' || s === 'done') {
+    return 'arrived';
+  }
+  if (s === 'cancelled' || s === 'canceled' || s === 'failed' || s === 'rejected') {
+    return 'cancelled';
+  }
+  return 'reviewing';
+}
+
+/**
+ * 充值单状态 —— 前端 `DepositStatus` 只有 `reviewing` / `arrived` 两种，
+ * 后端的 `cancelled` 归入 `reviewing`（充值单不可取消）。
+ */
+function mapDepositStatus(raw: string): DepositOrderItem['status'] {
+  return mapStatus(raw) === 'arrived' ? 'arrived' : 'reviewing';
 }
 
 /** 格式化时间：MM-DD HH:mm */
@@ -69,9 +111,114 @@ export function FundOrdersScreen() {
   const depositOrders = useAppStore((s) => s.depositOrders);
   const withdrawOrders = useAppStore((s) => s.withdrawOrders);
 
+  /**
+   * ⚠️ **后端接入** —— 出入金记录（`GET /fund/deposits` / `GET /fund/withdrawals` / `GET /fund/records`）。
+   *
+   * 后端返回为空数组时**保留本地演示数据**（测试环境尚未产生真实出入金单），
+   * 有数据则以后端为准 —— 与 `useRemoteNews` / `useRemoteOrders` 同一策略。
+   *
+   * ⚠️ 审计模式（`?audit=1`）跳过远端，避免污染静态基线。
+   */
+  const [remote, setRemote] = useState<{
+    deposits: ApiDepositOrder[];
+    withdrawals: ApiWithdrawOrder[];
+    records: ApiFundRecords['items'];
+  }>({ deposits: [], withdrawals: [], records: [] });
+
+  useEffect(() => {
+    if (isAuditMode()) return;
+    let alive = true;
+    const load = async () => {
+      const [dep, wdr, rec] = await Promise.all([
+        api.fund.fetchDeposits({ page: 1, pageSize: 100 }).catch(() => null),
+        api.fund.fetchWithdrawals({ page: 1, pageSize: 100 }).catch(() => null),
+        api.fund.fetchFundRecords({ page: 1, pageSize: 100 }).catch(() => null),
+      ]);
+      if (!alive) return;
+      setRemote({
+        deposits: dep?.list ?? [],
+        withdrawals: wdr?.items ?? [],
+        records: rec?.items ?? [],
+      });
+    };
+    load();
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  /**
+   * ⚠️ 后端 `status` 口径与前端不完全一致 —— 统一映射：
+   *   后端 `pending` / `reviewing` → 前端 `reviewing`（审核中）
+   *   后端 `arrived` / `success`   → 前端 `arrived`（已到账）
+   *   后端 `cancelled` / `failed`  → 前端 `cancelled`（已取消）
+   */
+
+  /** 后端充值单 → 前端 `DepositOrderItem` */
+  const depList = useMemo<typeof depositOrders>(
+    () =>
+      remote.deposits.length
+        ? remote.deposits.map((d) => ({
+            id: d.id,
+            currency: (d.currency ?? 'HKD') as DepositOrderItem['currency'],
+            amount: d.amount ?? 0,
+            fee: d.fee ?? 0,
+            method: (d.method ?? 'bank') as 'bank' | 'usdt',
+            network: d.network as DepositOrderItem['network'],
+            status: mapDepositStatus(d.status),
+            createdAt: d.createdAt ?? TS_FALLBACK,
+            arrivedAt: d.arrivedAt ?? undefined,
+          }))
+        : depositOrders,
+    [remote.deposits, depositOrders],
+  );
+
+  /** 后端提现单 → 前端 `WithdrawOrderItem` */
+  const wdrList = useMemo<typeof withdrawOrders>(
+    () =>
+      remote.withdrawals.length
+        ? remote.withdrawals.map((w) => ({
+            id: w.id,
+            currency: (w.currency ?? 'HKD') as WithdrawOrderItem['currency'],
+            amount: w.amount ?? 0,
+            fee: w.fee ?? 0,
+            method: (w.method ?? 'bank') as 'bank' | 'usdt',
+            network: w.network as WithdrawOrderItem['network'],
+            status: mapStatus(w.status),
+            createdAt: w.createdAt ?? TS_FALLBACK,
+            arrivedAt: w.arrivedAt ?? undefined,
+          }))
+        : withdrawOrders,
+    [remote.withdrawals, withdrawOrders],
+  );
+
+  /**
+   * ⚠️ **后端接入** —— 「资金记录」页优先用 `GET /fund/records`（后端已合并出入金）。
+   *
+   * 后端记录项结构与前端 `UnifiedFundRecord` 同构（`type` 字段区分 deposit/withdraw），
+   * 只有 `status` / `arrivedAt` 需要映射。
+   */
+  const remoteAllRecords = useMemo<UnifiedFundRecord[]>(() => {
+    if (!remote.records.length) return [];
+    return remote.records
+      .map((r) => ({
+        id: r.id,
+        type: (r.type === 'withdraw' ? 'withdraw' : 'deposit') as 'deposit' | 'withdraw',
+        currency: r.currency,
+        amount: r.amount ?? 0,
+        fee: r.fee ?? 0,
+        method: r.method ?? 'bank',
+        network: r.network,
+        status: mapStatus(r.status),
+        createdAt: r.createdAt ?? TS_FALLBACK,
+        arrivedAt: r.arrivedAt ?? undefined,
+      }))
+      .sort((a, b) => b.createdAt - a.createdAt);
+  }, [remote.records]);
+
   const title = isDeposit ? '充值订单' : isWithdraw ? '提现订单' : '资金记录';
 
-  const list = isDeposit ? depositOrders : withdrawOrders;
+  const list = isDeposit ? depList : wdrList;
 
   /**
    * ⚠️ 用户需求 2：资金记录 = **提现 + 充值的所有记录**，
@@ -79,7 +226,9 @@ export function FundOrdersScreen() {
    */
   const allRecords = useMemo<UnifiedFundRecord[]>(() => {
     if (!isAll) return [];
-    const dep: UnifiedFundRecord[] = depositOrders.map((o) => ({
+    /** 后端 `/fund/records` 已有合并视图 ⇒ 优先使用 */
+    if (remoteAllRecords.length) return remoteAllRecords;
+    const dep: UnifiedFundRecord[] = depList.map((o) => ({
       id: o.id,
       type: 'deposit',
       currency: o.currency,
@@ -91,7 +240,7 @@ export function FundOrdersScreen() {
       createdAt: o.createdAt,
       arrivedAt: o.arrivedAt,
     }));
-    const wdr: UnifiedFundRecord[] = withdrawOrders.map((o) => ({
+    const wdr: UnifiedFundRecord[] = wdrList.map((o) => ({
       id: o.id,
       type: 'withdraw',
       currency: o.currency,
@@ -104,7 +253,7 @@ export function FundOrdersScreen() {
       arrivedAt: o.arrivedAt,
     }));
     return [...dep, ...wdr].sort((a, b) => b.createdAt - a.createdAt);
-  }, [isAll, depositOrders, withdrawOrders]);
+  }, [isAll, remoteAllRecords, depList, wdrList]);
 
   /** 状态文案 —— 充值：审核中 / 已到账；提现：待审核 / 已到账（已取消不展示在此页的「是否到账」列） */
   const statusText = (status: string) => {

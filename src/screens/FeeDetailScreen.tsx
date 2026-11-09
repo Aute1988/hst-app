@@ -13,7 +13,7 @@
  *   费用由 `calcFees()` 逐项算出，**不能用当前行情价**重算。
  *   否则汇总金额与逐项明细都会偏离原型。
  */
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { View, Text, ScrollView, StyleSheet, Animated } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useNavigation } from '@react-navigation/native';
@@ -33,6 +33,9 @@ import {
   type FeeItem,
 } from '../data/funds';
 import { fmtMoney } from '../utils/format';
+import { isAuditMode } from '../utils/audit';
+import * as api from '../api';
+import type { ApiFeeGroups } from '../api/types';
 import type { RootStackParamList } from '../navigation/routes';
 import type { MarketKey } from '../types/market';
 
@@ -114,6 +117,56 @@ export function FeeDetailScreen() {
   const [openId, setOpenId] = useState<string | null>(null);
 
   /**
+   * ⚠️ **后端接入** —— 成交费用明细（`GET /fund/fees`）。
+   *
+   * 后端结构：`{groups:[{market, currency, fees:[{id,code,name,side,qty,price,amount,time,date,fees:[{name,amount}],total}]}]}`
+   *
+   * ⚠️ 后端测试账号**暂无成交记录**（`fees:[]`）⇒ 回退到原型静态数据。
+   * 有数据时以后端为准。
+   *
+   * ⚠️ 审计模式跳过远端，避免污染静态基线。
+   */
+  const [remoteFees, setRemoteFees] = useState<ApiFeeGroups['groups']>([]);
+  useEffect(() => {
+    if (isAuditMode()) return;
+    let alive = true;
+    api.fund
+      .fetchFees(cur, side === 'all' ? 'all' : side)
+      .then(
+        (r) => {
+          if (alive) setRemoteFees(r?.groups ?? []);
+        },
+        () => {},
+      );
+    return () => {
+      alive = false;
+    };
+  }, [cur, side]);
+
+  /** 后端记录 → 前端 `Rec` */
+  const remoteRecords = useMemo<Rec[]>(() => {
+    const out: Rec[] = [];
+    for (const g of remoteFees) {
+      for (const f of g.fees) {
+        out.push({
+          id: f.id,
+          t: f.side === 'sell' ? '卖出' : '买入',
+          name: f.name,
+          code: f.code,
+          p: f.price,
+          n: f.qty,
+          ts: f.time || Date.parse(f.date) || 0,
+          items: f.fees.map((x) => ({ name: x.name, amount: x.amount })),
+          total: f.total,
+          amt: f.amount,
+          cur: (g.currency as CurFilter) ?? 'HKD',
+        });
+      }
+    }
+    return out.sort((a, b) => b.ts - a.ts);
+  }, [remoteFees]);
+
+  /**
    * 原型 `feRender()`：
    * ```js
    * const R=feeRecs(FE.cur).filter(r=>FE.t==='全部'||(FE.t==='卖出')===/卖|还券/.test(r.t));
@@ -123,13 +176,12 @@ export function FeeDetailScreen() {
    *   - 买入 → 只保留**非卖出**
    *   - 卖出 → 只保留**卖出**
    */
-  const records = useMemo(
-    () =>
-      ALL_RECORDS.filter(
-        (r) => r.cur === cur && (side === 'all' || (side === 'sell') === /卖|还券/.test(r.t)),
-      ),
-    [cur, side],
-  );
+  const records = useMemo(() => {
+    const src = remoteRecords.length ? remoteRecords : ALL_RECORDS;
+    return src.filter(
+      (r) => r.cur === cur && (side === 'all' || (side === 'sell') === /卖|还券/.test(r.t)),
+    );
+  }, [cur, side, remoteRecords]);
 
   /** 汇总 —— 原型 `feRender()` 的 `tot` / `tod` / `amt` */
   const summary = useMemo(() => {

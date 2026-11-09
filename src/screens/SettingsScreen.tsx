@@ -663,13 +663,36 @@ export function SettingsScreen() {
         visible={avatarVisible}
         onClose={() => setAvatarVisible(false)}
         value={avatarIndex}
-        onChange={(i) => setUser({ avatar: i })}
+        onChange={async (i) => {
+          setUser({ avatar: i });
+          /**
+           * ⚠️ **后端接入** —— `PUT /user/profile/avatar`。
+           *
+           * ⚠️ 后端 `avatar` 是**数字索引**（与前端 `AVATAR_CH` 下标一致），
+           *    不是 URL ⇒ 直接传索引。
+           */
+          try {
+            await api.auth.updateAvatar(i);
+          } catch (e) {
+            const msg = e instanceof api.ApiError ? e.message : '同步失败，请稍后重试';
+            showToast(msg);
+          }
+        }}
       />
       <NicknameSheet
         visible={nicknameVisible}
         onClose={() => setNicknameVisible(false)}
         value={user.nickname}
-        onChange={(nickname) => setUser({ nickname })}
+        onChange={async (nickname) => {
+          setUser({ nickname });
+          /** ⚠️ **后端接入** —— `PUT /user/profile/nickname` */
+          try {
+            await api.auth.updateNickname(nickname);
+          } catch (e) {
+            const msg = e instanceof api.ApiError ? e.message : '同步失败，请稍后重试';
+            showToast(msg);
+          }
+        }}
       />
       <PasswordSheet
         visible={passwordVisible}

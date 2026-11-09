@@ -14,7 +14,7 @@
  *   - `mode='exchange'`（默认）→ 独立「货币兑换」页（无 seg / 无 fnote）
  *   - `mode='convert'`           → 「资金转换」页（seg 两段 + fnote）
  */
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { View, Text, ScrollView, StyleSheet } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useNavigation, useRoute, RouteProp } from '@react-navigation/native';
@@ -31,6 +31,10 @@ import {
   type ExchangeCurrency,
 } from '../data/funds';
 import { fmtMoney } from '../utils/format';
+import { useToast } from '../components/toast';
+import { isAuditMode } from '../utils/audit';
+import * as api from '../api';
+import type { ApiExchange } from '../api/types';
 import type { RootStackParamList } from '../navigation/routes';
 
 type Nav = NativeStackNavigationProp<RootStackParamList>;
@@ -78,12 +82,94 @@ export function ConvertScreen() {
   const [from, setFrom] = useState<ExchangeCurrency>('HKD');
   const [to, setTo] = useState<ExchangeCurrency>('USD');
   const [amount, setAmount] = useState('10000');
+  const { showToast } = useToast();
 
-  const rate = fxRate(from, to);
+  /**
+   * ⚠️ **后端接入** —— 实时汇率（`POST /fund/fx/convert`）。
+   *
+   * 后端返回 `{from,to,amount,converted,rate,rateTime,stale}`，
+   * `rate` 方向 = 1 单位 `from` 等值多少 `to`（与原型 `fxRate()` 口径一致）。
+   *
+   * 后端不可用时回退到静态汇率表（离线兜底）。
+   */
+  const [remoteRate, setRemoteRate] = useState<number | null>(null);
+  /** ⚠️ 兑换中（防重复提交） */
+  const [submitting, setSubmitting] = useState(false);
+
+  useEffect(() => {
+    if (isAuditMode()) return;
+    let alive = true;
+    const amt = Number(amount) || 0;
+    if (amt <= 0) return;
+    api.fund
+      .convertFx({ amount: amt, from, to })
+      .then(
+        (r) => {
+          if (!alive) return;
+          if (r?.rate > 0) setRemoteRate(r.rate);
+        },
+        () => {},
+      );
+    return () => {
+      alive = false;
+    };
+  }, [from, to, amount]);
+
+  /** 后端实时汇率优先，失败回退静态表 */
+  const rate = remoteRate ?? fxRate(from, to);
   const amountNum = Number(amount) || 0;
   const receive = amountNum * rate;
   /** ⚠️ USDT 复用 USD 钱包（原型 `walCur()`） */
   const available = WALLET[WALLET_CUR(from)];
+
+  /**
+   * ⚠️ **后端接入** —— 兑换记录（`GET /fund/exchanges`）。
+   *
+   * 后端返回空数组时保留「暂无记录」文案。
+   */
+  const [exchanges, setExchanges] = useState<ApiExchange[]>([]);
+  useEffect(() => {
+    if (isAuditMode()) return;
+    let alive = true;
+    api.fund
+      .fetchExchanges()
+      .then(
+        (r) => {
+          if (alive) setExchanges(r?.items ?? []);
+        },
+        () => {},
+      );
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  /**
+   * ⚠️ **后端接入** —— 提交兑换（`POST /fund/exchanges`）。
+   *
+   * ⚠️ 后端真实口径是 `POST /fund/exchanges`（货币兑换），
+   *    `POST /fund/fx/convert` 只是**试算**（不落单）。
+   */
+  const doExchange = async () => {
+    if (amountNum <= 0) {
+      showToast('请输入兑换金额');
+      return;
+    }
+    setSubmitting(true);
+    try {
+      await api.fund.submitExchange({ from, to, amount: amountNum });
+      showToast('兑换成功');
+      setAmount('');
+      /** 刷新兑换记录 */
+      const r = await api.fund.fetchExchanges().catch(() => null);
+      if (r) setExchanges(r.items ?? []);
+    } catch (e) {
+      const msg = e instanceof api.ApiError ? e.message : '兑换失败，请稍后重试';
+      showToast(msg);
+    } finally {
+      setSubmitting(false);
+    }
+  };
 
   /* ---------------------------------------------------------------- *
    * 货币兑换
@@ -180,7 +266,11 @@ export function ConvertScreen() {
             <Note>参考汇率实时更新，实际以成交时汇率为准；兑换即时到账</Note>
           )}
 
-          <PrimaryButton label="确认兑换" onPress={() => navigation.goBack()} />
+          <PrimaryButton
+            label={submitting ? '兑换中…' : '确认兑换'}
+            onPress={doExchange}
+            disabled={submitting || amountNum <= 0}
+          />
         </ScrollView>
       </View>
     );
@@ -201,10 +291,43 @@ export function ConvertScreen() {
           showsVerticalScrollIndicator={false}
         >
           <SegRow options={SEG_OPTIONS} value={tab} onChange={setTab} />
-        {/* 原型 `<div class="empty">暂无记录</div>` —— `.empty{ text-align:center; padding:44px 0 60px; color:#999; font-size:13.5px }` */}
-        <Text style={[st.emptyText, { color: colors.t3, fontSize: 13.5 * fontScale }]}>
-          暂无记录
-        </Text>
+          {/**
+           * ⚠️ **后端接入** —— 有兑换记录时展示（`GET /fund/exchanges`）。
+           * 无记录时保持原型 `<div class="empty">暂无记录</div>`。
+           */}
+          {exchanges.length === 0 ? (
+            /* 原型 `<div class="empty">暂无记录</div>` —— `.empty{ text-align:center; padding:44px 0 60px; color:#999; font-size:13.5px }` */
+            <Text style={[st.emptyText, { color: colors.t3, fontSize: 13.5 * fontScale }]}>
+              暂无记录
+            </Text>
+          ) : (
+            <View style={[st.recCard, { backgroundColor: colors.card }]}>
+              {exchanges.map((x, idx) => (
+                <View
+                  key={x.id}
+                  style={[
+                    st.recRow,
+                    {
+                      borderTopColor: colors.isDark ? colors.line : 'rgba(120,135,165,0.1)',
+                      borderTopWidth: idx === 0 ? 0 : 1,
+                    },
+                  ]}
+                >
+                  <View style={{ flex: 1, minWidth: 0 }}>
+                    <Text style={[st.recTitle, { color: colors.t1, fontSize: 14 * fontScale }]}>
+                      {x.fromAmount} {x.from} → {x.toAmount} {x.to}
+                    </Text>
+                    <Text style={[st.recSub, { color: '#98A1B2', fontSize: 11 * fontScale }]}>
+                      汇率 {x.rate} · 手续费 {x.fee} · {x.status}
+                    </Text>
+                  </View>
+                  <Text style={[st.recTime, { color: colors.t3, fontSize: 11 * fontScale }]}>
+                    {x.createdAt ? new Date(x.createdAt).toLocaleDateString() : ''}
+                  </Text>
+                </View>
+              ))}
+            </View>
+          )}
       </ScrollView>
     </View>
   );
@@ -224,4 +347,17 @@ const st = StyleSheet.create({
   exrSub: { marginTop: 4 },
   /** 原型 `.empty{ text-align:center; padding:44px 0 60px; color:#999; font-size:13.5px }` */
   emptyText: { textAlign: 'center', paddingTop: 44, paddingBottom: 60 },
+  /** 原型 `.fcard{ margin:10px 12px 0; border-radius:14px; overflow:hidden }` */
+  recCard: { marginHorizontal: 12, marginTop: 10, borderRadius: 14, overflow: 'hidden' },
+  /** 原型 `.frow{ display:flex; align-items:center; gap:10px; padding:12px 14px; border-top:1px solid rgba(120,135,165,.1) }` */
+  recRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    paddingHorizontal: 14,
+    paddingVertical: 12,
+  },
+  recTitle: { fontWeight: '500' },
+  recSub: { marginTop: 2 },
+  recTime: {},
 });

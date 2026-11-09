@@ -409,6 +409,10 @@ export interface AppState {
    * ⚠️ **后端接入** —— 直接覆盖提现订单列表（来自 `GET /fund/withdrawals`）。
    */
   setWithdrawOrders: (orders: WithdrawOrderItem[]) => void;
+  /**
+   * ⚠️ **后端接入** —— 直接覆盖充值订单列表（来自 `GET /fund/deposits`）。
+   */
+  setDepositOrders: (orders: DepositOrderItem[]) => void;
   /** 推进提现订单状态（待审核 → 已到账） */
   advanceWithdrawOrder: (id: string) => void;
   /** 取消提现订单 */
@@ -539,6 +543,8 @@ export const useAppStore = create<AppState>()(
       setOrders: (orders) => set({ orders }),
       /** ⚠️ **后端接入** —— 直接覆盖提现订单列表 */
       setWithdrawOrders: (orders) => set({ withdrawOrders: orders }),
+      /** ⚠️ **后端接入** —— 直接覆盖充值订单列表 */
+      setDepositOrders: (orders) => set({ depositOrders: orders }),
       addOrder: (order) => {
         const item: OrderItem = {
           ...order,

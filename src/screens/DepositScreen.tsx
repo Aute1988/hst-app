@@ -3,7 +3,7 @@
  *
  * 流程：选择币种（HKD / USD / USDT） → 银行通道一~四 或 USDT 网络 → 转入金额 → 账户信息 → 提交转入通知
  */
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { View, Text, ScrollView, StyleSheet } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useNavigation } from '@react-navigation/native';
@@ -20,11 +20,14 @@ import {
   DEPOSIT_CHANNELS,
   USDT_DEPOSIT_INFO,
   USDT_NETWORKS,
+  type DepositChannel,
   type UsdtNetwork,
 } from '../data/funds';
 import { fmtMoney } from '../utils/format';
 import { chooseImageSource } from '../utils/imagePicker';
 import { useAppStore } from '../store/useAppStore';
+import { isAuditMode } from '../utils/audit';
+import type { ApiDepositChannels, ApiUsdtDepositConfig } from '../api/types';
 import * as api from '../api';
 import type { RootStackParamList } from '../navigation/routes';
 
@@ -68,18 +71,91 @@ export function DepositScreen() {
   const isUsdt = cur === 'USDT';
 
   /**
+   * ⚠️ **后端接入** —— 收款通道（`GET /fund/deposit-channels`）。
+   *
+   * 后端实测返回 `{channels:[]}`（测试环境未配置）⇒ **保留静态 4 通道**。
+   * 有数据时以后端为准。
+   *
+   * ⚠️ 审计模式跳过远端，避免污染静态基线。
+   */
+  const [remoteChannels, setRemoteChannels] = useState<ApiDepositChannels['channels']>([]);
+  useEffect(() => {
+    if (isAuditMode()) return;
+    let alive = true;
+    api.fund
+      .fetchDepositChannels(cur)
+      .then(
+        (r) => {
+          if (alive) setRemoteChannels(r?.channels ?? []);
+        },
+        () => {},
+      );
+    return () => {
+      alive = false;
+    };
+  }, [cur]);
+
+  /**
+   * ⚠️ **后端接入** —— USDT 充值配置（`GET /fund/usdt-deposit-config`）。
+   *
+   * 后端返回**单个**网络结构（`{network, depositAddress, minAmount, confirmations, notice}`），
+   * 文档写的是 `networks[]` 数组 —— 此处按实际实现取单个网络。
+   */
+  const [usdtCfg, setUsdtCfg] = useState<ApiUsdtDepositConfig | null>(null);
+  useEffect(() => {
+    if (isAuditMode()) return;
+    let alive = true;
+    api.fund
+      .fetchUsdtDepositConfig()
+      .then(
+        (r) => {
+          if (alive) setUsdtCfg(r);
+        },
+        () => {},
+      );
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  /**
    * 收款通道 —— 原型 `组件/功能页/61_资金存入.html` 的 `#dpB` 是**固定 4 个通道**（与币种无关）：
    *   `<span class="chip on" data-v="通道一">通道一</span> … 通道四`
    * （规范 12.1：每币种均需 4 条通道）
+   *
+   * ⚠️ 后端有数据时用后端，否则用静态 4 通道。
    */
-  const channels = DEPOSIT_CHANNELS;
+  const channels: DepositChannel[] = remoteChannels.length
+    ? remoteChannels.map((c) => ({
+        id: c.id,
+        label: c.label,
+        bank: c.bank,
+        accountName: c.accountName,
+        accountPrefix: c.accountPrefix || c.accountNo,
+        swift: c.swift,
+        arrival: c.arrival,
+      }))
+    : DEPOSIT_CHANNELS;
 
   const channel = useMemo(
     () => channels.find((c) => c.id === channelId) ?? channels[0],
     [channels, channelId],
   );
 
-  const usdtInfo = USDT_DEPOSIT_INFO[net];
+  /**
+   * USDT 充值信息 —— 后端配置优先（地址 / 最小额），否则用静态表。
+   */
+  const usdtInfo = useMemo(() => {
+    const base = USDT_DEPOSIT_INFO[net];
+    if (!usdtCfg) return base;
+    /** ⚠️ 后端只返回单个网络 ⇒ 网络不匹配时不采用后端地址 */
+    const sameNet = usdtCfg.network === net;
+    return {
+      address: sameNet && usdtCfg.depositAddress ? usdtCfg.depositAddress : base.address,
+      min: usdtCfg.minAmount ?? base.min,
+      arrival: base.arrival,
+    };
+  }, [net, usdtCfg]);
 
   const amountNum = Number(amount.replace(/,/g, '')) || 0;
   const minAmount = isUsdt ? usdtInfo.min : 0;

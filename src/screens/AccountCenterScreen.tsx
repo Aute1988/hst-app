@@ -38,7 +38,7 @@
  *   - `.form label span { width:96px; color:#333 }` —— 标签色是**固定 #333**，不是 `--t1`
  *   - `.fsh` 为 13px / 600 / `--ink`；`.fbtn` 文字为 14px / 500 / **白色居中**
  */
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { View, Text, ScrollView, TextInput, StyleSheet, type TextStyle } from 'react-native';
 import { LinearGradient } from 'expo-linear-gradient';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -51,6 +51,9 @@ import { NavBar } from '../components/ui';
 import { SegRow, ChipGroup, FieldLabel, MiniButton, FCard } from '../components/forms';
 import { GradientButton } from '../components/hero';
 import { useAppStore } from '../store/useAppStore';
+import { isAuditMode } from '../utils/audit';
+import * as api from '../api';
+import type { BankCard, UsdtAddress } from '../api/types';
 import type { RootStackParamList } from '../navigation/routes';
 
 type Nav = NativeStackNavigationProp<RootStackParamList>;
@@ -157,8 +160,40 @@ export function AccountCenterScreen({ route }: { route?: { params?: { tab?: Tab 
    * ⚠️ 原型账户中心**不预置**演示卡 / 地址（`acCards()` 只在 `FS.bank` 有值时塞一张）。
    * 故这里必须用空数组兜底，不能用 `DEFAULT_CARDS`（否则会多出「招商银行 / 默认 / …」）。
    */
-  const cardList = cards ?? [];
-  const addrList = addrs ?? [];
+  /**
+   * ⚠️ **后端接入** —— 银行卡 / USDT 地址列表。
+   *
+   * - `GET /account/bank-cards` → `{list:[{id,holder,bank,branch,cardNo,isDefault}]}`
+   * - `GET /account/usdt-addresses` → `{list:[{id,net,addr,remark,isDefault}]}`
+   *
+   * 后端返回空数组时保留本地数据（测试账号可能一张都没有）。
+   * ⚠️ 审计模式跳过远端，避免污染静态基线。
+   */
+  const [remoteCards, setRemoteCards] = useState<BankCard[]>([]);
+  const [remoteAddrs, setRemoteAddrs] = useState<UsdtAddress[]>([]);
+  /** ⚠️ 提交中（防重复提交） */
+  const [submitting, setSubmitting] = useState(false);
+
+  useEffect(() => {
+    if (isAuditMode()) return;
+    let alive = true;
+    (async () => {
+      const [c, a] = await Promise.all([
+        api.account.fetchBankCards().catch(() => null),
+        api.account.fetchUsdtAddresses().catch(() => null),
+      ]);
+      if (!alive) return;
+      setRemoteCards(c?.list ?? []);
+      setRemoteAddrs(a?.list ?? []);
+    })();
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  /** 后端有数据优先，否则用本地 */
+  const cardList = remoteCards.length ? remoteCards : (cards ?? []);
+  const addrList = remoteAddrs.length ? remoteAddrs : (addrs ?? []);
 
   const cardValid =
     holder.trim().length >= 2 &&
@@ -167,33 +202,139 @@ export function AccountCenterScreen({ route }: { route?: { params?: { tab?: Tab 
     isValidCard(cardNo);
   const addrValid = isValidAddr(net, addr);
 
-  const submitCard = () => {
+  /**
+   * ⚠️ **后端接入** —— 添加银行卡（`POST /account/bank-cards`）。
+   *
+   * ⚠️ 后端实测：`branch`（开户支行）**可省略**，但 `holder` / `bank` / `cardNo` 必填；
+   *    重复绑卡返 `40001 该银行卡已绑定`。
+   */
+  const submitCard = async () => {
     if (!cardValid) return;
-    addCard({
-      holder: holder.trim(),
-      bank: bank.trim(),
-      branch: branch.trim(),
-      cardNo: formatCard(cardNo),
-      isDefault: cardList.length === 0,
-    });
-    setHolder('');
-    setBank('');
-    setBranch('');
-    setCardNo('');
-    showToast('银行卡添加成功');
+    setSubmitting(true);
+    try {
+      const r = await api.account.addBankCard({
+        holder: holder.trim(),
+        bank: bank.trim(),
+        branch: branch.trim(),
+        cardNo: formatCard(cardNo),
+      });
+      /** 后端返回 `{openStep, card}` —— 用返回的卡覆盖本地（保证 id 正确） */
+      if (r?.card) {
+        const next = [...cardList.filter((c) => c.id !== r.card.id), r.card];
+        setRemoteCards(next as BankCard[]);
+      } else {
+        addCard({
+          holder: holder.trim(),
+          bank: bank.trim(),
+          branch: branch.trim(),
+          cardNo: formatCard(cardNo),
+          isDefault: cardList.length === 0,
+        });
+      }
+      setHolder('');
+      setBank('');
+      setBranch('');
+      setCardNo('');
+      showToast('银行卡添加成功');
+    } catch (e) {
+      const msg = e instanceof api.ApiError ? e.message : '添加失败，请稍后重试';
+      showToast(msg);
+    } finally {
+      setSubmitting(false);
+    }
   };
 
-  const submitAddr = () => {
+  /**
+   * ⚠️ **后端接入** —— 删除银行卡（`DELETE /account/bank-cards/{id}`）。
+   */
+  const doRemoveCard = async (id: string) => {
+    try {
+      await api.account.deleteBankCard(id);
+      setRemoteCards((prev) => prev.filter((c) => c.id !== id));
+      removeCard(id);
+      showToast('已删除');
+    } catch (e) {
+      const msg = e instanceof api.ApiError ? e.message : '删除失败，请稍后重试';
+      showToast(msg);
+    }
+  };
+
+  /**
+   * ⚠️ **后端接入** —— 设为默认银行卡（`PUT /account/bank-cards/{id}/default`）。
+   */
+  const doSetDefaultCard = async (id: string) => {
+    try {
+      await api.account.setDefaultBankCard(id);
+      setRemoteCards((prev) => prev.map((c) => ({ ...c, isDefault: c.id === id })));
+      setDefaultCard(id);
+      showToast('已设为默认银行卡');
+    } catch (e) {
+      const msg = e instanceof api.ApiError ? e.message : '设置失败，请稍后重试';
+      showToast(msg);
+    }
+  };
+
+  /**
+   * ⚠️ **后端接入** —— 添加 USDT 地址（`POST /account/usdt-addresses`）。
+   *
+   * ⚠️ 后端只认 `net` / `addr` / `remark`；`net` 枚举限 `TRC20` / `ERC20`；
+   *    重复地址返 `40001 该地址已添加`。
+   */
+  const submitAddr = async () => {
     if (!addrValid) return;
-    addUsdtAddr({
-      net,
-      addr: addr.trim(),
-      remark: remark.trim() || undefined,
-      isDefault: !addrList.some((a) => a.net === net),
-    });
-    setRemark('');
-    setAddr('');
-    showToast('地址添加成功');
+    setSubmitting(true);
+    try {
+      const r = await api.account.addUsdtAddress(net, addr.trim(), remark.trim() || undefined);
+      const created = r?.addr;
+      if (created) {
+        setRemoteAddrs((prev) => [...prev.filter((a) => a.id !== created.id), created]);
+      } else {
+        addUsdtAddr({
+          net,
+          addr: addr.trim(),
+          remark: remark.trim() || undefined,
+          isDefault: !addrList.some((a) => a.net === net),
+        });
+      }
+      setRemark('');
+      setAddr('');
+      showToast('地址添加成功');
+    } catch (e) {
+      const msg = e instanceof api.ApiError ? e.message : '添加失败，请稍后重试';
+      showToast(msg);
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  /**
+   * ⚠️ **后端接入** —— 删除 USDT 地址（`DELETE /account/usdt-addresses/{id}`）。
+   */
+  const doRemoveAddr = async (id: string) => {
+    try {
+      await api.account.deleteUsdtAddress(id);
+      setRemoteAddrs((prev) => prev.filter((a) => a.id !== id));
+      removeUsdtAddr(id);
+      showToast('已删除');
+    } catch (e) {
+      const msg = e instanceof api.ApiError ? e.message : '删除失败，请稍后重试';
+      showToast(msg);
+    }
+  };
+
+  /**
+   * ⚠️ **后端接入** —— 设为默认 USDT 地址（`PUT /account/usdt-addresses/{id}/default`）。
+   */
+  const doSetDefaultAddr = async (id: string) => {
+    try {
+      await api.account.setDefaultUsdtAddress(id);
+      setRemoteAddrs((prev) => prev.map((a) => ({ ...a, isDefault: a.id === id })));
+      setDefaultUsdtAddr(id);
+      showToast('已设为默认地址');
+    } catch (e) {
+      const msg = e instanceof api.ApiError ? e.message : '设置失败，请稍后重试';
+      showToast(msg);
+    }
   };
 
   return (
@@ -256,8 +397,7 @@ export function AccountCenterScreen({ route }: { route?: { params?: { tab?: Tab 
                             <Text
                               style={st.bcOp}
                               onPress={() => {
-                                setDefaultCard(c.id);
-                                showToast('已设为默认银行卡');
+                                doSetDefaultCard(c.id);
                               }}
                             >
                               设为默认
@@ -266,8 +406,7 @@ export function AccountCenterScreen({ route }: { route?: { params?: { tab?: Tab 
                           <Text
                             style={st.bcOp}
                             onPress={() => {
-                              removeCard(c.id);
-                              showToast('已删除');
+                              doRemoveCard(c.id);
                             }}
                           >
                             删除
@@ -324,7 +463,11 @@ export function AccountCenterScreen({ route }: { route?: { params?: { tab?: Tab 
                 </Field>
               </View>
 
-              <GradientButton label="添加银行卡" disabled={!cardValid} onPress={submitCard} />
+              <GradientButton
+                label={submitting ? '添加中…' : '添加银行卡'}
+                disabled={!cardValid || submitting}
+                onPress={submitCard}
+              />
             </FCard>
 
             <View style={[st.fnote, { backgroundColor: colors.tint }]}>
@@ -394,8 +537,7 @@ export function AccountCenterScreen({ route }: { route?: { params?: { tab?: Tab 
                           <MiniButton
                             label="设为默认"
                             onPress={() => {
-                              setDefaultUsdtAddr(a.id);
-                              showToast('已设为默认地址');
+                              doSetDefaultAddr(a.id);
                             }}
                           />
                         )}
@@ -403,8 +545,7 @@ export function AccountCenterScreen({ route }: { route?: { params?: { tab?: Tab 
                           label="删除"
                           off
                           onPress={() => {
-                            removeUsdtAddr(a.id);
-                            showToast('已删除');
+                            doRemoveAddr(a.id);
                           }}
                         />
                       </View>
@@ -454,7 +595,11 @@ export function AccountCenterScreen({ route }: { route?: { params?: { tab?: Tab 
                 </Field>
               </View>
 
-              <GradientButton label="添加地址" disabled={!addrValid} onPress={submitAddr} />
+              <GradientButton
+                label={submitting ? '添加中…' : '添加地址'}
+                disabled={!addrValid || submitting}
+                onPress={submitAddr}
+              />
             </FCard>
 
             <View style={[st.fnote, { backgroundColor: colors.tint }]}>
