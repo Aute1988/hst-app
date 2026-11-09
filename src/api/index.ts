@@ -64,6 +64,7 @@ export * as fund from './fund';
 export * as user from './user';
 export * as content from './content';
 export * as files from './files';
+export * as margin from './margin';
 
 // —— 类型 ——
 export type * from './types';

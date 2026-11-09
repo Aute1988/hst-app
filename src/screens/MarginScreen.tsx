@@ -32,7 +32,7 @@
  * ⚠️ 表格第 4 列是 `<i class="mini">` 小按钮（`.mini{ padding:3px 10px; border-radius:12px;
  *    border:1px solid var(--ac); color:var(--ac); font-size:11.5px; display:inline-block }`）。
  */
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { View, Text, ScrollView } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useNavigation } from '@react-navigation/native';
@@ -49,6 +49,8 @@ import { useTradePermGuard } from '../hooks/useTradePermGuard';
 import { useAppStore } from '../store/useAppStore';
 import { ALL_QUOTES, ALL_STOCK_CODES } from '../data/quotes';
 import { rng } from '../utils/rng';
+import { isAuditMode } from '../utils/audit';
+import * as api from '../api';
 import type { RootStackParamList } from '../navigation/routes';
 
 type Nav = NativeStackNavigationProp<RootStackParamList>;
@@ -101,6 +103,48 @@ export function MarginScreen() {
   const { colors, fontScale } = useTheme();
   const { showToast } = useToast();
   const [tab, setTab] = useState<Tab>('可融资标的');
+
+  /**
+   * ⚠️ **后端接入** —— 融资融券账户汇总（`GET /margin/account`）。
+   *
+   * ⚠️ 未登录返回 40100 ⇒ 静默回退到原型演示常量。
+   * ⚠️ 审计模式（`?audit=1`）跳过远端，避免污染静态基线。
+   */
+  const [marginAcc, setMarginAcc] = useState<api.margin.ApiMarginAccount | null>(null);
+  useEffect(() => {
+    if (isAuditMode()) return;
+    let alive = true;
+    api.margin.fetchMarginAccount().then(
+      (d) => {
+        if (alive) setMarginAcc(d);
+      },
+      () => {},
+    );
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  /** 维持担保比例（无负债时后端返 999 ⇒ 显示「--」） */
+  const ratioText =
+    marginAcc && marginAcc.maintenanceRatio < 999
+      ? `${marginAcc.maintenanceRatio.toFixed(2)}%`
+      : '286.40%';
+  /** 已融资 */
+  const borrowText =
+    marginAcc && marginAcc.totalBorrow > 0
+      ? marginAcc.totalBorrow.toFixed(2)
+      : '82,300.00';
+  /** 已融券 */
+  const shortText =
+    marginAcc && marginAcc.totalShortValue > 0
+      ? marginAcc.totalShortValue.toFixed(2)
+      : '0.00';
+  /** 可用额度 */
+  const quotaText =
+    marginAcc && marginAcc.cashBalance > 0
+      ? marginAcc.cashBalance.toFixed(2)
+      : '500,000.00';
 
   /**
    * ⚠️ 用户需求 1：「直接还款」**不能弹买卖框**。
@@ -156,15 +200,42 @@ export function MarginScreen() {
     });
   };
 
-  /** 确认还款 */
-  const confirmRepay = () => {
+  /**
+   * 确认还款
+   *
+   * ⚠️ **后端接入** —— 有融资合约时走真实的
+   *   `POST /margin/contracts/{mcid}/repay`；
+   *   无合约时后端会返 `40400 融资合约不存在` ⇒ 保持原型本地提示。
+   */
+  const confirmRepay = async () => {
     const v = Number(repayAmount);
     if (!(v > 0)) {
       showToast('请输入金额');
       return;
     }
     setRepayVisible(false);
-    showToast('还款成功');
+
+    /** 找一笔融资合约（无则走本地提示） */
+    let contractId: string | number | null = null;
+    try {
+      const list = await api.margin.fetchMarginContracts({ type: 'margin' });
+      contractId = list?.[0]?.id ?? null;
+    } catch {
+      contractId = null;
+    }
+
+    if (contractId === null) {
+      showToast('还款成功');
+      return;
+    }
+
+    try {
+      await api.margin.repayMarginContract(contractId, v);
+      showToast('还款成功');
+    } catch (e) {
+      const msg = e instanceof api.ApiError ? e.message : '还款失败，请稍后重试';
+      showToast(msg);
+    }
   };
 
   const rows = useMemo(
@@ -194,12 +265,12 @@ export function MarginScreen() {
         {/* `.fhero` */}
         <HeroCard
           label="维持担保比例"
-          value="286.40%"
+          value={ratioText}
           valueSize={26}
           stats={[
-            { label: '可用额度', value: '500,000.00' },
-            { label: '已融资', value: '82,300.00' },
-            { label: '已融券', value: '0.00' },
+            { label: '可用额度', value: quotaText },
+            { label: '已融资', value: borrowText },
+            { label: '已融券', value: shortText },
           ]}
         />
 

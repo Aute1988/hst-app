@@ -23,6 +23,7 @@ import { NavBar } from '../components/ui';
 import { AccentGradient } from '../components/hero';
 import { ScalePressable } from '../components/press';
 import { QUICK_QUESTIONS, botReply } from '../data/funds';
+import * as api from '../api';
 import type { RootStackParamList } from '../navigation/routes';
 
 type Nav = NativeStackNavigationProp<RootStackParamList>;
@@ -52,6 +53,14 @@ export function CustomerServiceScreen() {
   /** 原型 `.bub.typing` —— 客服「正在输入…」占位气泡 */
   const [typing, setTyping] = useState(false);
 
+  /**
+   * 发送消息
+   *
+   * ⚠️ **后端接入** —— 优先用真实客服（`POST /support/chat`），
+   *   超时 / 失败时回退到本地 `botReply`（离线兜底）。
+   *
+   * ⚠️ 后端参数名是 **`question`**（不是 `message`）——见 `api/content.ts`。
+   */
   const send = (text?: string) => {
     const question = (text ?? input).trim();
     if (!question) return;
@@ -60,7 +69,6 @@ export function CustomerServiceScreen() {
     msgSeq.current += 1;
     const seq = msgSeq.current;
     const userItem: ChatItem = { id: `u${seq}`, from: 'me', text: question };
-    const botItem: ChatItem = { id: `b${seq}`, from: 'bot', text: botReply(question) };
 
     setChat((prev) => [...prev, userItem]);
     setInput('');
@@ -69,11 +77,39 @@ export function CustomerServiceScreen() {
 
     setTimeout(() => {
       setTyping(false);
-      setChat((prev) => [...prev, botItem]);
+      setChat((prev) => [
+        ...prev,
+        { id: `b${seq}`, from: 'bot', text: botReply(question) },
+      ]);
       setTimeout(() => {
         scrollRef.current?.scrollToEnd({ animated: true });
       }, 60);
     }, 700);
+
+    /**
+     * ⚠️ 后端回答到达后覆盖本地回复（用同一个 id 替换）。
+     * 后端无匹配时 `matched: false` ⇒ 保留本地兜底文案。
+     */
+    api.content
+      .chat(question)
+      .then((r) => {
+        if (!r?.answer) return;
+        setChat((prev) => {
+          const exists = prev.some((m) => m.id === `b${seq}`);
+          const item: ChatItem = {
+            id: `b${seq}`,
+            from: 'bot',
+            text: r.matched ? r.answer : botReply(question),
+          };
+          return exists
+            ? prev.map((m) => (m.id === `b${seq}` ? item : m))
+            : [...prev, item];
+        });
+        setTimeout(() => {
+          scrollRef.current?.scrollToEnd({ animated: true });
+        }, 60);
+      })
+      .catch(() => {});
   };
 
   return (

@@ -153,18 +153,30 @@ export function WithdrawScreen() {
    * 真正提交提现单（用户需求 1：需先通过资金密码验证）
    *
    * ⚠️ **后端接入** —— 真实提现（`POST /fund/withdrawals`）。
+   *
+   * ⚠️ **v2.1 参数口径实测结论**：
+   *   - `fundPassword` **必填**（缺失 → `40001`）；
+   *   - 银行提现：必填 `bankName` / `bankAccount` / `holder`（后端**不认** `cardId`）；
+   *   - USDT 提现：网络字段名是 `network`（**不是** `net`）。
    */
-  const doSubmit = async () => {
+  const doSubmit = async (fundPassword: string) => {
     const amt = Number(amount) || 0;
     setSubmitting(true);
     try {
       const r = await api.fund.submitWithdraw({
         currency: cur,
         amount: amt,
-        method: isUsdt ? 'usdt' : 'bank',
-        address: isUsdt ? address.trim() : undefined,
-        cardId: !isUsdt ? card?.id : undefined,
-        net: isUsdt ? net : undefined,
+        fundPassword,
+        ...(isUsdt
+          ? {
+              network: net,
+              address: address.trim(),
+            }
+          : {
+              bankName: card?.bank,
+              bankAccount: cardNo,
+              holder: cardHolder,
+            }),
       });
       addWithdrawOrder({
         currency: cur,

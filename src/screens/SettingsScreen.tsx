@@ -93,6 +93,7 @@ import { useToast } from '../components/toast';
 import { useToggleKnob } from '../hooks/useAnimations';
 import { useAppStore } from '../store/useAppStore';
 import { clearCache, isCacheCleared } from '../utils/cache';
+import * as api from '../api';
 import type { RootStackParamList } from '../navigation/routes';
 
 type Nav = NativeStackNavigationProp<RootStackParamList>;
@@ -213,6 +214,20 @@ export function SettingsScreen() {
 
   const [pushEnabled, setPushEnabled] = useState(true);
   const [refreshEnabled, setRefreshEnabled] = useState(true);
+  /**
+   * ⚠️ **后端接入** —— 切换开关时同步到 `PUT /user/preferences`
+   *   （`pushEnabled` / `liveRefreshEnabled`）。
+   *
+   * ⚠️ 后端 GET 返回的是**字符串** `"1"` / `"0"`，PUT 接受**布尔**。
+   */
+  const onPushChange = (v: boolean) => {
+    setPushEnabled(v);
+    api.user.updatePreferences({ pushEnabled: v }).catch(() => {});
+  };
+  const onRefreshChange = (v: boolean) => {
+    setRefreshEnabled(v);
+    api.user.updatePreferences({ liveRefreshEnabled: v }).catch(() => {});
+  };
   const [avatarVisible, setAvatarVisible] = useState(false);
   const [nicknameVisible, setNicknameVisible] = useState(false);
   const [passwordVisible, setPasswordVisible] = useState(false);
@@ -561,7 +576,7 @@ export function SettingsScreen() {
               <Text style={labelStyle}>消息推送</Text>
               <Text style={subStyle}>行情异动、成交回报及时通知</Text>
             </View>
-            <PushToggle value={pushEnabled} onChange={setPushEnabled} />
+            <PushToggle value={pushEnabled} onChange={onPushChange} />
           </View>
 
           <View style={[st.frow, { borderTopColor: colors.rowLine }]}>
@@ -569,7 +584,7 @@ export function SettingsScreen() {
               <Text style={labelStyle}>行情自动刷新</Text>
               <Text style={subStyle}>关闭后行情停止跳动</Text>
             </View>
-            <PushToggle value={refreshEnabled} onChange={setRefreshEnabled} />
+            <PushToggle value={refreshEnabled} onChange={onRefreshChange} />
           </View>
         </FCard>
 

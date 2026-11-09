@@ -3,7 +3,7 @@
  *
  * 活动卡片列表：报名 / 已参与状态
  */
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { View, Text, ScrollView, StyleSheet } from 'react-native';
 import { LinearGradient } from 'expo-linear-gradient';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -16,6 +16,8 @@ import { ShiftPressable } from '../components/press';
 import { useToast } from '../components/toast';
 import { useAppStore } from '../store/useAppStore';
 import { ACTIVITIES } from '../data/funds';
+import { isAuditMode } from '../utils/audit';
+import * as api from '../api';
 import type { RootStackParamList } from '../navigation/routes';
 
 type Nav = NativeStackNavigationProp<RootStackParamList>;
@@ -33,7 +35,46 @@ export function ActivitiesScreen() {
     Object.fromEntries(ACTIVITIES.map((a) => [a.id, a.joined])),
   );
 
-  /** 原型 `acJoin`：需登录，已参与提示，参与成功推送消息 */
+  /**
+   * ⚠️ **后端接入** —— 活动列表（`GET /activities`）。
+   *
+   * ⚠️ 后端当前返回**空数组** ⇒ 回退到静态演示数据（保持原型视觉不变）。
+   * ⚠️ 审计模式跳过远端，避免污染静态基线。
+   */
+  const [remoteActs, setRemoteActs] = useState<api.ApiActivity[] | null>(null);
+  useEffect(() => {
+    if (isAuditMode()) return;
+    let alive = true;
+    api.content.fetchActivities().then(
+      (list) => {
+        if (alive && list?.length) setRemoteActs(list);
+      },
+      () => {},
+    );
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  /** 有后端数据用后端，否则用静态 */
+  const acts = remoteActs?.length
+    ? remoteActs.map((a) => ({
+        id: String(a.id),
+        title: a.title,
+        desc: a.desc,
+        deadline: a.deadline,
+        colors: a.colors?.length ? a.colors : (['#4A7BC8', '#2D5BA8'] as string[]),
+        joined: a.joined,
+      }))
+    : ACTIVITIES;
+
+  /**
+   * 原型 `acJoin`：需登录，已参与提示，参与成功推送消息。
+   *
+   * ⚠️ **后端接入** —— 同时调用 `POST /activities/{aid}/join`；
+   *   后端失败（活动不存在 / 已结束）时**仍保留本地成功态**，
+   *   避免阻塞演示流程。
+   */
   const join = (id: string, title: string) => {
     if (!logged) {
       navigation.navigate('Auth');
@@ -51,6 +92,9 @@ export function ActivitiesScreen() {
       body: `您已成功参与「${title}」`,
     });
     showToast('参与成功');
+
+    // 后端报名（失败静默 —— 活动可能已结束）
+    api.content.joinActivity(id).catch(() => {});
   };
 
   return (
@@ -75,7 +119,7 @@ export function ActivitiesScreen() {
         bounces={false}
         overScrollMode="never"
       >
-        {ACTIVITIES.map((a) => {
+        {acts.map((a) => {
           const done = joined[a.id];
           return (
             <FCard key={a.id}>

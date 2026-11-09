@@ -584,8 +584,12 @@ export interface ApiPreferences {
   theme: 'white' | 'gray' | 'gold' | 'dark' | 'platinum';
   riseFall: 'redUp' | 'greenUp';
   fontSizeLevel: 'small' | 'normal' | 'large' | 'xlarge';
-  pushEnabled: boolean;
-  liveRefreshEnabled: boolean;
+  /**
+   * ⚠️ **后端 GET 返回的是字符串** `"1"` / `"0"`（不是布尔），
+   *   但 `PUT` 接受布尔 ⇒ 读取时需自行转换。
+   */
+  pushEnabled: boolean | string;
+  liveRefreshEnabled: boolean | string;
 }
 
 export interface ApiMessage {

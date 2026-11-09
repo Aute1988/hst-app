@@ -85,6 +85,15 @@ export async function fetchActivities(): Promise<ApiActivity[]> {
   return data?.list ?? [];
 }
 
+/**
+ * 7.11 参与活动
+ *
+ * ⚠️ 实测：活动列表为空时返回 `40400 活动不存在或已结束`（正常业务约束，非缺陷）。
+ */
+export function joinActivity(id: string | number) {
+  return post(`/activities/${encodeURIComponent(String(id))}/join`, {});
+}
+
 /* ------------------------------------------------------------------ *
  * 7.9 Banner
  * ------------------------------------------------------------------ */
@@ -98,8 +107,15 @@ export async function fetchBanners(): Promise<ApiBanner[]> {
  * 7.10 ~ 7.12 客服
  * ------------------------------------------------------------------ */
 
-export function chat(message: string): Promise<ApiChatResult> {
-  return post<ApiChatResult>('/support/chat', { message });
+/**
+ * 7.8 客服问答
+ *
+ * ⚠️ **参数名是 `question`，不是 `message`**（v2.1 实测确认）：
+ *   - 传 `question` → `matched: true`，能匹配到 FAQ；
+ *   - 传 `message`  → `matched: false`，后端收不到问题内容。
+ */
+export function chat(question: string): Promise<ApiChatResult> {
+  return post<ApiChatResult>('/support/chat', { question });
 }
 
 export async function fetchQuickQuestions(): Promise<string[]> {

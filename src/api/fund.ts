@@ -112,6 +112,15 @@ export interface DepositPayload {
   voucherImageId?: string;
 }
 
+/**
+ * 创建充值单。
+ *
+ * ⚠️ **后端 P0 bug（2026-11-09 实测）**：
+ *   只要带了**合法的** `voucherImageId`（刚上传成功拿到的 `OSS_xxxxx`），
+ *   后端就返回 **HTTP 500**（HTML 错误页，非 JSON）；
+ *   去掉 `voucherImageId` 则正常返回 `40001 请先上传转账凭证`。
+ *   ⇒ 与 `GET /files/{fid}` 500 同源（上传后未写入文件记录表）。
+ */
 export async function submitDeposit(
   payload: DepositPayload,
 ): Promise<ApiDepositOrder> {
@@ -136,16 +145,22 @@ export async function fetchDeposits(
 export interface WithdrawPayload {
   currency: string;
   amount: number;
-  method: 'bank' | 'usdt';
-  /** method=bank */
-  cardId?: string;
+  /** ⚠️ 资金密码（6 位数字）—— **后端必填**，缺失返 `40001` */
+  fundPassword: string;
+  /**
+   * ⚠️ **银行提现**（后端 v2.1 实测口径）：
+   *   `bankName` / `bankAccount` / `holder` **三者均为必填**，
+   *   缺失返 `40001 bankName / bankAccount / holder 均为必填`。
+   *   ⚠️ 后端**不接受** `cardId`（绑卡 ID）——必须展开成上面三个明文字段。
+   */
+  bankName?: string;
+  bankAccount?: string;
   holder?: string;
-  /** method=usdt */
-  addressId?: string;
+  /**
+   * ⚠️ **USDT 链上提现**：网络字段名是 `network`（**不是** `net`）。
+   */
+  network?: string;
   address?: string;
-  net?: string;
-  /** 资金密码 */
-  fundPassword?: string;
 }
 
 export async function submitWithdraw(

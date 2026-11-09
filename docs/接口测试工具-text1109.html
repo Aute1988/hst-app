@@ -1,0 +1,384 @@
+﻿<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width,initial-scale=1">
+    <title>åçé App v2.1 æ¥å£æµè¯å·¥å·</title>
+    <style>
+        body{font-family:"Microsoft YaHei",Arial,sans-serif;background:#f2f4f8;margin:0;padding:16px;color:#222;font-size:14px}
+        h1{font-size:20px;margin:0 0 12px}
+        .card{background:#fff;border-radius:8px;padding:12px 16px;margin-bottom:14px;box-shadow:0 1px 3px rgba(0,0,0,.08)}
+        .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:10px}
+        label{font-size:12px;color:#888;display:block;margin-bottom:2px}
+        input[type=text]{width:100%;box-sizing:border-box;padding:5px 7px;border:1px solid #d5d8de;border-radius:4px;font-size:13px}
+        input[type=text]:focus{border-color:#2d8cf0;outline:none}
+        h2{font-size:15px;margin:4px 0 6px;color:#1a3d6e}
+        .btn{border:none;border-radius:4px;padding:5px 12px;background:#2d8cf0;color:#fff;cursor:pointer;font-size:12px}
+        .btn:hover{opacity:.85}
+        .btn.green{background:#19be6b}.btn.gray{background:#808695}
+        .api{border-top:1px dashed #e6e8ee;padding:8px 0;display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+        .m{font-weight:700;font-size:11px;padding:2px 7px;border-radius:4px;color:#fff;min-width:46px;text-align:center}
+        .GET{background:#2d8cf0}.POST{background:#19be6b}.PUT{background:#ff9900}.DELETE{background:#ed4014}
+        .path{font-family:Consolas,monospace;font-size:12px;color:#333;background:#f4f6fa;padding:2px 6px;border-radius:4px}
+        .pk{font-size:11px;color:#999;margin-left:6px}
+        .pv{width:150px}
+        .t{font-size:13px;font-weight:600;margin-right:4px}
+        pre.out{width:100%;display:block;background:#0d1117;color:#7ee787;padding:10px;border-radius:6px;font-size:12px;max-height:320px;overflow:auto;white-space:pre-wrap;margin:6px 0 0}
+        .tip{font-size:12px;color:#999}
+        .gh{cursor:pointer;user-select:none;display:flex;align-items:center;gap:8px}
+        .gh:hover{color:#0b5fb0}
+        .ar{display:inline-block;transition:transform .15s;font-size:12px;color:#999}
+        .sec.folded .gbody{display:none}
+        .sec.folded .ar{transform:rotate(-90deg)}
+        .cnt{font-size:12px;color:#aaa;font-weight:400}
+        .toolbar{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+#kw{width:280px}
+.bb-btn{background:#19be6b;margin-left:8px}
+.bb-btn:disabled{opacity:.5;cursor:not-allowed}
+.bstat{margin-left:auto;font-size:12px;color:#666;font-weight:400;cursor:pointer}
+    </style>
+</head>
+<body>
+<h1>åçé App v2.1 æ¥å£æµè¯å·¥å·ï¼å± 112 é¡¹ Â· åæ°ä¸æ§å¶å¨ input å¯¹é½ï¼</h1>
+
+<div class="card">
+    <h2>åºç¡åæ°ï¼æ¹å¨å³å¨å±çæï¼èªå¨ä¿å­å°æ¬æºï¼</h2>
+    <div class="grid">
+        <div><label>URL å°åï¼API æ ¹ï¼</label><input type="text" id="b_baseUrl" placeholder="http://127.0.0.1:91"></div>
+        <div><label>ç¨æ·åï¼é®ç®±ï¼</label><input type="text" id="b_email"></div>
+        <div><label>ç»å½å¯ç </label><input type="text" id="b_password"></div>
+        <div><label>èµéå¯ç </label><input type="text" id="b_fundPassword"></div>
+        <div><label>Token</label><input type="text" id="b_token"></div>
+        <div><label>è¡ç¥¨ä»£ç ï¼çº¯ç /ç¼©å/åé¨ç åå¯ï¼</label><input type="text" id="b_code"></div>
+        <div><label>å¸ç§</label><input type="text" id="b_currency"></div>
+    </div>
+    <div style="margin-top:10px">
+        <button class="btn green" onclick="autoLogin()">ä¸é®ç»å½å Token</button>
+        <button class="btn gray" onclick="document.getElementById('b_token').value='';save();refreshAll()">æ¸ç©º Token</button>
+        <span class="tip">ãå ä½ç¬¦ï¼åæ°å¼éç {email} {password} {fundPassword} {token} {code} {currency} ä¼éåºç¡åæ°èå¨ï¼ææ¹è¿çè¾å¥æ¡ä¸åè¢«è¦çï¼å·æ°è¯¥æ¡ååæ¸ç©ºæ¢å¤èå¨ï¼ã</span>
+    </div>
+</div>
+
+<div class="card toolbar">
+  <button class="btn" onclick="setAll(false)">å±å¼å¨é¨</button>
+  <button class="btn gray" onclick="setAll(true)">æå å¨é¨</button>
+  <input type="text" id="kw" placeholder="è¿æ»¤æ¥å£ï¼è¾å¥åç§° / è·¯å¾å³é®è¯ï¼å¦ klineãwithdrawals">
+  <span class="tip">ç¹å»æ¨¡åæ é¢å¯æå /å±å¼ï¼ç¶æèªå¨è®°å¿</span>
+</div>
+
+<div id="groups"></div>
+
+<script>
+    /* value ä¸ºæ¨¡æ¿ï¼{xxx}=åºç¡åæ°å ä½ï¼ä»¥ [ æ { å¼å¤´æ JSON è§£æï¼true/false æå¸å°ï¼ç©ºä¸²ä¸åéï¼è·¯å¾ä¸­ç {k} åæ¬æ¡åæ° k çå½åå¼ */
+    const G=[
+        {g:'1. è®¤è¯ä¸ç¨æ·ï¼Auth / Memberï¼',items:[
+                {t:'1.1 åéé®ç®±éªè¯ç ',m:'POST',p:'/auth/send-code',a:0,q:{email:'{email}',scene:'register'}},
+                {t:'1.2 å¯ç ç»å½',m:'POST',p:'/auth/login/password',a:0,q:{email:'{email}',password:'{password}'}},
+                {t:'1.3 éªè¯ç ç»å½',m:'POST',p:'/auth/login/code',a:0,q:{email:'{email}',code:'123456'}},
+                {t:'1.4 æ³¨å',m:'POST',p:'/auth/register',a:0,q:{email:'{email}',password:'{password}',code:'123456',org:'TEST01'}},
+                {t:'1.5 å·æ°Token',m:'POST',p:'/auth/refresh',a:0,q:{refreshToken:'{token}'}},
+                {t:'1.6 éåºç»å½',m:'POST',p:'/auth/logout',q:{}},
+                {t:'1.7 ç¨æ·ä¿¡æ¯',m:'GET',p:'/user/profile',q:{}},
+                {t:'1.8 æ¹æµç§°',m:'PUT',p:'/user/profile/nickname',q:{nickname:'æµè¯æµç§°'}},
+                {t:'1.9 æ¹å¤´å',m:'PUT',p:'/user/profile/avatar',q:{avatar:'1'}}
+            ]},
+        {g:'2. å¼æ·ä¸è´¦æ·ï¼Accountï¼',items:[
+                {t:'2.1 å¼æ·ç¶æ',m:'GET',p:'/account/status',q:{}},
+                {t:'2.2 æäº¤å®åè®¤è¯',m:'POST',p:'/account/identity',q:{accountType:'cn',realName:'æµè¯ç¨æ·',idCard:'110101199001011234',docType:'',idFrontImageId:'OSS_00000001',idBackImageId:'OSS_00000002'}},
+                {t:'2.3 ç»å®é¶è¡å¡',m:'POST',p:'/account/bank-cards',q:{holder:'æµè¯ç¨æ·',bank:'æåé¶è¡',branch:'æ·±å³åè¡',cardNo:'6214830000000000'}},
+                {t:'2.4 é¶è¡å¡åè¡¨',m:'GET',p:'/account/bank-cards',q:{}},
+                {t:'2.5 å é¤é¶è¡å¡',m:'DELETE',p:'/account/bank-cards/{cid}',q:{cid:'1'}},
+                {t:'2.6 è®¾é»è®¤å¡',m:'PUT',p:'/account/bank-cards/{cid}/default',q:{cid:'1'}},
+                {t:'2.7 é£é©æµè¯+è®¾èµéå¯ç ',m:'POST',p:'/account/risk-assessment',q:{answers:'["A","B","C"]',fundPassword:'{fundPassword}'}},
+                {t:'2.8 è®¾ç½®/ä¿®æ¹èµéå¯ç ',m:'PUT',p:'/account/fund-password',q:{oldPassword:'{fundPassword}',newPassword:'{fundPassword}'}},
+                {t:'2.9 æ ¡éªèµéå¯ç ',m:'POST',p:'/account/fund-password/verify',q:{password:'{fundPassword}'}},
+                {t:'2.10 USDTå°ååè¡¨',m:'GET',p:'/account/usdt-addresses',q:{}},
+                {t:'2.11 USDTå°åæ°å¢',m:'POST',p:'/account/usdt-addresses',q:{net:'TRC20',addr:'TReplaceWithRealAddress11111111111',remark:'æµè¯'}},
+                {t:'2.12 USDTå°åå é¤',m:'DELETE',p:'/account/usdt-addresses/{aid}',q:{aid:'1'}},
+                {t:'2.13 USDTè®¾é»è®¤',m:'PUT',p:'/account/usdt-addresses/{aid}/default',q:{aid:'1'}}
+            ]},
+        {g:'2bis. äº¤ææéï¼TradePerm v2.0ï¼',items:[
+                {t:'æéåè¡¨',m:'GET',p:'/account/trade-permissions',q:{}},
+                {t:'é¨æ§æ¥è¯¢',m:'GET',p:'/account/trade-permissions/{pmarket}/threshold',q:{pmarket:'HK'}},
+                {t:'ç³è¯·å¼é',m:'POST',p:'/account/trade-permissions/apply',q:{market:'HK'}},
+                {t:'æ¤éç³è¯·',m:'POST',p:'/account/trade-permissions/{pmarket}/cancel',q:{pmarket:'HK'}}
+            ]},
+        {g:'3. è¡ææ ¸å¿ï¼Marketï¼',items:[
+                {t:'3.1 è¡æå¿«ç§',m:'GET',p:'/market/quotes',a:0,q:{market:'',codes:'{code}'}},
+                {t:'3.2 ææ°åè¡¨',m:'GET',p:'/market/indices',a:0,q:{}},
+                {t:'3.3 ææ°æåè¡',m:'GET',p:'/market/indices/{icode}/constituents',a:0,q:{icode:'SH'}},
+                {t:'3.4 åæ¶/Kçº¿',m:'GET',p:'/market/kline',a:0,q:{code:'{code}',period:'day',limit:'50'}},
+                {t:'3.5 äºæ¡£çå£',m:'GET',p:'/market/order-book',a:0,q:{code:'{code}'}},
+                {t:'3.6 æç´¢',m:'GET',p:'/market/search',a:0,q:{keyword:'{code}',market:'',limit:'20'}},
+                {t:'3.7 æ¶¨è·åå¸',m:'GET',p:'/market/distribution',a:0,q:{market:'CN'}},
+                {t:'3.8 æ¿ååè¡¨',m:'GET',p:'/market/sectors',a:0,q:{}},
+                {t:'3.9 æ¿åè¯¦æ',m:'GET',p:'/market/sectors/{name}/detail',a:0,q:{name:'åå¯¼ä½'}},
+                {t:'3.14 æ¦å',m:'GET',p:'/market/rank',a:0,q:{type:'gain',market:'all',page:'1',pageSize:'20'}}
+            ]},
+        {g:'3b. è¡ææ©å±ï¼MarketExtï¼',items:[
+                {t:'3.10 å¤§çèµéæµå',m:'GET',p:'/market/fund-flow',a:0,q:{market:'CN'}},
+                {t:'3.11 ä¸»ååæµå¥æ¦',m:'GET',p:'/market/fund-flow/ranking',a:0,q:{type:'index',market:''}},
+                {t:'3.12 å¤§å®äº¤æ',m:'GET',p:'/market/block-trades',a:0,q:{market:'',page:'1',pageSize:'20'}},
+                {t:'3.13 çåçå',m:'GET',p:'/market/pre-post',a:0,q:{session:'pre'}},
+                {t:'3.15 è½®è¯',m:'GET',p:'/market/warrants',a:0,q:{type:'bull',underlying:''}},
+                {t:'3.16 æ¸¯è¡ADR',m:'GET',p:'/market/adr',a:0,q:{}},
+                {t:'3.17 OTC',m:'GET',p:'/market/otc',a:0,q:{}},
+                {t:'3.18 æææ¦',m:'GET',p:'/market/options',a:0,q:{sort:'volume'}},
+                {t:'3.19 CCASS',m:'GET',p:'/market/ccass/{ccode}',a:0,q:{ccode:'00700'}}
+            ]},
+        {g:'4. äº¤æä¸è®¢åï¼Tradeï¼',items:[
+                {t:'4.1 äº¤æè§å',m:'GET',p:'/trade/rules',q:{}},
+                {t:'4.2 ä¸å',m:'POST',p:'/trade/orders',q:{code:'{code}',market:'CN',side:'buy',type:'limit',price:'0',qty:'100'}},
+                {t:'4.3 å§æåè¡¨',m:'GET',p:'/trade/orders',q:{status:'',market:'',page:'1',pageSize:'20'}},
+                {t:'4.4 ä¸åè¯ç®',m:'GET',p:'/trade/orders/calc',q:{code:'{code}',side:'buy',market:'CN',price:'0'}},
+                {t:'4.5 æ¤å',m:'POST',p:'/trade/orders/{oid}/cancel',q:{oid:'1'}}
+            ]},
+        {g:'5. èµéä¸åºå¥éï¼Fundï¼',items:[
+                {t:'5.1 é±ååè¡¨',m:'GET',p:'/fund/wallet',q:{}},
+                {t:'5.2 æ±ç',m:'GET',p:'/fund/fx-rates',q:{}},
+                {t:'5.3 æä»',m:'GET',p:'/fund/positions',q:{}},
+                {t:'5.4 å¥éæ¸ é',m:'GET',p:'/fund/deposit-channels',q:{}},
+                {t:'5.5 USDTå¥ééç½®',m:'GET',p:'/fund/usdt-deposit-config',q:{network:'TRC20'}},
+                {t:'5.6 åå»ºåå¼',m:'POST',p:'/fund/deposits',q:{currency:'{currency}',amount:'1000',voucherImageId:'OSS_00000001'}},
+                {t:'5.7 åå¼åè¡¨',m:'GET',p:'/fund/deposits',q:{}},
+                {t:'5.8 åå»ºæç°',m:'POST',p:'/fund/withdrawals',q:{currency:'{currency}',amount:'100',fundPassword:'{fundPassword}',bankName:'æåé¶è¡',bankAccount:'6214830000000000',holder:'æµè¯ç¨æ·',network:'',address:''}},
+                {t:'5.9 æç°åè¡¨',m:'GET',p:'/fund/withdrawals',q:{}},
+                {t:'5.10 åæ¶æç°',m:'POST',p:'/fund/withdrawals/{wid}/cancel',q:{wid:'1'}},
+                {t:'5.11 åºå¥éè®°å½',m:'GET',p:'/fund/records',q:{type:''}},
+                {t:'5.12 åå»ºåæ¢',m:'POST',p:'/fund/exchanges',q:{from:'{currency}',to:'HKD',amount:'100'}},
+                {t:'5.13 åæ¢è®°å½',m:'GET',p:'/fund/exchanges',q:{}},
+                {t:'5.14 è´¹çè¯´æ',m:'GET',p:'/fund/fees',q:{}},
+                {t:'5.2ter æ±çæç®',m:'POST',p:'/fund/fx/convert',q:{from:'{currency}',to:'CNY',amount:'100'}},
+                {t:'5.2ter æ¹éæç®',m:'POST',p:'/fund/fx/convert-batch',q:{items:'[{"from":"{currency}","to":"CNY","amount":100}]'}}
+            ]},
+        {g:'6. èªéä¸ä¸ªæ§åï¼Watchï¼',items:[
+                {t:'6.1 èªéåè¡¨',m:'GET',p:'/user/watchlist',q:{}},
+                {t:'6.2 æ·»å èªé',m:'POST',p:'/user/watchlist',q:{code:'{code}'}},
+                {t:'6.3 ç§»é¤èªé',m:'DELETE',p:'/user/watchlist/{code}',q:{code:'{code}'}},
+                {t:'6.4 èªéæåº',m:'PUT',p:'/user/watchlist',q:{codes:'["{code}"]'}},
+                {t:'6.5 é¢éæ¥è¯¢',m:'GET',p:'/user/channels',q:{scope:'news'}},
+                {t:'6.6 é¢éä¿å­',m:'PUT',p:'/user/channels',q:{scope:'news',order:'["è¦é»","è´¢æ¥ç«","ç¾è¡","æ¸¯è¡","æ°è¡"]'}},
+                {t:'6.7 åå¥½æ¥è¯¢',m:'GET',p:'/user/preferences',q:{}},
+                {t:'6.8 åå¥½ä¿å­',m:'PUT',p:'/user/preferences',q:{theme:'white',riseFall:'redUp',fontSizeLevel:'normal',pushEnabled:'true',liveRefreshEnabled:'true'}},
+                {t:'6.9 æ¶æ¯åè¡¨',m:'GET',p:'/user/messages',q:{cat:'all',page:'1',pageSize:'20'}},
+                {t:'6.10 å¨é¨å·²è¯»',m:'POST',p:'/user/messages/read-all',q:{}},
+                {t:'6.10 åæ¡å·²è¯»',m:'POST',p:'/user/messages/{mid}/read',q:{mid:'1'}}
+            ]},
+        {g:'7. èµè®¯ä¸å®¢æï¼Content / Support / Activityï¼',items:[
+                {t:'7.1 èµè®¯åè¡¨',m:'GET',p:'/news/list',a:0,q:{channel:'',page:'1',pageSize:'20'}},
+                {t:'7.2 å¤´æ¡',m:'GET',p:'/news/headlines',a:0,q:{}},
+                {t:'7.3 èµè®¯è¯¦æ',m:'GET',p:'/news/{nid}',a:0,q:{nid:'1'}},
+                {t:'7.4 ç´æ­',m:'GET',p:'/news/live',a:0,q:{filter:'å¨é¨'}},
+                {t:'7.5 å¿«è®¯',m:'GET',p:'/news/flash',a:0,q:{}},
+                {t:'7.6 è´¢æ¥æ¥å',m:'GET',p:'/news/earnings-calendar',a:0,q:{startDate:'',endDate:''}},
+                {t:'7.7 è´¢æ¥åç»',m:'GET',p:'/news/earnings-preview',a:0,q:{}},
+                {t:'7.8 å®¢æé®ç­',m:'POST',p:'/support/chat',a:0,q:{question:'å¦ä½å¼æ·'}},
+                {t:'7.8 å¿«æ·é®é¢',m:'GET',p:'/support/quick-questions',a:0,q:{}},
+                {t:'7.9 FAQ',m:'GET',p:'/support/faq',a:0,q:{}},
+                {t:'7.10 æ´»å¨åè¡¨',m:'GET',p:'/activities',a:0,q:{}},
+                {t:'7.11 åä¸æ´»å¨',m:'POST',p:'/activities/{aid}/join',q:{aid:'1'}},
+                {t:'7.12 Banner',m:'GET',p:'/content/banners',a:0,q:{}}
+            ]},
+        {g:'8. éç½®ä¸ç³è´­ï¼Service / Subscribeï¼',items:[
+                {t:'8.1 è´¹çéç½®',m:'GET',p:'/config/fee-rates',a:0,q:{}},
+                {t:'8.2 ä¸¤èè§å',m:'GET',p:'/config/margin-rules',a:0,q:{}},
+                {t:'8.3 ä¸¤èæ ç',m:'GET',p:'/config/margin-targets',a:0,q:{}},
+                {t:'8.3 èå¸å¸æº',m:'GET',p:'/config/short-pool',a:0,q:{}},
+                {t:'8.4 æç¥éå®åè¡¨',m:'GET',p:'/config/placements',a:0,q:{}},
+                {t:'8.5 éå®è®¤è´­',m:'POST',p:'/config/placements/{pcode}/subscribe',q:{pcode:'P001'}},
+                {t:'8.5 éå®åæ¶è®¤è´­',m:'POST',p:'/config/placements/{pcode}/unsubscribe',q:{pcode:'P001'}},
+                {t:'8.6 IPOåè¡¨',m:'GET',p:'/ipo/list',a:0,q:{status:'',market:''}},
+                {t:'8.7 IPOè®¤è´­',m:'POST',p:'/ipo/subscribe',q:{code:'00700',lots:'1'}},
+                {t:'8.8 æçè®¤è´­',m:'GET',p:'/ipo/my',q:{status:'all'}},
+                {t:'8.9 åè®®ææ¡£',m:'GET',p:'/config/docs/{dtype}',a:0,q:{dtype:'userAgreement'}},
+                {t:'8.10 APPä¿¡æ¯',m:'GET',p:'/app/info',a:0,q:{}}
+            ]},
+        {g:'8b. èèµèå¸ï¼Marginï¼',items:[
+                {t:'ä¿¡ç¨è´¦æ·',m:'GET',p:'/margin/account',q:{}},
+                {t:'ä¸¤èç³è¯·',m:'POST',p:'/margin/apply',q:{type:'margin',code:'{code}',name:'',market:'CN',amount:'10000',leverage:'2'}},
+                {t:'ç³è¯·è®°å½',m:'GET',p:'/margin/applies',q:{type:''}},
+                {t:'åçº¦åè¡¨',m:'GET',p:'/margin/contracts',q:{type:''}},
+                {t:'åçº¦è¯¦æ',m:'GET',p:'/margin/contracts/{mcid}',q:{mcid:'1',contractType:'margin'}},
+                {t:'èèµè¿æ¬¾',m:'POST',p:'/margin/contracts/{mcid}/repay',q:{mcid:'1',amount:'100'}},
+                {t:'èå¸è¿å¸',m:'POST',p:'/margin/contracts/{mcid}/return',q:{mcid:'1'}},
+                {t:'å¼ºå¹³è®°å½',m:'GET',p:'/margin/liquidations',q:{}}
+            ]},
+        {g:'9. æä»¶ä¸ä¼ ï¼Filesï¼',items:[
+                {t:'9.1 ä¸ä¼ ',m:'POST',p:'/files/upload',up:1,q:{scene:'voucher'}},
+                {t:'9.2 æä»¶ä¿¡æ¯',m:'GET',p:'/files/{fid}',q:{fid:'OSS_00000001'}}
+            ]}
+    ];
+
+    const BK=['email','password','fundPassword','token','code','currency'];
+    const LS='hstw_base';
+    const $=id=>document.getElementById(id);
+    function bv(k){const e=$('b_'+k);return e?e.value.trim():'';}
+    function grv(s){return String(s).replace(/\{(\w+)\}/g,(m,k)=>BK.includes(k)?(bv(k)||m):m);}
+
+    function save(){const o={};['baseUrl',...BK].forEach(k=>o[k]=bv(k));localStorage.setItem(LS,JSON.stringify(o));}
+    function load(){try{const o=JSON.parse(localStorage.getItem(LS)||'{}');
+        ['baseUrl',...BK].forEach(k=>{if(o[k]!==undefined)$('b_'+k).value=o[k];});}catch(e){}}
+
+    function collect(it,card){
+        const pm={},raw={};
+        card.querySelectorAll('.pv').forEach(inp=>{
+            const k=inp.dataset.k;let v=inp.value;
+            if(v==='')return;
+            raw[k]=v;
+            if(/^[\[{]/.test(v)){try{v=JSON.parse(v);}catch(e){return;} }
+            else if(v==='true'||v==='false')v=(v==='true');
+            pm[k]=v;
+        });
+        return {pm,raw};
+    }
+    function buildPath(it,raw){
+        return grv(it.p).replace(/\{(\w+)\}/g,(m,k)=>raw[k]!==undefined?raw[k]:m);
+    }
+    function refreshAll(){
+        document.querySelectorAll('.api').forEach(card=>{
+            card.querySelectorAll('.pv').forEach(inp=>{if(!inp.dataset.dirty)inp.value=grv(inp.dataset.tpl);});
+            const it=card._it,pp=card.querySelector('.path');
+            pp.textContent=buildPath(it,collect(it,card).raw);
+        });
+    }
+    ['baseUrl',...BK].forEach(k=>{
+        $('b_'+k).addEventListener('input',()=>{save();refreshAll();});
+    });
+
+    function mkApi(it,sec){
+        const d=document.createElement('div');d.className='api';d._it=it;
+        let h='<span class="t">'+it.t+'</span><span class="m '+it.m+'">'+it.m+'</span><span class="path"></span>';
+        d.innerHTML=h;
+        Object.entries(it.q||{}).forEach(([k,v])=>{
+            const lb=document.createElement('span');lb.className='pk';lb.textContent=k;d.appendChild(lb);
+            const i=document.createElement('input');i.type='text';i.className='pv';i.dataset.k=k;i.dataset.tpl=v;
+            i.value=grv(v);
+            i.addEventListener('input',()=>{i.dataset.dirty='1';const pp=d.querySelector('.path');pp.textContent=buildPath(it,collect(it,d).raw);});
+            d.appendChild(i);
+        });
+        if(it.up){const f=document.createElement('input');f.type='file';f.accept='image/*';d.appendChild(f);}
+        const b=document.createElement('button');b.className='btn';b.textContent='æ§è¡';
+        b.onclick=()=>run(it,d);d.appendChild(b);
+        const pre=document.createElement('pre');pre.className='out';d.appendChild(pre);
+        sec.appendChild(d);
+        d.querySelector('.path').textContent=buildPath(it,collect(it,d).raw);
+    }
+
+    async function run(it,card){
+ const out=card.querySelector('.out');out.style.display='block';out.textContent='è¯·æ±ä¸­â¦';
+ const {pm,raw}=collect(it,card);
+ const base=bv('baseUrl').replace(/\/+$/,'');
+ if(!base){out.textContent='è¯·å¡«ååºç¡åæ° URL å°å';return{ok:false,msg:'URLç¼ºå¤±'};}
+ let url=base+'/'+buildPath(it,raw).replace(/^\/+/,'');
+ const opt={method:it.m,headers:{}};
+ const tk=bv('token');
+ if(tk&&it.a!==0)opt.headers.Authorization='Bearer '+tk;
+ if(it.up){
+  const f=card.querySelector('input[type=file]').files[0];
+  if(!f){out.textContent='è¯·åéæ©æä»¶';return{ok:false,msg:'æªéæ©æä»¶'};}
+  const fd=new FormData();fd.append('file',f);
+  Object.entries(pm).forEach(([k,v])=>fd.append(k,v));
+  opt.body=fd;
+ }else if(it.m==='GET'){
+  const qs=new URLSearchParams();
+  Object.entries(pm).forEach(([k,v])=>qs.append(k,typeof v==='object'?JSON.stringify(v):v));
+  const s=qs.toString();if(s)url+='?'+s;
+ }else{
+  opt.headers['Content-Type']='application/json';
+  opt.body=JSON.stringify(pm);
+ }
+ const t0=Date.now();
+ try{
+  const r=await fetch(url,opt);
+  const txt=await r.text();let j=null;try{j=JSON.parse(txt);}catch(e){}
+  let head='HTTP '+r.status+'ã'+(Date.now()-t0)+'ms';
+  if(j&&j.data&&j.data.accessToken){$('b_token').value=j.data.accessToken;save();refreshAll();head+='\nâ accessToken å·²èªå¨åå¥å¨å± Token';}
+  if(j&&j.data&&j.data.testCode!==undefined){head+='ãï¼éªè¯ç  testCode='+j.data.testCode+'ï¼å¯å¡«å¥ç»å½/æ³¨åç code åæ°ï¼';}
+  out.textContent=head+'\n'+(j?JSON.stringify(j,null,2):txt);
+  return{ok:r.status===200&&!!j&&j.code===0,http:r.status,code:j?j.code:null,msg:j?(r.status===200&&j.code!==0?j.code+' '+j.message:''):txt.slice(0,80)};
+ }catch(e){out.textContent='è¯·æ±å¤±è´¥ï¼'+e.message+'ï¼æ£æ¥ URL/è·¨å/æå¡æ¯å¦å¯å¨ï¼';return{ok:false,msg:e.message};}
+}
+
+let batching=false;
+async function batchModule(sec,btn){
+ if(batching){alert('å·²ææ¹éä»»å¡å¨è¿è¡ä¸­');return;}
+ const body=sec.querySelector('.gbody');
+ const cards=[...body.querySelectorAll('.api')].filter(d=>d.style.display!=='none');
+ if(!cards.length){alert('æ¬æ¨¡åæ²¡æå¯è§æ¥å£ï¼å¯è½è¢«è¿æ»¤æ¡å¨é¨éèï¼');return;}
+ batching=true;btn.disabled=true;sec.classList.remove('folded');
+ const st=sec.querySelector('.bstat');
+ let ok=0,bad=0,skip=0,fails=[];
+ for(let i=0;i<cards.length;i++){
+  const d=cards[i],it=d._it;
+  st.textContent='æ¹éä¸­ '+(i+1)+'/'+cards.length+' â¦';
+  if(it.up){skip++;fails.push('â­ '+it.t+'ï¼ä¸ä¼ ç±»éæå¨éæä»¶ï¼å·²è·³è¿ï¼');continue;}
+  const r=await run(it,d)||{};
+  if(r.ok)ok++;else{bad++;fails.push('â '+it.t+' '+it.m+' '+it.p+' â HTTP'+(r.http||'-')+(r.code!==null&&r.code!==undefined?' code='+r.code:'')+' '+(r.msg||''));}
+  await new Promise(s=>setTimeout(s,120));
+ }
+ batching=false;btn.disabled=false;
+ st.textContent='å®æ â'+ok+' â'+bad+(skip?' â­'+skip:'')+'ãç¹å»æ¥çæç»';
+ st.title=fails.join('\n');
+ st.onclick=()=>{alert('æ¹éç»ææç»ï¼\n\n'+(fails.length?fails.join('\n'):'å¨é¨æå'));};
+}
+
+async function autoLogin(){
+    const base=bv('baseUrl').replace(/\/+$/,'');
+    if(!base||!bv('email')||!bv('password')){alert('è¯·å¡«å URL / é®ç®± / å¯ç ');return;}
+    try{
+        const r=await fetch(base+'/auth/login/password',{method:'POST',headers:{'Content-Type':'application/json'},
+            body:JSON.stringify({email:bv('email'),password:bv('password')})});
+        const j=await r.json();
+        if(j&&j.data&&j.data.accessToken){$('b_token').value=j.data.accessToken;save();refreshAll();alert('ç»å½æåï¼Token å·²åå¥');}
+        else alert('ç»å½å¤±è´¥ï¼'+JSON.stringify(j));
+    }catch(e){alert('è¯·æ±å¤±è´¥ï¼'+e.message);}
+}
+
+const root=$('groups');
+const FK='hstw_fold';
+function foldMap(){try{return JSON.parse(localStorage.getItem(FK)||'{}');}catch(e){return{};}}
+function setAll(f){const m={};document.querySelectorAll('.sec').forEach(s=>{s.classList.toggle('folded',f);m[s.dataset.k]=f?1:0;});localStorage.setItem(FK,JSON.stringify(m));}
+G.forEach(g=>{
+ const sec=document.createElement('div');sec.className='card sec';sec.dataset.k=g.g;
+ const hid=document.createElement('h2');hid.className='gh';
+ hid.innerHTML='<span class="ar">â¼</span>'+g.g+' <span class="cnt">'+g.items.length+' é¡¹ï¼ç¹å»æå /å±å¼ï¼</span>';
+ hid.onclick=()=>{const f=sec.classList.toggle('folded');const m=foldMap();m[g.g]=f?1:0;localStorage.setItem(FK,JSON.stringify(m));};
+ const bb=document.createElement('button');bb.className='btn bb-btn';bb.textContent='â¶ æ¹éæµè¯';
+ bb.onclick=ev=>{ev.stopPropagation();batchModule(sec,bb);};
+ hid.appendChild(bb);
+ const st=document.createElement('span');st.className='bstat';hid.appendChild(st);
+ sec.appendChild(hid);
+ const body=document.createElement('div');body.className='gbody';
+ g.items.forEach(it=>mkApi(it,body));
+ sec.appendChild(body);
+ root.appendChild(sec);
+ const f=foldMap()[g.g];
+ if(f!==0)sec.classList.add('folded'); // é»è®¤æå ï¼ä»ç¨æ·æ¾å¼å±å¼è¿(å­0)æä¿æå±å¼
+});
+$('kw').addEventListener('input',()=>{
+ const k=$('kw').value.trim().toLowerCase();
+ let firstHit=null;
+ document.querySelectorAll('.sec').forEach(sec=>{
+  let hits=0;
+  sec.querySelectorAll('.api').forEach(d=>{
+   const it=d._it;
+   const hit=!k||it.t.toLowerCase().includes(k)||it.p.toLowerCase().includes(k);
+   d.style.display=hit?'':'none';
+   if(hit)hits++;
+  });
+  sec.style.display=(!k||hits>0)?'':'none';
+  if(k&&hits>0){sec.classList.remove('folded');if(!firstHit)firstHit=sec;}
+ });
+});
+load();
+if(!bv('baseUrl')){$('b_baseUrl').value=location.origin.match(/:(91|443|80)$/)?location.origin:location.protocol+'//'+location.hostname+':90';}
+if(!bv('code'))$('b_code').value='600519';
+if(!bv('email'))$('b_email').value='test@163.com';
+if(!bv('password'))$('b_password').value='123456';
+if(!bv('fundPassword'))$('b_fundPassword').value='123456';
+if(!bv('token'))$('b_token').value='';
+if(!bv('currency'))$('b_currency').value='CNY';
+save();refreshAll();
+</script>
+</body>
+</html>

@@ -177,7 +177,13 @@ export function VerifyFundPasswordSheet({
   onClose: () => void;
   /** 期望的资金密码（为空表示尚未设置，则直接放行） */
   expected?: string;
-  onSuccess?: () => void;
+  /**
+   * 验证通过回调。
+   *
+   * ⚠️ **后端接入** —— `POST /fund/withdrawals` 的 `fundPassword` 是**必填**，
+   *   所以这里必须把用户输入的密码回传给调用方。
+   */
+  onSuccess?: (password: string) => void;
 }) {
   const { fontScale } = useTheme();
   const { showToast } = useToast();
@@ -204,7 +210,7 @@ export function VerifyFundPasswordSheet({
      *    （老用户升级后没有该字段，不应阻塞提现）。
      */
     if (!expected) {
-      onSuccess?.();
+      onSuccess?.(pw);
       onClose();
       return;
     }
@@ -219,7 +225,7 @@ export function VerifyFundPasswordSheet({
     try {
       const r = await api.account.verifyFundPassword(pw);
       if (r?.valid) {
-        onSuccess?.();
+        onSuccess?.(pw);
         onClose();
         return;
       }
@@ -232,7 +238,7 @@ export function VerifyFundPasswordSheet({
         showToast('资金密码错误');
         return;
       }
-      onSuccess?.();
+      onSuccess?.(pw);
       onClose();
     } finally {
       setVerifying(false);
