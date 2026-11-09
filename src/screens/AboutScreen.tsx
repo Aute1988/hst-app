@@ -6,7 +6,7 @@
  * ⚠️ 协议条目在原型里是 `openDoc(t)` → **push 一张新的二级页**（`DocScreen`），
  *    不是在关于页内联展开。
  */
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import { View, Text, ScrollView, StyleSheet } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useNavigation } from '@react-navigation/native';
@@ -16,6 +16,9 @@ import { FCard } from '../components/forms';
 import { NavBar } from '../components/ui';
 import { useToast } from '../components/toast';
 import { ShiftPressable } from '../components/press';
+import { isAuditMode } from '../utils/audit';
+import * as api from '../api';
+import type { ApiAppInfo } from '../api/types';
 import type { RootStackParamList } from '../navigation/routes';
 
 type Nav = NativeStackNavigationProp<RootStackParamList>;
@@ -26,19 +29,63 @@ export function AboutScreen() {
   const { colors, fontScale } = useTheme();
   const { showToast } = useToast();
 
+  /**
+   * ⚠️ **后端接入** —— 版本信息（`GET /app/info`）。
+   *
+   * 后端返回：`version` / `latestVersion` / `forceUpdate` / `updateUrl` /
+   *           `updateNote` / `contact{ hotline, email, wechat }`。
+   *
+   * 拿不到时回退原型静态 `v7.8.0`。
+   */
+  const [appInfo, setAppInfo] = useState<ApiAppInfo | null>(null);
+  useEffect(() => {
+    if (isAuditMode()) return;
+    let alive = true;
+    api.content
+      .fetchAppInfo()
+      .then((d) => {
+        if (alive) setAppInfo(d ?? null);
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  const version = appInfo?.version ?? '7.8.0';
+  const latest = appInfo?.latestVersion ?? version;
+
   const rows: { label: string; onPress: () => void }[] = [
-    { label: '检查更新', onPress: () => showToast('当前已是最新版本') },
+    {
+      label: '检查更新',
+      onPress: () => {
+        if (!appInfo) {
+          showToast('当前已是最新版本');
+          return;
+        }
+        if (appInfo.forceUpdate) {
+          showToast(`发现新版本 v${latest}，请立即更新`);
+          return;
+        }
+        if (latest !== version) {
+          showToast(`发现新版本 v${latest}，请前往应用商店更新`);
+          return;
+        }
+        showToast('当前已是最新版本');
+      },
+    },
     {
       label: '用户协议',
-      onPress: () => navigation.navigate('Doc', { title: '用户协议' }),
+      onPress: () => navigation.navigate('Doc', { title: '用户协议', type: 'userAgreement' }),
     },
     {
       label: '隐私政策',
-      onPress: () => navigation.navigate('Doc', { title: '隐私政策' }),
+      onPress: () => navigation.navigate('Doc', { title: '隐私政策', type: 'privacyPolicy' }),
     },
     {
       label: '风险披露声明',
-      onPress: () => navigation.navigate('Doc', { title: '风险披露声明' }),
+      onPress: () =>
+        navigation.navigate('Doc', { title: '风险披露声明', type: 'riskDisclosure' }),
     },
     { label: '给我们评分', onPress: () => showToast('感谢您的支持') },
   ];
@@ -71,7 +118,7 @@ export function AboutScreen() {
           {/* 原型 `<div class="sp-logo" style="justify-content:center;margin:0">` —— 内容为空 */}
           <View style={st.spLogo} />
           <Text style={[st.version, { color: '#98A1B2', fontSize: 12 * fontScale }]}>
-            版本 v7.8.0
+            版本 v{version}
           </Text>
         </View>
 

@@ -43,7 +43,7 @@
  *    调用顺序必须是：`pr` → `amt` → `buy`（每个 stock 一次），
  *    否则数值全对不上。必须使用 `src/utils/rng.ts` 的原型同款 LCG。
  */
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { View, Text, ScrollView, StyleSheet } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useNavigation } from '@react-navigation/native';
@@ -57,6 +57,9 @@ import { NUM_TEXT_STYLE } from '../theme/tokens';
 import { rng } from '../utils/rng';
 import { ALL_QUOTES, ALL_STOCK_CODES } from '../data/quotes';
 import { fx } from '../utils/format';
+import { isAuditMode } from '../utils/audit';
+import * as api from '../api';
+import type { ApiBlockTrade } from '../api/types';
 import type { RootStackParamList } from '../navigation/routes';
 
 type Nav = NativeStackNavigationProp<RootStackParamList>;
@@ -80,6 +83,10 @@ interface BlockTradeRow {
   amt: string;
   /** 买方营业部 */
   buy: string;
+  /** 后端成交价（后端有值时优先） */
+  price?: number;
+  /** 后端标的名称 */
+  name?: string;
 }
 
 /**
@@ -107,11 +114,72 @@ export function BlockTradeScreen() {
   const { colors, fontScale, up, down } = useTheme();
   const [filter, setFilter] = useState<Filter>('全部');
 
+  /**
+   * ⚠️ **后端接入** —— 大宗交易（`GET /market/block-trades`）。
+   *
+   * 后端实测返回 1 条真实成交（300750 宁德时代，中信证券总部，折价 -10.01%，6.48 亿）。
+   * 后端为空 ⇒ 回退原型静态 `ALL_ROWS`。
+   *
+   * ⚠️ 审计模式跳过远端，避免污染静态基线。
+   */
+  const [remote, setRemote] = useState<ApiBlockTrade[]>([]);
+  useEffect(() => {
+    if (isAuditMode()) return;
+    let alive = true;
+    api.market.fetchBlockTrades(undefined, 1, 50).then(
+      (r) => {
+        if (alive) setRemote(r?.list ?? []);
+      },
+      () => {},
+    );
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  /** 后端优先，回退静态 */
+  const baseRows = useMemo<BlockTradeRow[]>(() => {
+    if (!remote.length) return ALL_ROWS;
+    return remote.map((t) => ({
+      code: t.code,
+      pr: t.premium,
+      amt: t.amount.toFixed(2),
+      buy: t.buyer,
+      price: t.price,
+      name: t.name,
+    }));
+  }, [remote]);
+
   const list = useMemo(() => {
-    if (filter === '溢价') return ALL_ROWS.filter((x) => x.pr > 0);
-    if (filter === '折价') return ALL_ROWS.filter((x) => x.pr <= 0);
-    return ALL_ROWS;
-  }, [filter]);
+    if (filter === '溢价') return baseRows.filter((x) => x.pr > 0);
+    if (filter === '折价') return baseRows.filter((x) => x.pr <= 0);
+    return baseRows;
+  }, [baseRows, filter]);
+
+  /**
+   * ⚠️ **后端接入** —— 顶部汇总（成交额 / 笔数 / 溢价成交占比 / 机构专用笔数）。
+   *
+   * 后端有数据 ⇒ 用真实统计；否则用原型演示常量。
+   */
+  const hero = useMemo(() => {
+    if (!remote.length) {
+      return {
+        amount: '48.62',
+        count: '126',
+        premiumRate: '18.3%',
+        instCount: '42笔',
+      };
+    }
+    const total = remote.reduce((a, t) => a + (t.amount ?? 0), 0);
+    const prem = remote.filter((t) => t.premium > 0).length;
+    const inst = remote.filter((t) => t.buyer.includes('机构')).length;
+    return {
+      amount: total.toFixed(2),
+      count: String(remote.length),
+      premiumRate: `${((prem / remote.length) * 100).toFixed(1)}%`,
+      instCount: `${inst}笔`,
+    };
+  }, [remote]);
 
   /** 表格列（原型 `--cols: 1.7fr 1fr .9fr .9fr`） */
   const COLS = useMemo(
@@ -138,11 +206,11 @@ export function BlockTradeScreen() {
         {/* ---------------- `.fhero` ---------------- */}
         <HeroCard
           label="今日大宗成交额（亿）"
-          value="48.62"
+          value={hero.amount}
           stats={[
-            { label: '成交笔数', value: '126' },
-            { label: '溢价成交', value: '18.3%' },
-            { label: '机构专用', value: '42笔' },
+            { label: '成交笔数', value: hero.count },
+            { label: '溢价成交', value: hero.premiumRate },
+            { label: '机构专用', value: hero.instCount },
           ]}
         />
 
@@ -159,7 +227,9 @@ export function BlockTradeScreen() {
           ) : (
             list.map((x) => {
               const q = ALL_QUOTES[x.code];
-              const price = fx((q?.p ?? 0) * (1 + x.pr / 100), q?.d ?? 2);
+              /** ⚠️ **后端接入** —— 后端直接给成交价，优先使用 */
+              const price =
+                x.price !== undefined ? x.price.toFixed(q?.d ?? 2) : fx((q?.p ?? 0) * (1 + x.pr / 100), q?.d ?? 2);
               const isUp = x.pr > 0;
               return (
                 <TblRow
@@ -173,7 +243,7 @@ export function BlockTradeScreen() {
                    * 所以「名称」和「买方」是上下两行。
                    */}
                   <View style={st.nameCell}>
-                    <TblText>{q?.name ?? x.code}</TblText>
+                    <TblText>{x.name ?? q?.name ?? x.code}</TblText>
                     <TblSub>{x.buy}</TblSub>
                   </View>
 

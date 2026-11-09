@@ -3,7 +3,7 @@
  *
  * 智能问答：快捷问题 + 聊天列表 + 输入框
  */
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   View,
   Text,
@@ -23,6 +23,7 @@ import { NavBar } from '../components/ui';
 import { AccentGradient } from '../components/hero';
 import { ScalePressable } from '../components/press';
 import { QUICK_QUESTIONS, botReply } from '../data/funds';
+import { isAuditMode } from '../utils/audit';
 import * as api from '../api';
 import type { RootStackParamList } from '../navigation/routes';
 
@@ -52,6 +53,32 @@ export function CustomerServiceScreen() {
   ]);
   /** 原型 `.bub.typing` —— 客服「正在输入…」占位气泡 */
   const [typing, setTyping] = useState(false);
+
+  /**
+   * ⚠️ **后端接入** —— 快捷问题（`GET /support/quick-questions`）。
+   *
+   * 后端实测返回 6 条真实热门问题（如何开户 / 怎么入金 / 交易时间 / 手续费 /
+   * 新股申购 / 忘记密码）。后端为空 ⇒ 回退静态 `QUICK_QUESTIONS`。
+   *
+   * ⚠️ 审计模式跳过远端，避免污染静态基线。
+   */
+  const [remoteQuestions, setRemoteQuestions] = useState<string[]>([]);
+  useEffect(() => {
+    if (isAuditMode()) return;
+    let alive = true;
+    api.content.fetchQuickQuestions().then(
+      (r) => {
+        if (alive) setRemoteQuestions(r ?? []);
+      },
+      () => {},
+    );
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  /** 后端优先，回退静态 */
+  const quickQuestions = remoteQuestions.length ? remoteQuestions : QUICK_QUESTIONS;
 
   /**
    * 发送消息
@@ -206,7 +233,7 @@ export function CustomerServiceScreen() {
           contentContainerStyle={st.quickWrap}
           style={st.quickScroll}
           keyboardShouldPersistTaps="handled"
-        >          {QUICK_QUESTIONS.map((q) => (
+        >          {quickQuestions.map((q) => (
             <ScalePressable
               key={q}
               onPress={() => send(q)}

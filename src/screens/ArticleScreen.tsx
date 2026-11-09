@@ -15,7 +15,7 @@
  *
  * ⚠️ 用户需求：资讯详情页**删除右上角「分享」按钮**（及分享面板）。
  */
-import React from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { View, Text, ScrollView, StyleSheet } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useNavigation, useRoute, RouteProp } from '@react-navigation/native';
@@ -27,6 +27,9 @@ import { useToast } from '../components/toast';
 import { useAppStore } from '../store/useAppStore';
 import { ALL_QUOTES } from '../data/quotes';
 import { fx, fmtPercent } from '../utils/format';
+import { isAuditMode } from '../utils/audit';
+import * as api from '../api';
+import type { ApiNewsItem } from '../api/types';
 import type { RootStackParamList } from '../navigation/routes';
 
 type Nav = NativeStackNavigationProp<RootStackParamList>;
@@ -53,11 +56,46 @@ export function ArticleScreen() {
   const toggleWatch = useAppStore((s) => s.toggleWatch);
 
   const title = route.params?.title ?? '资讯详情';
+  const newsId = route.params?.id;
   const q = ALL_QUOTES[RELATED];
   const watched = watchlist.includes(RELATED);
   const change = q ? q.p - q.prev : 0;
   const pct = q ? (change / q.prev) * 100 : 0;
   const c = change > 0 ? up : change < 0 ? down : colors.t3;
+
+  /**
+   * ⚠️ **后端接入** —— 资讯正文（`GET /news/{id}`）。
+   *
+   * 后端结构：`{id, title, tag, time, publishAt, content, ...}`，
+   * 正文在 `content` 字段（可能是纯文本，含 `\n`）。
+   *
+   * 没有 `id` 或后端无数据 ⇒ 回退原型静态三段 `PARAGRAPHS`。
+   */
+  const [remote, setRemote] = useState<ApiNewsItem | null>(null);
+  useEffect(() => {
+    if (isAuditMode() || !newsId) return;
+    let alive = true;
+    api.content
+      .fetchNewsDetail(newsId)
+      .then((d) => {
+        if (alive) setRemote(d ?? null);
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, [newsId]);
+
+  /** 正文段落 —— 后端优先 */
+  const paragraphs = useMemo(() => {
+    const c = remote?.content;
+    if (!c) return PARAGRAPHS;
+    const list = c
+      .split(/\n{1,}/)
+      .map((p) => p.trim())
+      .filter(Boolean);
+    return list.length ? list : PARAGRAPHS;
+  }, [remote]);
 
   return (
     <View style={[st.root, { backgroundColor: colors.bg }]}>
@@ -74,14 +112,15 @@ export function ArticleScreen() {
         showsVerticalScrollIndicator={false}
       >
         <Text style={[st.title, { color: colors.t1, fontSize: 22 * fontScale, lineHeight: 33 }]}>
-          {title}
+          {remote?.title ?? title}
         </Text>
 
         <Text style={[st.meta, { color: '#999999', fontSize: 13 * fontScale }]}>
-          华盛资讯 · 今天
+          {remote?.tag ? `${remote.tag} · ` : '华盛资讯 · '}
+          {remote?.time ?? '今天'}
         </Text>
 
-        {PARAGRAPHS.map((p, i) => (
+        {paragraphs.map((p, i) => (
           <Text
             key={i}
             style={[

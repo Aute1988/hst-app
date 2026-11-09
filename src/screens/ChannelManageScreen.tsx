@@ -5,7 +5,7 @@
  *   1. 提示条：点击「上移」调整顺序，点击频道名称直接跳转
  *   2. 频道列表（每行：频道名 + 「上移」按钮 / 「首位」标记）
  */
-import React, { useMemo } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { View, Text, ScrollView, StyleSheet } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useNavigation, useRoute, RouteProp } from '@react-navigation/native';
@@ -15,6 +15,8 @@ import { NavBar } from '../components/ui';
 import { Note, MiniButton, FCard } from '../components/forms';import { ScalePressable } from '../components/press';
 import { useToast } from '../components/toast';
 import { useAppStore } from '../store/useAppStore';
+import { isAuditMode } from '../utils/audit';
+import * as api from '../api';
 import { MAIN_TABS, type RootStackParamList } from '../navigation/routes';
 
 type Nav = NativeStackNavigationProp<RootStackParamList>;
@@ -27,6 +29,24 @@ export const CHANNEL_SETS: Record<string, string[]> = {
   news: ['要闻', '财报站', '美股', '港股', '新股'],
 };
 
+/**
+ * ⚠️ **后端接入** —— 前后端频道名不一致：
+ *   前端用「财报站」，后端默认集合用「财报」。
+ *   ⇒ 展示层统一用前端名，提交时映射回后端名。
+ */
+const BACK_TO_FRONT: Record<string, string> = { 财报: '财报站' };
+const FRONT_TO_BACK: Record<string, string> = { 财报站: '财报' };
+
+/** 后端 → 前端 */
+function toFrontNames(list: string[]): string[] {
+  return list.map((c) => BACK_TO_FRONT[c] ?? c);
+}
+
+/** 前端 → 后端 */
+function toBackNames(list: string[]): string[] {
+  return list.map((c) => FRONT_TO_BACK[c] ?? c);
+}
+
 export function ChannelManageScreen() {
   const navigation = useNavigation<Nav>();
   const route = useRoute<Rt>();
@@ -37,17 +57,69 @@ export function ChannelManageScreen() {
   const scope = route.params?.scope ?? 'market';
   const channelOrder = useAppStore((s) => s.channelOrder);
   const moveChannelUp = useAppStore((s) => s.moveChannelUp);
+  const setChannelOrder = useAppStore((s) => s.setChannelOrder);
   const setTab = useAppStore((s) => s.setTab);
 
-  /** 频道顺序：优先用用户保存的顺序 */
+  /**
+   * ⚠️ **后端接入** —— 频道顺序（`GET /user/channels?scope=`）。
+   *
+   * 后端三个 scope 都有真实数据：
+   *   - `news`  → `['新股','港股','美股','财报','要闻']`
+   *   - `market` → `['A股','港股','美股']`
+   *   - `watch`  → `['全部','A股','港股','美股']`
+   *
+   * 拉到的远端顺序写回 store，之后「上移」才有 `channelOrder[scope]` 可用。
+   *
+   * ⚠️ 审计模式跳过远端，避免污染静态基线。
+   */
+  const [remoteOrder, setRemoteOrder] = useState<string[] | null>(null);
+  useEffect(() => {
+    if (isAuditMode()) return;
+    let alive = true;
+    api.user.fetchChannels(scope).then(
+      (r) => {
+        if (!alive) return;
+        const list = toFrontNames(r?.order ?? []);
+        if (!list.length) return;
+        setRemoteOrder(list);
+        setChannelOrder(scope, list);
+      },
+      () => {},
+    );
+    return () => {
+      alive = false;
+    };
+  }, [scope, setChannelOrder]);
+
+  /** 频道顺序：远端 > 用户保存 > 静态默认 */
   const channels = useMemo(() => {
-    const base = CHANNEL_SETS[scope] ?? CHANNEL_SETS.market;
+    const base = remoteOrder ?? CHANNEL_SETS[scope] ?? CHANNEL_SETS.market;
     const saved = channelOrder[scope];
     if (saved && saved.length === base.length && saved.every((c) => base.includes(c))) {
       return saved;
     }
     return base;
-  }, [channelOrder, scope]);
+  }, [channelOrder, remoteOrder, scope]);
+
+  /**
+   * ⚠️ **后端接入** —— 「上移」后同步到后端（`PUT /user/channels`）。
+   *
+   * ⚠️ 后端约束：`order` 必须是默认频道集合的排列，只能调顺序、不能增删。
+   */
+  const onMoveUp = (index: number) => {
+    if (index <= 0 || index >= channels.length) return;
+    const next = [...channels];
+    [next[index - 1], next[index]] = [next[index], next[index - 1]];
+    moveChannelUp(scope, index);
+    setChannelOrder(scope, next);
+    setRemoteOrder(next);
+    showToast('顺序已保存');
+    if (!isAuditMode()) {
+      api.user.updateChannels(scope, toBackNames(next)).catch(() => {
+        showToast('保存失败，请稍后重试');
+      });
+    }
+  };
 
   /** 点击频道名 → 跳回对应 Tab 并选中该频道 */
   const goChannel = (name: string) => {
@@ -91,13 +163,7 @@ export function ChannelManageScreen() {
               </ScalePressable>
 
               {i > 0 ? (
-                <MiniButton
-                  label="上移"
-                  onPress={() => {
-                    moveChannelUp(scope, i);
-                    showToast('顺序已保存');
-                  }}
-                />
+                <MiniButton label="上移" onPress={() => onMoveUp(i)} />
               ) : (
                 <Text style={{ color: '#98A1B2', fontSize: 11 * fontScale }}>首位</Text>
               )}

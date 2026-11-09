@@ -19,7 +19,7 @@
  *   - 最新价 = `<b class="num">` → 700 + letter-spacing .2
  *   - 涨跌幅 = `pc()` = `<b class="u|d">` → 700，**不带** `.num`
  */
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import { View, ScrollView } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useNavigation } from '@react-navigation/native';
@@ -31,6 +31,9 @@ import { TblHead, TblRow, TblText, TblNum, TblBold } from '../components/table';
 import { useToast } from '../components/toast';
 import { OTC_LIST } from '../data/features';
 import { fmtPercent } from '../utils/format';
+import { isAuditMode } from '../utils/audit';
+import * as api from '../api';
+import type { ApiOtc } from '../api/types';
 import type { RootStackParamList } from '../navigation/routes';
 
 type Nav = NativeStackNavigationProp<RootStackParamList>;
@@ -40,6 +43,32 @@ export function OtcScreen() {
   const insets = useSafeAreaInsets();
   const { colors, fontScale, up, down } = useTheme();
   const { showToast } = useToast();
+
+  /**
+   * ⚠️ **后端接入** —— OTC 行情（`GET /market/otc`）。
+   *
+   * 后端实测返回 1 条真实数据（TCEHY 腾讯ADR，78.52，+1.2%）。
+   * 后端为空 ⇒ 回退原型静态 `OTC_LIST`。
+   *
+   * ⚠️ 审计模式跳过远端，避免污染静态基线。
+   */
+  const [remote, setRemote] = useState<ApiOtc[]>([]);
+  useEffect(() => {
+    if (isAuditMode()) return;
+    let alive = true;
+    api.market.fetchOtc().then(
+      (r) => {
+        if (alive) setRemote(r ?? []);
+      },
+      () => {},
+    );
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  /** 后端优先，回退静态 */
+  const rows = remote.length ? remote : OTC_LIST;
 
   /** 表格列（原型 `--cols: 1fr 1.3fr 1fr 1fr`） */
   const COLS = [
@@ -64,7 +93,7 @@ export function OtcScreen() {
 
         <FCard>
           <TblHead cols={COLS} />
-          {OTC_LIST.map((it) => {
+          {rows.map((it) => {
             const c = it.changePct >= 0 ? up : down;
             return (
               <TblRow

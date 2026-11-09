@@ -32,7 +32,7 @@
  *
  * ⚠️ 详情页「最新价」= `<b class="num">` → 700 + letter-spacing .2。
  */
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { View, ScrollView } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useNavigation } from '@react-navigation/native';
@@ -44,6 +44,9 @@ import { FCard } from '../components/forms';
 import { TblHead, TblRow, TblText, TblNum, TblBold } from '../components/table';
 import { SECTOR_DEFS, buildSectorDetail, type SectorDef } from '../data/features';
 import { fmtPercent } from '../utils/format';
+import { isAuditMode } from '../utils/audit';
+import * as api from '../api';
+import type { ApiSector, ApiSectorDetail } from '../api/types';
 import type { RootStackParamList } from '../navigation/routes';
 
 type Nav = NativeStackNavigationProp<RootStackParamList>;
@@ -55,6 +58,32 @@ export function SectorScreen() {
 
   /** 当前打开的板块（null = 列表页） */
   const [open, setOpen] = useState<SectorDef | null>(null);
+
+  /**
+   * ⚠️ **后端接入** —— 板块列表（`GET /market/sectors`）。
+   *
+   * 后端实测返回 11 个真实板块（白酒 / 新能源 / 汽车 / 金融 …）。
+   * 后端为空时回退静态 `SECTOR_DEFS`。
+   *
+   * ⚠️ 审计模式跳过远端，避免污染静态基线。
+   */
+  const [remoteSectors, setRemoteSectors] = useState<ApiSector[]>([]);
+  useEffect(() => {
+    if (isAuditMode()) return;
+    let alive = true;
+    api.market.fetchSectors().then(
+      (r) => {
+        if (alive) setRemoteSectors(r ?? []);
+      },
+      () => {},
+    );
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  /** 后端有数据 ⇒ 用后端；否则用静态 */
+  const sectors = remoteSectors.length ? remoteSectors : SECTOR_DEFS;
 
   if (open) {
     return <SectorDetail sector={open} onBack={() => setOpen(null)} />;
@@ -80,10 +109,14 @@ export function SectorScreen() {
       >
         <FCard>
           <TblHead cols={COLS} />
-          {SECTOR_DEFS.map((s) => {
+          {sectors.map((s) => {
             const c = s.change >= 0 ? up : down;
             return (
-              <TblRow key={s.name} cols={COLS} onPress={() => setOpen(s)}>
+              <TblRow
+                key={s.name}
+                cols={COLS}
+                onPress={() => setOpen({ name: s.name, change: s.change, leader: s.leader })}
+              >
                 {/* `<b>` —— 不带 `.num` */}
                 <TblBold>{s.name}</TblBold>
                 {/* `pc()` = `<b class="u|d">` —— 不带 `.num` */}
@@ -114,7 +147,36 @@ function SectorDetail({
   const insets = useSafeAreaInsets();
   const { colors, up, down } = useTheme();
 
-  const { up: upCount, down: downCount, inflow, stocks } = buildSectorDetail(sector);
+  /**
+   * ⚠️ **后端接入** —— 板块详情（`GET /market/sectors/{name}/detail`）。
+   *
+   * 后端返回 `{name, change, leader, up, down, inflow, stocks:[{code,name,price,change}]}`。
+   * 后端不可用 / 返回空 ⇒ 回退原型静态明细。
+   *
+   * ⚠️ 审计模式跳过远端，避免污染静态基线。
+   */
+  const [detail, setDetail] = useState<ApiSectorDetail | null>(null);
+  useEffect(() => {
+    if (isAuditMode()) return;
+    let alive = true;
+    api.market.fetchSectorDetail(sector.name).then(
+      (d) => {
+        if (alive) setDetail(d);
+      },
+      () => {},
+    );
+    return () => {
+      alive = false;
+    };
+  }, [sector.name]);
+
+  /** 后端优先，回退静态 */
+  const fallback = buildSectorDetail(sector);
+  const upCount = detail?.up ?? fallback.up;
+  const downCount = detail?.down ?? fallback.down;
+  const inflow = detail?.inflow ?? fallback.inflow;
+  const stocks = detail?.stocks?.length ? detail.stocks : fallback.stocks;
+  const sectorChange = detail?.change ?? sector.change;
 
   /** 表格列（原型 `--cols: 1.6fr 1fr 1fr`） */
   const COLS = [
@@ -137,7 +199,7 @@ function SectorDetail({
         {/* `.fhero` 大数字汇总卡 */}
         <HeroCard
           label="板块涨跌幅"
-          value={`${sector.change >= 0 ? '+' : ''}${sector.change.toFixed(2)}%`}
+          value={`${sectorChange >= 0 ? '+' : ''}${sectorChange.toFixed(2)}%`}
           valueSize={26}
           stats={[
             { label: '上涨家数', value: String(upCount) },

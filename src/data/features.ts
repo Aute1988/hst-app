@@ -401,6 +401,14 @@ export interface AdrItem {
   adrPrice: number;
   /** 溢价率（%） */
   premium: number;
+  /**
+   * ⚠️ **后端接入** —— 港股价（后端 `GET /market/adr` 直接返回）。
+   *
+   * 静态构建时不填（此时用本地行情表的价）。
+   */
+  hkPrice?: number;
+  /** ⚠️ **后端接入** —— 标的名称（后端返回）。 */
+  name?: string;
 }
 
 /** 构建港股 ADR 列表（确定性，与原型 `rng('adr')` 一致） */
@@ -425,6 +433,14 @@ export interface RankItem {
   amount: number;
   /** 换手率（%） */
   turnover: number;
+  /**
+   * ⚠️ **后端接入** —— 标的名称（后端 `GET /market/rank` 直接返回）。
+   *
+   * 静态构建时不填（此时用本地行情表）。
+   */
+  name?: string;
+  /** ⚠️ **后端接入** —— 最新价（后端返回）。 */
+  price?: number;
 }
 
 /**
@@ -476,6 +492,12 @@ export interface PrePostRow {
   change: number;
   /** 盘前 / 盘后价 */
   price: number;
+  /**
+   * ⚠️ **后端接入** —— 标的名称（后端 `GET /market/pre-post` 直接返回）。
+   */
+  name?: string;
+  /** ⚠️ **后端接入** —— 收盘价（后端返回）。 */
+  closePrice?: number;
 }
 
 /**
@@ -533,6 +555,8 @@ export interface OptionItem {
   volume: number;
   /** 隐含波动率（%） */
   iv: number;
+  /** ⚠️ **后端接入** —— 未平仓量（后端 `GET /market/options` 返回）。 */
+  openInterest?: number;
 }
 
 export const OPTION_UNDERLYINGS = ['NVDA', 'TSLA', 'AAPL', 'MSFT', 'GOOGL'];

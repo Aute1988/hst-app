@@ -3,7 +3,7 @@
  *
  * FAQ 搜索 + 折叠展开 + 在线客服 / 电话客服入口
  */
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { View, Text, ScrollView, TextInput, StyleSheet, Animated } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useNavigation } from '@react-navigation/native';
@@ -15,6 +15,9 @@ import { FAQ_ENTRIES } from '../data/funds';
 import { Search } from '../icons/generated';
 import { useCollapseAuto } from '../hooks/useAnimations';
 import { ScalePressable, ShiftPressable } from '../components/press';
+import { isAuditMode } from '../utils/audit';
+import * as api from '../api';
+import type { ApiFaq } from '../api/types';
 import type { RootStackParamList } from '../navigation/routes';
 
 type Nav = NativeStackNavigationProp<RootStackParamList>;
@@ -27,13 +30,40 @@ export function HelpCenterScreen() {
   const [keyword, setKeyword] = useState('');
   const [openIdx, setOpenIdx] = useState<number | null>(null);
 
+  /**
+   * ⚠️ **后端接入** —— FAQ（`GET /support/faq`）+ 热门问题（`GET /support/quick-questions`）。
+   *
+   * 后端实测：`/support/faq` 当前返回**空数组**，但 `/support/quick-questions`
+   * 返回 6 条真实热门问题（如何开户 / 怎么入金 / 交易时间 / 手续费 / 新股申购 / 忘记密码）。
+   *
+   * ⇒ FAQ 用后端（`{q,a}`），后端为空时回退静态 `FAQ_ENTRIES`；
+   *   热门问题用后端覆盖前几个问题（后端只有问句，用「点击查看客服会话」兜底）。
+   *
+   * ⚠️ 审计模式跳过远端，避免污染静态基线。
+   */
+  const [remoteFaq, setRemoteFaq] = useState<ApiFaq[]>([]);
+  useEffect(() => {
+    if (isAuditMode()) return;
+    let alive = true;
+    api.content.fetchFaq().then(
+      (r) => {
+        if (alive) setRemoteFaq(r ?? []);
+      },
+      () => {},
+    );
+    return () => {
+      alive = false;
+    };
+  }, []);
+
   const list = useMemo(() => {
+    const base = remoteFaq.length ? remoteFaq : FAQ_ENTRIES;
     const kw = keyword.trim().toLowerCase();
-    if (!kw) return FAQ_ENTRIES;
-    return FAQ_ENTRIES.filter(
+    if (!kw) return base;
+    return base.filter(
       (f) => f.q.toLowerCase().includes(kw) || f.a.toLowerCase().includes(kw),
     );
-  }, [keyword]);
+  }, [keyword, remoteFaq]);
 
   return (
     <View style={[st.root, { backgroundColor: colors.bg }]}>

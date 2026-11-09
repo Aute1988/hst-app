@@ -29,7 +29,7 @@
  * ⚠️ `.kv4` 有 `.num` 类 → **letter-spacing .2px 继承到所有子文本**。
  * ⚠️ `.fnote` / `.seg` / 两个 `.fcard` 都在 `.fbody` 内 → 必须放进 `ScrollView`。
  */
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { View, Text, ScrollView } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useNavigation } from '@react-navigation/native';
@@ -41,6 +41,9 @@ import { TblHead, TblRow, TblText, TblNum, TblBold } from '../components/table';
 import { STOCKS_BY_MKT, ALL_QUOTES } from '../data/quotes';
 import { buildCcass } from '../data/features';
 import { fmtPercent } from '../utils/format';
+import { isAuditMode } from '../utils/audit';
+import * as api from '../api';
+import type { ApiCcass } from '../api/types';
 import type { RootStackParamList } from '../navigation/routes';
 
 type Nav = NativeStackNavigationProp<RootStackParamList>;
@@ -53,7 +56,36 @@ export function CcassScreen() {
   const hkCodes = STOCKS_BY_MKT.HK;
   const [code, setCode] = useState(hkCodes[0] ?? '00700');
 
-  const { summary, list } = useMemo(() => buildCcass(code), [code]);
+  /**
+   * ⚠️ **后端接入** —— 数仓分析（`GET /market/ccass/{code}`）。
+   *
+   * 后端实测返回 `{summary:{holding,concentration,change5d,participants}, list:[...]}`，
+   * 结构与前端 `buildCcass` 完全一致。
+   * 后端为空 ⇒ 回退原型静态。
+   *
+   * ⚠️ 审计模式跳过远端，避免污染静态基线。
+   */
+  const [remote, setRemote] = useState<ApiCcass | null>(null);
+  useEffect(() => {
+    if (isAuditMode()) return;
+    let alive = true;
+    api.market.fetchCcass(code).then(
+      (r) => {
+        if (alive) setRemote(r);
+      },
+      () => {},
+    );
+    return () => {
+      alive = false;
+    };
+  }, [code]);
+
+  const { summary, list } = useMemo(() => {
+    if (remote?.summary && remote.list?.length) {
+      return { summary: remote.summary, list: remote.list };
+    }
+    return buildCcass(code);
+  }, [code, remote]);
 
   /** 表格列（原型 `--cols: 1.8fr 1fr 1fr`） */
   const COLS = [

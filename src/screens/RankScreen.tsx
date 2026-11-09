@@ -25,7 +25,7 @@
  * ⚠️ `.seg` × 2 与 `.fcard` 都在 `.fbody` 内 → 必须放进 `ScrollView`。
  * ⚠️ 排名徽标 `.rk` —— 18×18 圆角 5px，前三名用 `.rk.t`（强调色底 + 白字）。
  */
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { View, Text, ScrollView } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useNavigation } from '@react-navigation/native';
@@ -44,6 +44,9 @@ import {
   type RankMarket,
 } from '../data/features';
 import { fmtPercent } from '../utils/format';
+import { isAuditMode } from '../utils/audit';
+import * as api from '../api';
+import type { ApiRankItem } from '../api/types';
 import type { RootStackParamList } from '../navigation/routes';
 
 type Nav = NativeStackNavigationProp<RootStackParamList>;
@@ -64,6 +67,26 @@ const MKT_KEY: Partial<Record<RankMarket, string>> = {
   美股: 'US',
 };
 
+/**
+ * ⚠️ **后端接入** —— 前端榜单类型 → 后端 `GET /market/rank` 的 `type` 参数。
+ *
+ * 后端枚举：`gain`（涨幅）/ `loss`（跌幅）/ `amount`（成交额）/ `turnover`（换手率）。
+ */
+const RANK_TYPE_TO_API: Record<RankType, api.market.RankType> = {
+  涨幅榜: 'gain',
+  跌幅榜: 'loss',
+  成交额榜: 'amount',
+  换手率榜: 'turnover',
+};
+
+/** 前端市场 → 后端 `market` 参数 */
+const RANK_MKT_TO_API: Record<RankMarket, 'all' | 'CN' | 'HK' | 'US'> = {
+  全部: 'all',
+  A股: 'CN',
+  港股: 'HK',
+  美股: 'US',
+};
+
 export function RankScreen() {
   const navigation = useNavigation<Nav>();
   const insets = useSafeAreaInsets();
@@ -72,8 +95,44 @@ export function RankScreen() {
   const [type, setType] = useState<RankType>('涨幅榜');
   const [mkt, setMkt] = useState<RankMarket>('全部');
 
+  /**
+   * ⚠️ **后端接入** —— 榜单数据（`GET /market/rank`）。
+   *
+   * 后端实测返回 20 条真实数据，含 `{code,name,p,prev,change,amount,turnover}`。
+   * 后端为空时回退到原型静态榜单（保证演示有内容）。
+   *
+   * ⚠️ 审计模式（`?audit=1`）跳过远端，避免污染静态基线。
+   */
+  const [remoteRows, setRemoteRows] = useState<ApiRankItem[]>([]);
+  useEffect(() => {
+    if (isAuditMode()) return;
+    let alive = true;
+    api.market
+      .fetchRank(RANK_TYPE_TO_API[type], RANK_MKT_TO_API[mkt], 1, 20)
+      .then(
+        (r) => {
+          if (alive) setRemoteRows(r?.list ?? []);
+        },
+        () => {},
+      );
+    return () => {
+      alive = false;
+    };
+  }, [type, mkt]);
+
   /** 排名数据（与原型 `rkTab` 一致：确定性随机 + 排序规则） */
   const rows = useMemo(() => {
+    /** 后端有数据 ⇒ 直接用 */
+    if (remoteRows.length) {
+      return remoteRows.map((r) => ({
+        code: r.code,
+        name: r.name,
+        price: r.p,
+        change: r.change,
+        amount: r.amount,
+        turnover: r.turnover,
+      }));
+    }
     const mm = MKT_KEY[mkt];
     const codes = ALL_STOCK_CODES.filter((k) => !mm || ALL_QUOTES[k]?.mkt === mm);
     const changeOf = (k: string) => {
@@ -81,7 +140,7 @@ export function RankScreen() {
       return ((q.p - q.prev) / q.prev) * 100;
     };
     return buildRankList(type, codes, changeOf);
-  }, [mkt, type]);
+  }, [mkt, type, remoteRows]);
 
   /** 最后一列的文案（成交额榜 → 成交额，换手率榜 → 换手率） */
   const lastCol = type === '成交额榜' ? '成交额' : type === '换手率榜' ? '换手率' : '涨跌幅';
@@ -119,6 +178,14 @@ export function RankScreen() {
                 : type === '换手率榜'
                   ? `${row.turnover.toFixed(2)}%`
                   : fmtPercent(row.change);
+            /**
+             * ⚠️ **后端接入** —— 后端榜单自带 `name` 与 `p`，
+             *   静态行情表里查不到的标的（如美股 `gb_msft`）也能正常显示。
+             */
+            const dispName = row.name ?? q?.name ?? row.code;
+            const dispCode = q?.code ?? row.code;
+            const dispPrice = row.price ?? q?.p ?? 0;
+            const dispDigits = q?.d ?? 2;
             return (
               <TblRow
                 key={row.code}
@@ -171,12 +238,12 @@ export function RankScreen() {
 
                 {/* `nm(k)`：名称 + 代码 */}
                 <View style={{ minWidth: 0 }}>
-                  <TblText>{q?.name ?? row.code}</TblText>
-                  <TblSub>{q?.code ?? row.code}</TblSub>
+                  <TblText>{dispName}</TblText>
+                  <TblSub>{dispCode}</TblSub>
                 </View>
 
                 {/* `pb(k)` = `<b class="num">` */}
-                <TblNum>{(q?.p ?? 0).toFixed(q?.d ?? 2)}</TblNum>
+                <TblNum>{dispPrice.toFixed(dispDigits)}</TblNum>
 
                 {/* `pc()` = `<b class="u|d">` 或普通文本（成交额/换手率） */}
                 {type === '涨幅榜' || type === '跌幅榜' ? (

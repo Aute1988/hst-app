@@ -4,7 +4,7 @@
  * 市场切换（A股 / 港股 / 美股）→ 周期切换（今日 / 5日 / 20日）
  * 内容：大盘主力净流入 + 累计走势 + 大盘指数 + 资金分布 + 行业板块 + 个股排行
  */
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { View, Text, ScrollView, StyleSheet } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useNavigation } from '@react-navigation/native';
@@ -18,6 +18,9 @@ import { FUND_FLOW, INDEX_FLOW, STOCK_FLOW } from '../data/marketExtra';
 import { ALL_QUOTES } from '../data/quotes';
 import { fx, fmtPercent, direction } from '../utils/format';
 import { cardShadowCss } from '../theme/shadows';
+import { isAuditMode } from '../utils/audit';
+import * as api from '../api';
+import type { ApiFundFlow, ApiFundFlowRank } from '../api/types';
 import type { RootStackParamList } from '../navigation/routes';
 import type { MarketKey } from '../types/market';
 
@@ -66,8 +69,101 @@ export function FundFlowScreen() {
   const [mk, setMk] = useState<MarketKey>('CN');
   const [period, setPeriod] = useState<Period>('今日');
 
-  const flow = FUND_FLOW[mk];
+  /**
+   * ⚠️ **后端接入** —— 资金流向（`GET /market/fund-flow?market=`）。
+   *
+   * 后端实测返回真实数据（A股：主力净流入 -35.88 亿，流入 1136.51，流出 1172.4，
+   * 分布 4 档，板块 1 条）。
+   *
+   * ⚠️ 后端的 `extra` 是**通用数组**（`[{label,value}]`），
+   *   前端静态结构是 `northbound` / `marginChange` 两个具名字段
+   *   ⇒ 按顺序映射（`extra[0]` → 北向/南向，`extra[1]` → 融资余额变动）。
+   *
+   * ⚠️ 审计模式跳过远端，避免污染静态基线。
+   */
+  const [remoteFlow, setRemoteFlow] = useState<ApiFundFlow | null>(null);
+  useEffect(() => {
+    if (isAuditMode()) return;
+    let alive = true;
+    api.market.fetchFundFlow(mk).then(
+      (r) => {
+        if (alive) setRemoteFlow(r);
+      },
+      () => {},
+    );
+    return () => {
+      alive = false;
+    };
+  }, [mk]);
+
+  const flow = useMemo(() => {
+    const base = FUND_FLOW[mk];
+    if (!remoteFlow) return base;
+    return {
+      ...base,
+      name: remoteFlow.name || base.name,
+      cur: remoteFlow.cur || base.cur,
+      net: remoteFlow.net,
+      inflow: remoteFlow.inflow,
+      outflow: remoteFlow.outflow,
+      northbound: remoteFlow.extra?.[0]?.value ?? base.northbound,
+      marginChange: remoteFlow.extra?.[1]?.value ?? base.marginChange,
+      distribution: remoteFlow.distribution?.length
+        ? remoteFlow.distribution
+        : base.distribution,
+      sectors: remoteFlow.sectors?.length ? remoteFlow.sectors : base.sectors,
+    };
+  }, [mk, remoteFlow]);
+
   const factor = PERIOD_FACTOR[period];
+
+  /**
+   * ⚠️ **后端接入** —— 资金流向排行（`GET /market/fund-flow/ranking`）。
+   *
+   * `type=index` → 大盘指数主力净流入；`type=stock` → 个股主力净流入。
+   * 后端实测 `index` 返回 1 条（SH 上证指数，80.02）。
+   *
+   * ⚠️ 审计模式跳过远端，避免污染静态基线。
+   */
+  const [rankIndex, setRankIndex] = useState<ApiFundFlowRank[]>([]);
+  const [rankStock, setRankStock] = useState<ApiFundFlowRank[]>([]);
+  useEffect(() => {
+    if (isAuditMode()) return;
+    let alive = true;
+    api.market.fetchFundFlowRanking(mk, 'index').then(
+      (r) => {
+        if (alive) setRankIndex(r ?? []);
+      },
+      () => {},
+    );
+    api.market.fetchFundFlowRanking(mk, 'stock').then(
+      (r) => {
+        if (alive) setRankStock(r ?? []);
+      },
+      () => {},
+    );
+    return () => {
+      alive = false;
+    };
+  }, [mk]);
+
+  /** 大盘指数列表（后端优先，回退静态） */
+  const indexFlowList = useMemo(() => {
+    if (!rankIndex.length) return INDEX_FLOW[mk];
+    return rankIndex.map((r) => ({
+      code: r.code,
+      main: r.main,
+    }));
+  }, [mk, rankIndex]);
+
+  /** 个股主力净流入列表（后端优先，回退静态） */
+  const stockFlowList = useMemo(() => {
+    if (!rankStock.length) return STOCK_FLOW[mk];
+    return rankStock.map((r) => ({
+      code: r.code,
+      main: r.main,
+    }));
+  }, [mk, rankStock]);
   const net = flow.net * factor;
   const netColor = net >= 0 ? up : down;
 
@@ -207,7 +303,7 @@ export function FundFlowScreen() {
           {/* 原型 `.fsh{ margin-bottom:8px }`（20261102.html L648）—— 用默认 8px，不要覆盖成 10 */}
           <FieldLabel>大盘指数</FieldLabel>
           <View style={st.idxRow}>
-            {INDEX_FLOW[mk].map((it) => {
+            {indexFlowList.map((it) => {
               const q = ALL_QUOTES[it.code];
               if (!q) return null;
               const change = q.p - q.prev;
@@ -305,7 +401,7 @@ export function FundFlowScreen() {
               </Text>
             ))}
           </View>
-          {STOCK_FLOW[mk].map((it) => {
+          {stockFlowList.map((it) => {
             const q = ALL_QUOTES[it.code];
             if (!q) return null;
             const change = q.p - q.prev;

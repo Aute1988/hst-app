@@ -111,6 +111,8 @@ import { useRemoteKline, useRemoteOrderBook } from '../hooks/useRemoteData';
 import { useFlash } from '../hooks/useAnimations';
 import { useAccountGuard } from '../hooks/useAccountGuard';
 import { useTradePermGuard } from '../hooks/useTradePermGuard';
+import { isAuditMode } from '../utils/audit';
+import * as api from '../api';
 import { ScalePressable } from '../components/press';
 import { useToast } from '../components/toast';
 import { Search } from '../icons/generated';
@@ -898,27 +900,63 @@ export function DetailScreen() {
     return INDEX_CONSTITUENTS[code] ?? [];
   }, [q, code]);
 
+  /**
+   * ⚠️ **后端接入** —— 指数成分股（`GET /market/indices/{code}/constituents`）。
+   *
+   * 后端实测返回真实成分股（HSI 恒生指数 9 只：腾讯控股 / 阿里巴巴 / 汇丰控股 …）。
+   * 后端为空 ⇒ 回退静态 `INDEX_CONSTITUENTS`。
+   *
+   * ⚠️ 审计模式跳过远端，避免污染静态基线。
+   */
+  const [remoteConstituents, setRemoteConstituents] = useState<
+    { name: string; code: string; p: number; c: number; w: number }[] | null
+  >(null);
+  useEffect(() => {
+    if (isAuditMode()) return;
+    if (!q?.idx) return;
+    let alive = true;
+    api.market.fetchConstituents(code).then(
+      (r) => {
+        if (!alive) return;
+        if (!r?.length) return;
+        setRemoteConstituents(
+          r.map((c) => ({ name: c.name, code: c.code, p: c.p, c: c.c, w: c.w })),
+        );
+      },
+      () => {},
+    );
+    return () => {
+      alive = false;
+    };
+  }, [code, q?.idx]);
+
+  /** 后端优先，回退静态 */
+  const allConstituents = useMemo<Constituent[]>(
+    () => (remoteConstituents?.length ? remoteConstituents : constituents),
+    [constituents, remoteConstituents],
+  );
+
   /** `.cons-sw` 排序：涨跌幅 / 权重（原型 `consInner()`：降序） */
   const [consSort, setConsSort] = useState<'chg' | 'w'>('chg');
   const sortedConstituents = useMemo(() => {
-    const arr = [...constituents];
+    const arr = [...allConstituents];
     if (consSort === 'chg') {
       arr.sort((a, b) => b.c - a.c);
     } else {
       arr.sort((a, b) => b.w - a.w);
     }
     return arr;
-  }, [constituents, consSort]);
+  }, [allConstituents, consSort]);
 
   const { upCount, downCount } = useMemo(() => {
     let u = 0;
     let d = 0;
-    constituents.forEach((c) => {
+    allConstituents.forEach((c) => {
       if (c.c > 0) u += 1;
       else if (c.c < 0) d += 1;
     });
     return { upCount: u, downCount: d };
-  }, [constituents]);
+  }, [allConstituents]);
 
   if (!q) {
     return (
@@ -1134,12 +1172,12 @@ export function DetailScreen() {
         ) : null}
 
         {/* ---------- `.blk#consBox` 成分股（仅指数） ---------- */}
-        {q.idx && constituents.length > 0 ? (
+        {q.idx && allConstituents.length > 0 ? (
           <View style={[st.blk, { backgroundColor: colors.card }]}>
             <View style={st.consSecH}>
               <SecTitle title="成分股" fontScale={fontScale} />
               <Text style={[st.consSmall, { color: colors.t3, fontSize: 11 * fontScale }]}>
-                {`共 ${constituents.length} 只 · `}
+                {`共 ${allConstituents.length} 只 · `}
                 <Text style={{ color: up }}>{`涨 ${upCount}`}</Text>
                 {' / '}
                 <Text style={{ color: down }}>{`跌 ${downCount}`}</Text>

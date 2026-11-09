@@ -30,7 +30,7 @@
  * ⚠️ **`.mini.off`** = `border-color:#ddd; color:#aaa`（硬编码，不是 `--line` / `--t3`）。
  * ⚠️ **预估营收是 `<b class="u">`**（`cl(1, …)`）→ 700 字重 + 涨跌色。
  */
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { View, Text, ScrollView, StyleSheet } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useNavigation } from '@react-navigation/native';
@@ -40,7 +40,10 @@ import { cardShadowCss, glowShadowCss, shadowCss, sh1Layers } from '../theme/sha
 import { NavBar } from '../components/ui';
 import { ScalePressable, ShiftPressable } from '../components/press';
 import { useToast } from '../components/toast';
-import { EARNINGS_CAL } from '../data/features';
+import { EARNINGS_CAL, type EarningsCalItem } from '../data/features';
+import { isAuditMode } from '../utils/audit';
+import * as api from '../api';
+import type { ApiEarnings } from '../api/types';
 import type { RootStackParamList } from '../navigation/routes';
 
 type Nav = NativeStackNavigationProp<RootStackParamList>;
@@ -55,6 +58,41 @@ export function EarningsCalendarScreen() {
   /** 已设置提醒的财报（对应原型 `fsArr('er')`） */
   const [reminded, setReminded] = useState<string[]>([]);
 
+  /**
+   * ⚠️ **后端接入** —— 财报日历（`GET /news/earnings-calendar`）。
+   *
+   * 后端实测当前返回**空数组**（`{list:[]}`）⇒ 回退静态 `EARNINGS_CAL`。
+   *
+   * 后端结构：`{dayOffset, date, name, code, slot, eps, rev}`
+   */
+  const [remoteCal, setRemoteCal] = useState<ApiEarnings[]>([]);
+  useEffect(() => {
+    if (isAuditMode()) return;
+    let alive = true;
+    api.content
+      .fetchEarningsCalendar()
+      .then((r) => {
+        if (alive) setRemoteCal(r ?? []);
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  /** 后端数据 → 前端 `EarningsCalItem`（`slot` 归一为「盘前 / 盘后」） */
+  const calendar = useMemo<EarningsCalItem[]>(() => {
+    if (!remoteCal.length) return EARNINGS_CAL;
+    return remoteCal.map((e) => ({
+      dayOffset: e.dayOffset ?? 0,
+      name: e.name,
+      code: e.code || undefined,
+      slot: /pre|前/i.test(e.slot) ? '盘前' : '盘后',
+      eps: e.eps ?? '',
+      rev: e.rev ?? '',
+    }));
+  }, [remoteCal]);
+
   /** 日期条（今天起 7 天） */
   const days = useMemo(() => {
     const base = new Date();
@@ -64,12 +102,12 @@ export function EarningsCalendarScreen() {
         index: j,
         label: j === 0 ? '今天' : `周${'日一二三四五六'[d.getDay()]}`,
         date: d.getDate(),
-        count: EARNINGS_CAL.filter((e) => e.dayOffset === j).length,
+        count: calendar.filter((e) => e.dayOffset === j).length,
       };
     });
-  }, []);
+  }, [calendar]);
 
-  const list = EARNINGS_CAL.filter((e) => e.dayOffset === day);
+  const list = calendar.filter((e) => e.dayOffset === day);
 
   const toggleRemind = (name: string) => {
     const on = !reminded.includes(name);

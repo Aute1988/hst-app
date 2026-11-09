@@ -23,7 +23,7 @@
  *   - ADR 换算价 = `<b class="num">` → 同上
  *   - 溢价 = `pc()` = `<b class="u|d">` → 700，**不带** `.num`（无 letter-spacing）
  */
-import React, { useMemo } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { View, ScrollView } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useNavigation } from '@react-navigation/native';
@@ -35,6 +35,9 @@ import { TblHead, TblRow, TblText, TblNum, TblBold, TblSub } from '../components
 import { STOCKS_BY_MKT, ALL_QUOTES } from '../data/quotes';
 import { buildAdrList } from '../data/features';
 import { fmtPercent } from '../utils/format';
+import { isAuditMode } from '../utils/audit';
+import * as api from '../api';
+import type { ApiAdr } from '../api/types';
 import type { RootStackParamList } from '../navigation/routes';
 
 type Nav = NativeStackNavigationProp<RootStackParamList>;
@@ -44,12 +47,45 @@ export function AdrScreen() {
   const insets = useSafeAreaInsets();
   const { colors, fontScale, up, down } = useTheme();
 
+  /**
+   * ⚠️ **后端接入** —— 港股 ADR（`GET /market/adr`）。
+   *
+   * 后端实测返回 `{rate: 8.404669, list:[{code,name,hkPrice,adrPrice,premium}]}`。
+   * 后端为空 ⇒ 回退原型静态 `buildAdrList`。
+   *
+   * ⚠️ 审计模式跳过远端，避免污染静态基线。
+   */
+  const [remote, setRemote] = useState<ApiAdr | null>(null);
+  useEffect(() => {
+    if (isAuditMode()) return;
+    let alive = true;
+    api.market.fetchAdr().then(
+      (r) => {
+        if (alive) setRemote(r);
+      },
+      () => {},
+    );
+    return () => {
+      alive = false;
+    };
+  }, []);
+
   /** ADR 换算价：港股价 × (1 ± 1.5% 随机隔夜波动)，种子 `adr` */
   const rows = useMemo(() => {
+    /** 后端有数据 ⇒ 直接用 */
+    if (remote?.list?.length) {
+      return remote.list.map((r) => ({
+        code: r.code,
+        name: r.name,
+        hkPrice: r.hkPrice,
+        adrPrice: r.adrPrice,
+        premium: r.premium,
+      }));
+    }
     const prices: Record<string, number> = {};
     for (const c of STOCKS_BY_MKT.HK) prices[c] = ALL_QUOTES[c]?.p ?? 0;
     return buildAdrList(STOCKS_BY_MKT.HK, prices);
-  }, []);
+  }, [remote]);
 
   /** 表格列（原型 `--cols: 1.5fr 1fr 1.1fr .9fr`） */
   const COLS = useMemo(
@@ -80,6 +116,13 @@ export function AdrScreen() {
           {rows.map((row) => {
             const q = ALL_QUOTES[row.code];
             const c = row.premium >= 0 ? up : down;
+            /**
+             * ⚠️ **后端接入** —— 后端自带 `name` / `hkPrice`，
+             *   静态行情表查不到的标的也能正常显示。
+             */
+            const dispName = row.name ?? q?.name ?? row.code;
+            const dispCode = q?.code ?? row.code;
+            const hkPrice = row.hkPrice ?? q?.p ?? 0;
             return (
               <TblRow
                 key={row.code}
@@ -88,12 +131,12 @@ export function AdrScreen() {
               >
                 {/* `nm(k)`：名称 + 代码（`<small>` 为 block 子元素） */}
                 <View style={{ minWidth: 0 }}>
-                  <TblText>{q?.name ?? row.code}</TblText>
-                  <TblSub>{q?.code ?? row.code}</TblSub>
+                  <TblText>{dispName}</TblText>
+                  <TblSub>{dispCode}</TblSub>
                 </View>
 
                 {/* `pb(k)` = `<b class="num">` */}
-                <TblNum>{q?.p.toFixed(2) ?? '0.00'}</TblNum>
+                <TblNum>{hkPrice.toFixed(2)}</TblNum>
 
                 {/* `<b class="num">` */}
                 <TblNum>{row.adrPrice.toFixed(2)}</TblNum>

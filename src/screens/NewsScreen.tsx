@@ -37,8 +37,11 @@ import {
   liveMatch,
   type LiveFilter,
   type LiveItem,
+  type FlashItem,
 } from '../data/liveNews';
 import { Palette, Search } from '../icons/generated';
+import { isAuditMode } from '../utils/audit';
+import * as api from '../api';
 import type { RootStackParamList } from '../navigation/routes';
 import { TABBAR_CONTENT_PADDING } from '../navigation/RootNavigator';
 
@@ -52,7 +55,8 @@ type Nav = NativeStackNavigationProp<RootStackParamList>;
  * 用户明确要求去掉「7×24」「快讯」，只保留 5 个 —— 这是用户指定的偏离。
  */
 const CHANNELS = ['要闻', '财报站', '美股', '港股', '新股'];
-
+/** ⚠️ **后端接入** —— 7×24 市场标签合法值 */
+const LIVE_MKT_TAGS = ['A股', '港股', '美股', '宏观'] as const;
 /** 市场头条 */
 const HEADLINES = [
   '周末读物 | AI时代，104岁的可口可乐，股价为何创新高？',
@@ -71,6 +75,8 @@ export type NewsItemData = {
   top?: string;
   /** 涨跌（原型 `n.d`：`down` / `up`） */
   down?: boolean;
+  /** ⚠️ **后端接入** —— 资讯 ID（`GET /news/{id}` 拉正文） */
+  id?: string;
 };
 
 /** 新闻列表 */
@@ -261,7 +267,13 @@ function NewsItem({
 /**
  * 新闻列表 —— 原型 `.nitem` 组成的列表容器
  */
-function NewsList({ items, onOpen }: { items: NewsItemData[]; onOpen: (title: string) => void }) {
+function NewsList({
+  items,
+  onOpen,
+}: {
+  items: NewsItemData[];
+  onOpen: (title: string, id?: string) => void;
+}) {
   const { colors } = useTheme();
   return (
     <View style={[st.newsList, { backgroundColor: colors.card }]}>
@@ -269,7 +281,7 @@ function NewsList({ items, onOpen }: { items: NewsItemData[]; onOpen: (title: st
         <View key={`${n.title}-${i}`}>
           {/* 原型 `.nitem+.nitem:before` —— 相邻条目之间的内缩分隔线 */}
           {i > 0 ? <View style={st.newsSep} /> : null}
-          <NewsItem item={n} onPress={() => onOpen(n.title)} />
+          <NewsItem item={n} onPress={() => onOpen(n.title, n.id)} />
         </View>
       ))}
     </View>
@@ -454,11 +466,108 @@ export function NewsScreen() {
 
   /** 打开资讯详情（原型 `openArticle(title)`） */
   const openArticle = useCallback(
-    (title: string) => navigation.navigate('Article', { title }),
+    (title: string, id?: string) => navigation.navigate('Article', { title, id }),
     [navigation],
   );
 
   const liveIdx = useRef(10);
+
+  /**
+   * ⚠️ **后端接入** —— 7×24 实时快讯（`GET /news/live`）。
+   *
+   * 后端结构：`{m, imp, t, rel[], ts}`（`m` 是市场标签）。
+   *
+   * ⚠️ 后端实测当前返回**空数组** ⇒ 回退原型静态 `LIVE_POOL`。
+   */
+  const [remoteLive, setRemoteLive] = useState<LiveItem[]>([]);
+  useEffect(() => {
+    if (isAuditMode()) return;
+    let alive = true;
+    api.content
+      .fetchLiveNews('全部')
+      .then((r) => {
+        if (!alive) return;
+        setRemoteLive(
+          (r ?? []).map((x) => ({
+            m: ((LIVE_MKT_TAGS as readonly string[]).includes(x.m)
+              ? x.m
+              : '宏观') as LiveItem['m'],
+            imp: x.imp,
+            t: x.t ?? '',
+            rel: x.rel,
+            ts: x.ts ?? Date.now(),
+          })),
+        );
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  /**
+   * ⚠️ **后端接入** —— 快讯（`GET /news/flash`）。
+   *
+   * 后端结构：`{tm, m, imp, h, p, rel[]}`。
+   *
+   * ⚠️ 后端实测当前返回**空数组** ⇒ 回退原型静态 `FLASH_ITEMS`。
+   */
+  const [remoteFlash, setRemoteFlash] = useState<FlashItem[]>([]);
+  useEffect(() => {
+    if (isAuditMode()) return;
+    let alive = true;
+    api.content
+      .fetchFlash()
+      .then((r) => {
+        if (!alive) return;
+        setRemoteFlash(
+          (r ?? []).map((x) => ({
+            tm: x.tm ?? '',
+            m: (x.m === '美股' ? '美股' : '港股') as FlashItem['m'],
+            imp: x.imp,
+            h: x.h ?? '',
+            p: x.p ?? '',
+            rel: x.rel,
+          })),
+        );
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  /**
+   * ⚠️ **后端接入** —— 市场头条（`GET /news/headlines`）。
+   *
+   * 后端实测当前返回**空数组** ⇒ 回退原型静态头条。
+   */
+  const [remoteHeadlines, setRemoteHeadlines] = useState<NewsItemData[]>([]);
+  useEffect(() => {
+    if (isAuditMode()) return;
+    let alive = true;
+    api.content
+      .fetchHeadlines()
+      .then((r) => {
+        if (!alive) return;
+        setRemoteHeadlines(
+          (r ?? []).map((n) => ({
+            id: n.id,
+            title: n.title,
+            tag: n.tag ?? '',
+            time: n.time ?? '',
+            thumb: n.thumb ?? '',
+            bg: (n.bg?.length ? n.bg : ['#6FB6F2', '#2D73C7']) as [string, string],
+            top: n.top,
+            down: n.down,
+          })),
+        );
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, []);
 
   /** 原型 `setInterval(livePush, 8000)` —— 每 8 秒推送一条新快讯 */
   useEffect(() => {
@@ -473,15 +582,17 @@ export function NewsScreen() {
     return () => clearInterval(id);
   }, []);
 
-  const filteredLive = useMemo(
-    () => liveItems.filter((x) => liveMatch(x, liveFilter)),
-    [liveItems, liveFilter],
-  );
+  /** 7×24 列表 —— 后端优先，回退原型静态（本地推送） */
+  const filteredLive = useMemo(() => {
+    const src = remoteLive.length ? remoteLive : liveItems;
+    return src.filter((x) => liveMatch(x, liveFilter));
+  }, [liveItems, remoteLive, liveFilter]);
 
+  /** 快讯 —— 后端优先，回退原型静态 */
+  const flashSource = remoteFlash.length ? remoteFlash : FLASH_ITEMS;
   const filteredFlash = useMemo(
-    () =>
-      FLASH_ITEMS.filter((f) => flashFilter === '所有' || f.m === flashFilter),
-    [flashFilter],
+    () => flashSource.filter((f) => flashFilter === '所有' || f.m === flashFilter),
+    [flashSource, flashFilter],
   );
 
   /** 今日日期 */
@@ -552,26 +663,29 @@ export function NewsScreen() {
               <Text style={[st.headlineTitle, { color: colors.t1, fontSize: 14 * fontScale }]}>
                 市场<Text style={{ color: colors.ac }}>头</Text>条
               </Text>
-              {HEADLINES.map((h, i) => (
-                <ScalePressable
-                  key={i}
-                  onPress={() => openArticle(h)}
-                  scale={0.98}
-                  style={st.headlineItem}
-                >
-                  <Text style={[st.headlineIndex, { color: colors.ac, fontSize: 14.5 * fontScale }]}>
-                    {i + 1}
-                  </Text>
-                  <Text
-                    style={[
-                      st.headlineText,
-                      { color: colors.t1, fontSize: 14.5 * fontScale },
-                    ]}
+              {/* 头条 —— 后端优先，回退原型静态 */}
+              {(remoteHeadlines.length ? remoteHeadlines.map((h) => h.title) : HEADLINES).map(
+                (h, i) => (
+                  <ScalePressable
+                    key={i}
+                    onPress={() => openArticle(h, remoteHeadlines[i]?.id)}
+                    scale={0.98}
+                    style={st.headlineItem}
                   >
-                    {h}
-                  </Text>
-                </ScalePressable>
-              ))}
+                    <Text style={[st.headlineIndex, { color: colors.ac, fontSize: 14.5 * fontScale }]}>
+                      {i + 1}
+                    </Text>
+                    <Text
+                      style={[
+                        st.headlineText,
+                        { color: colors.t1, fontSize: 14.5 * fontScale },
+                      ]}
+                    >
+                      {h}
+                    </Text>
+                  </ScalePressable>
+                ),
+              )}
             </View>
 
             {/* 新闻列表 —— 原型 `.nitem`（同一白底通栏，无卡片框） */}

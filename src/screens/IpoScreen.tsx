@@ -59,7 +59,7 @@
  * - `.kvr`：`display:flex; justify-content:space-between; gap:12px; padding:7px 0; font-size:12.5px`
  * - `.empty`：`text-align:center; padding:44px 0 60px; color:#999; font-size:13.5px`
  */
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { View, Text, ScrollView, StyleSheet } from 'react-native';
 import { LinearGradient } from 'expo-linear-gradient';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -73,8 +73,12 @@ import { SegRow, FCard, Chip } from '../components/forms';
 import { HeroGradient, GridTexture, GradientButton } from '../components/hero';
 import { ShiftPressable, ScalePressable } from '../components/press';
 import { Sheet } from '../components/sheet';
+import { useToast } from '../components/toast';
 import { useAccountGuard } from '../hooks/useAccountGuard';
 import { useTradePermGuard } from '../hooks/useTradePermGuard';
+import { isAuditMode } from '../utils/audit';
+import * as api from '../api';
+import type { ApiIpoItem, ApiIpoMine } from '../api/types';
 import type { RootStackParamList } from '../navigation/routes';
 
 type Nav = NativeStackNavigationProp<RootStackParamList>;
@@ -133,6 +137,10 @@ interface MyIpo {
   lots: number;
   way: string;
   res?: string;
+  /** ⚠️ **后端接入** —— 标的名称（后端 `GET /ipo/my` 返回）。 */
+  n?: string;
+  /** ⚠️ **后端接入** —— 认购金额（后端返回）。 */
+  amt?: number;
 }
 
 const MY_IPOS: MyIpo[] = [];
@@ -180,6 +188,7 @@ export function IpoScreen() {
   const route = useRoute<Rt>();
   const insets = useSafeAreaInsets();
   const { colors, fontScale, up, down } = useTheme();
+  const { showToast } = useToast();
 
   /** 受限功能守卫（对应原型 `needAcct()`） */
   const guardAccount = useAccountGuard('account');
@@ -211,6 +220,76 @@ export function IpoScreen() {
   /** 认购记录变更计数 —— 用于在 `MY_IPOS`（模块级常量）变更后触发重渲染 */
   const [myTick, setMyTick] = useState(0);
 
+  /**
+   * ⚠️ **后端接入** —— 新股列表（`GET /ipo/list`）与我的认购（`GET /ipo/my`）。
+   *
+   * 后端实测当前**返回空数组**（测试账号无可认购新股）⇒ 保留静态 `IPOS` / `MY_IPOS`，
+   * 后端一旦有数据自动生效。
+   *
+   * ⚠️ 审计模式跳过远端，避免污染静态基线。
+   */
+  const [remoteIpos, setRemoteIpos] = useState<ApiIpoItem[]>([]);
+  const [remoteMine, setRemoteMine] = useState<ApiIpoMine['list']>([]);
+  useEffect(() => {
+    if (isAuditMode()) return;
+    let alive = true;
+    api.content.fetchIpoList().then(
+      (r) => {
+        if (alive) setRemoteIpos(r?.list ?? []);
+      },
+      () => {},
+    );
+    api.content.fetchMyIpo().then(
+      (r) => {
+        if (alive) setRemoteMine(r?.list ?? []);
+      },
+      () => {},
+    );
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  /**
+   * ⚠️ **后端接入** —— 后端新股 → 前端 `ProtoIpo` 形状映射。
+   */
+  const ipoList = useMemo<ProtoIpo[]>(() => {
+    if (!remoteIpos.length) return IPOS;
+    return remoteIpos.map((i) => ({
+      n: i.name,
+      c: i.code,
+      m: i.market === 'HK' ? 'HK' : i.market === 'US' ? 'US' : 'CN',
+      p: i.price,
+      lot: i.lot,
+      fee: i.fee,
+      end: i.end,
+      list: i.list,
+      x: i.oversub != null ? `${i.oversub}倍` : '—',
+      st: i.status,
+      gain: i.gain != null ? `${i.gain >= 0 ? '+' : ''}${i.gain.toFixed(2)}%` : undefined,
+    }));
+  }, [remoteIpos]);
+
+  /**
+   * ⚠️ **后端接入** —— 我的认购记录。
+   *
+   * ⚠️ 原本是模块级**可变**常量 `MY_IPOS`（认购动作直接 `push`），
+   *   这里改为组件级 state —— 远端有数据时用远端，否则用静态并支持本地追加。
+   */
+  const [localMy, setLocalMy] = useState<MyIpo[]>(MY_IPOS);
+  const myIpos = useMemo(() => {
+    if (!remoteMine.length) return localMy;
+    return remoteMine.map((m) => ({
+      c: m.code,
+      n: m.name,
+      lots: m.lots,
+      way: WAY,
+      /** 中签结果（后端 `result` 为 null 表示未中签） */
+      res: m.result ?? '未中签',
+      amt: m.amount,
+    }));
+  }, [remoteMine, localMy]);
+
   /** 当前列表（原型 `ipoTab` / `myTab` 的 `L` 计算） */
   const list = useMemo(() => {
     if (mode === '我的') {
@@ -219,8 +298,8 @@ export function IpoScreen() {
        *   —— 以「我的认购记录」为基准，再回查 `IPOS` 拿新股信息。
        *   这里保持卡片结构一致（原型 `.fcard.fp`），故以 `IPOS` 为基准反查。
        */
-      return IPOS.filter((i) => {
-        const m = MY_IPOS.find((x) => x.c === i.c);
+      return ipoList.filter((i) => {
+        const m = myIpos.find((x) => x.c === i.c);
         if (!m) return false;
         if (mineTab === '全部') return true;
         if (mineTab === '已中签') return Boolean(m.res) && !/未/.test(m.res ?? '');
@@ -228,29 +307,29 @@ export function IpoScreen() {
         return /未/.test(m.res ?? '');
       });
     }
-    return IPOS.filter((i) => i.st === subTab);
-  }, [mineTab, mode, myTick, subTab]);
+    return ipoList.filter((i) => i.st === subTab);
+  }, [mineTab, mode, myTick, subTab, ipoList, myIpos]);
 
   /** Hero 三格统计（原型 `n(s)` = `IPOS.filter(i=>i.st===s).length`） */
   const stats = useMemo(() => {
     /** 原型「我的」模式：冻结金额 = Σ(招股价 × 每手 × 手数)，中签 = 中签且非「未」 */
-    const frozen = MY_IPOS.reduce((a, x) => {
-      const i = IPOS.find((p) => p.c === x.c);
+    const frozen = myIpos.reduce((a, x) => {
+      const i = ipoList.find((p) => p.c === x.c);
       return a + (i ? parseFloat(i.p) * i.lot * x.lots : 0);
     }, 0);
-    const win = MY_IPOS.filter((x) => x.res && !/未/.test(x.res)).length;
+    const win = myIpos.filter((x) => x.res && !/未/.test(x.res)).length;
     return {
-      可认购: IPOS.filter((i) => i.st === '可认购').length,
-      待上市: IPOS.filter((i) => i.st === '待上市').length,
-      我的认购: MY_IPOS.length,
-      认购总数: MY_IPOS.length,
+      可认购: ipoList.filter((i) => i.st === '可认购').length,
+      待上市: ipoList.filter((i) => i.st === '待上市').length,
+      我的认购: myIpos.length,
+      认购总数: myIpos.length,
       冻结金额: frozen.toLocaleString('en-US', {
         minimumFractionDigits: 2,
         maximumFractionDigits: 2,
       }),
       中签: win,
     };
-  }, [myTick]);
+  }, [myTick, ipoList, myIpos]);
 
   /**
    * 白色主题下 `.fhero` 为浅底深字（`#app[data-theme=white] .fhero{color:#1B1F2A}`）
@@ -425,7 +504,7 @@ export function IpoScreen() {
           </View>
         ) : (
           list.map((ipo) => {
-            const mine = MY_IPOS.find((x) => x.c === ipo.c);
+            const mine = myIpos.find((x) => x.c === ipo.c);
             /**
              * 卡片内是否存在 `.kvr` 行（超购倍数 / 首日表现 / 我的认购）。
              *
@@ -520,8 +599,12 @@ export function IpoScreen() {
                       label="查询中签"
                       ghost
                       onPress={() => {
-                        const m = MY_IPOS.find((x) => x.c === ipo.c);
-                        if (m) m.res = '未中签';
+                        setLocalMy((prev) =>
+                          prev.map((x) =>
+                            x.c === ipo.c ? { ...x, res: '未中签' } : x,
+                          ),
+                        );
+                        setMyTick((t) => t + 1);
                         setMode('我的');
                       }}
                       style={st.cardBtn}
@@ -594,16 +677,45 @@ export function IpoScreen() {
            */}
           <ShiftPressable
             onPress={() => {
-              /** 原型 `ipoDo(c)`：写入认购记录 → 跳到「我的」模式 */
-              MY_IPOS.push({
-                c: subscribing.c,
-                lots: Number(lots) || 1,
-                way,
-              });
-              setMyTick((n) => n + 1);
-              setSubscribing(null);
-              setMode('我的');
-              setMineTab('全部');
+              /**
+               * ⚠️ **后端接入** —— 新股认购（`POST /ipo/subscribe`）。
+               *
+               * 后端返回成功 ⇒ 写入本地记录并跳到「我的」模式；
+               * 失败 ⇒ 提示后端错误文案（不写本地记录）。
+               *
+               * ⚠️ 审计模式跳过远端，直接走本地逻辑。
+               */
+              const doSubscribe = async () => {
+                if (subscribing) {
+                  if (!isAuditMode()) {
+                    try {
+                      await api.content.subscribeIpo(
+                        subscribing.c,
+                        Number(lots) || 1,
+                      );
+                    } catch (e) {
+                      const msg =
+                        e instanceof api.ApiError ? e.message : '认购失败，请稍后重试';
+                      showToast(msg);
+                      return;
+                    }
+                  }
+                  /** 原型 `ipoDo(c)`：写入认购记录 → 跳到「我的」模式 */
+                  setLocalMy((prev) => [
+                    ...prev,
+                    {
+                      c: subscribing.c,
+                      lots: Number(lots) || 1,
+                      way,
+                    },
+                  ]);
+                }
+                setMyTick((n) => n + 1);
+                setSubscribing(null);
+                setMode('我的');
+                setMineTab('全部');
+              };
+              void doSubscribe();
             }}
             style={st.confirmWrap}
           >

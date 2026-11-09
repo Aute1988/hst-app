@@ -17,7 +17,7 @@
  *
  * ⚠️ 这是**二级页**（原型用 `push()`），故 RN 侧也注册为独立路由。
  */
-import React from 'react';
+import React, { useEffect } from 'react';
 import { View, Text, ScrollView, StyleSheet } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useNavigation } from '@react-navigation/native';
@@ -29,6 +29,8 @@ import { useToast } from '../components/toast';
 import { useAppStore } from '../store/useAppStore';
 import { findQuote } from '../data/quotes';
 import { GLOBAL_COLORS } from '../theme/tokens';
+import { isAuditMode } from '../utils/audit';
+import * as api from '../api';
 import type { RootStackParamList } from '../navigation/routes';
 
 type Nav = NativeStackNavigationProp<RootStackParamList>;
@@ -42,17 +44,60 @@ export function ManageWatchlistScreen() {
   const watchlist = useAppStore((s) => s.watchlist);
   const setWatchlist = useAppStore((s) => s.setWatchlist);
 
-  /** 置顶（原型 `mvTop`） */
+  /**
+   * ⚠️ **后端接入** —— 自选列表（`GET /user/watchlist`）。
+   *
+   * 后端实测当前返回空数组（测试账号未加自选）⇒ 保留本地列表。
+   * 后端有数据 ⇒ 用后端覆盖本地。
+   *
+   * ⚠️ 审计模式跳过远端，避免污染静态基线。
+   */
+  useEffect(() => {
+    if (isAuditMode()) return;
+    let alive = true;
+    api.user.fetchWatchlist().then(
+      (r) => {
+        if (!alive) return;
+        const list = r ?? [];
+        if (!list.length) return;
+        setWatchlist(list.map((w) => w.code));
+      },
+      () => {},
+    );
+    return () => {
+      alive = false;
+    };
+  }, [setWatchlist]);
+
+  /**
+   * 置顶（原型 `mvTop`）
+   *
+   * ⚠️ **后端接入** —— 同步自选排序（`PUT /user/watchlist`）。
+   */
   const moveTop = (code: string) => {
     const next = [code, ...watchlist.filter((c) => c !== code)];
     setWatchlist(next);
     showToast('已置顶');
+    if (!isAuditMode()) {
+      api.user.reorderWatch(next).catch(() => {
+        showToast('保存失败，请稍后重试');
+      });
+    }
   };
 
-  /** 删除 */
+  /**
+   * 删除
+   *
+   * ⚠️ **后端接入** —— 删除自选（`DELETE /user/watchlist/{code}`）。
+   */
   const remove = (code: string) => {
     setWatchlist(watchlist.filter((c) => c !== code));
     showToast('已删除');
+    if (!isAuditMode()) {
+      api.user.removeWatch(code).catch(() => {
+        showToast('删除失败，请稍后重试');
+      });
+    }
   };
 
   return (

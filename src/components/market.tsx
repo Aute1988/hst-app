@@ -172,6 +172,13 @@ export function StockRow({
   first = true,
   /** 是否在「名称」与「价格」之间显示迷你走势图（原型 `stockRow` 的 watch 模式） */
   showSpark = false,
+  /**
+   * ⚠️ **后端接入** —— 远端行情覆盖。
+   *
+   * 用于搜索结果：后端返回的标的可能不在本地静态行情表里
+   * （如美股 `gb_msft`），此时用后端的名称 / 价格 / 精度渲染。
+   */
+  override,
 }: {
   code: string;
   onPress?: () => void;
@@ -182,6 +189,8 @@ export function StockRow({
   mode?: 'watch' | 'hot';
   first?: boolean;
   showSpark?: boolean;
+  /** 远端行情覆盖（名称 / 最新价 / 昨收 / 小数位 / 市场） */
+  override?: { name: string; p: number; prev: number; d: number; mkt: string };
 }) {
   const { colors, up, down, fontScale } = useTheme();
   /** 原型 `.icard:active / .srow:active { transform: translateY(1px) scale(.98) }` */
@@ -189,14 +198,37 @@ export function StockRow({
   const live = useLiveQuote(code);
   /** 原型 `.srow .p.flash` —— 价格刷新闪烁 */
   const flash = useFlash(live.p);
-  if (!q) return null;
+  /** ⚠️ **后端接入** —— 远端覆盖优先 */
+  const q2 = override
+    ? ({
+        ...(q ?? ({} as ReturnType<typeof findQuote>)),
+        name: override.name,
+        p: override.p,
+        prev: override.prev,
+        d: override.d,
+        mkt: override.mkt,
+      } as NonNullable<ReturnType<typeof findQuote>>)
+    : q;
+  if (!q2) return null;
 
-  const pct = live.pct;
-  const dir = live.dir;
+  const pct = override
+    ? override.prev
+      ? ((override.p - override.prev) / override.prev) * 100
+      : 0
+    : live.pct;
+  const dir = override
+    ? override.p > override.prev
+      ? 'up'
+      : override.p < override.prev
+        ? 'down'
+        : 'flat'
+    : live.dir;
   const c = dir === 'up' ? up : dir === 'down' ? down : colors.t3;
+  /** ⚠️ **后端接入** —— 远端覆盖时用后端价格 */
+  const price = override ? override.p : live.p;
 
-  const mkBg = q.mkt === 'CN' ? '#F0912C' : q.mkt === 'HK' ? '#E5484D' : '#3E7BF2';
-  const mkText = q.exch ?? q.mkt;
+  const mkBg = q2.mkt === 'CN' ? '#F0912C' : q2.mkt === 'HK' ? '#E5484D' : '#3E7BF2';
+  const mkText = q2.exch ?? q2.mkt;
 
   return (
     <ScalePressable
@@ -213,14 +245,14 @@ export function StockRow({
       ) : null}
       <View style={st.rowName}>
         <Text style={[st.rowTitle, { color: colors.t1, fontSize: 14.5 * fontScale }]}>
-          {q.name}
+          {q2.name}
         </Text>
         <View style={st.rowMeta}>
           <Text style={[st.mkTag, { backgroundColor: mkBg, fontSize: 10 * fontScale }]}>
             {mkText}
           </Text>
           <Text style={[st.rowCode, { color: colors.t3, fontSize: 11 * fontScale }]}>
-            {q.code}
+            {q2.code}
           </Text>
         </View>
       </View>
@@ -245,7 +277,7 @@ export function StockRow({
           { color: c, fontSize: 15 * fontScale, fontVariant: ['tabular-nums'], letterSpacing: 0.2, opacity: flash },
         ]}
       >
-        {fx(live.p, q.d)}
+        {fx(price, q2.d)}
       </Animated.Text>
 
       {mode === 'watch' ? (

@@ -20,7 +20,7 @@
  * ⚠️ 三份协议（用户协议 / 隐私政策 / 风险披露声明）**正文完全相同**，
  *    只有标题和首段里的协议名不同 —— RN 必须照搬，不能各写各的。
  */
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import { View, Text, ScrollView, StyleSheet } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useNavigation, useRoute, type RouteProp } from '@react-navigation/native';
@@ -28,6 +28,8 @@ import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { useTheme } from '../theme/ThemeContext';
 import { FCard } from '../components/forms';
 import { NavBar } from '../components/ui';
+import { isAuditMode } from '../utils/audit';
+import * as api from '../api';
 import type { RootStackParamList } from '../navigation/routes';
 
 type Nav = NativeStackNavigationProp<RootStackParamList>;
@@ -48,6 +50,32 @@ export function DocScreen() {
   const { colors, fontScale } = useTheme();
 
   const title = route.params?.title ?? '用户协议';
+  const docType = route.params?.type;
+
+  /**
+   * ⚠️ **后端接入** —— 协议正文（`GET /config/docs/{type}`）。
+   *
+   * 后端仅提供 3 种类型：`userAgreement` / `privacyPolicy` / `riskDisclosure`；
+   * 实测其它 type 一律 `40400 协议类型不存在`。
+   *
+   * 未传 `type` 或后端无数据 ⇒ 回退静态 `DOC_PARAS`（原型文案）。
+   */
+  const [paras, setParas] = useState<string[]>(DOC_PARAS);
+  useEffect(() => {
+    if (isAuditMode() || !docType) return;
+    let alive = true;
+    api.content
+      .fetchDoc(docType)
+      .then((d) => {
+        if (!alive) return;
+        const list = d?.paragraphs;
+        if (Array.isArray(list) && list.length) setParas(list);
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, [docType]);
 
   return (
     <View style={[st.root, { backgroundColor: colors.bg }]}>
@@ -66,7 +94,7 @@ export function DocScreen() {
          *   文字 13px、line-height 1.8 → 23.4px。
          */}
         <FCard padded>
-          {DOC_PARAS.map((p, i) => (
+          {paras.map((p, i) => (
             <Text
               key={i}
               style={[

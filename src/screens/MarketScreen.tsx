@@ -46,6 +46,8 @@ import { useAppStore } from '../store/useAppStore';
 import { useMarketClock } from '../hooks/useLiveQuotes';
 import { useRemoteMarket } from '../hooks/useRemoteData';
 import { useAccountGuard } from '../hooks/useAccountGuard';
+import { isAuditMode } from '../utils/audit';
+import * as api from '../api';
 import {
   Palette,
   Search,
@@ -178,6 +180,59 @@ export function MarketScreen() {
 
   /** 指数卡列表（按市场分支） */
   const idxCodes = mkt === 'HK' ? HK_IDX : MK_IDX[mkt];
+
+  /**
+   * ⚠️ **后端接入** —— 市场涨跌分布（`GET /market/distribution?market=`）。
+   *
+   * 后端实测返回 11 档（涨停 / 7~5 / 5~3 / 3~0 / 0 / 0~-3 … 跌停），
+   * 结构与静态 `DISTRIBUTION[mkt]` 完全一致（`{label, count}`）。
+   * 后端为空 ⇒ 回退静态。
+   *
+   * ⚠️ 审计模式跳过远端，避免污染静态基线。
+   */
+  const [remoteDist, setRemoteDist] = useState<{ label: string; count: number }[]>([]);
+  useEffect(() => {
+    if (isAuditMode()) return;
+    let alive = true;
+    api.market.fetchDistribution(mkt).then(
+      (r) => {
+        if (alive) setRemoteDist(r?.items ?? []);
+      },
+      () => {},
+    );
+    return () => {
+      alive = false;
+    };
+  }, [mkt]);
+
+  /** 涨跌分布数据（后端优先，回退静态） */
+  const distItems = remoteDist.length ? remoteDist : DISTRIBUTION[mkt];
+
+  /**
+   * ⚠️ **后端接入** —— 行业板块（`GET /market/sectors`）。
+   *
+   * 后端实测返回 11 个真实板块（白酒 / 新能源 / 汽车 …）。
+   * 后端为空 ⇒ 回退静态 `SECTOR_DEFS`。
+   */
+  const [remoteSectors, setRemoteSectors] = useState<
+    { name: string; change: number; leader: string }[]
+  >([]);
+  useEffect(() => {
+    if (isAuditMode()) return;
+    let alive = true;
+    api.market.fetchSectors().then(
+      (r) => {
+        if (alive) setRemoteSectors(r ?? []);
+      },
+      () => {},
+    );
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  /** 行业板块数据（后端优先，回退静态） */
+  const sectorItems = remoteSectors.length ? remoteSectors : SECTOR_DEFS;
 
   /**
    * 港股 IPO 卡的文字色 —— 原型 `.ipo .kv div{ color:#333 }`，
@@ -674,7 +729,7 @@ export function MarketScreen() {
         {/* ---------------- 市场涨跌分布 ---------------- */}
         <Block>
           <SectionHeader title="市场涨跌分布" />
-          <DistributionChart items={DISTRIBUTION[mkt]} />
+          <DistributionChart items={distItems} />
         </Block>
 
         {/* ---------------- 行业板块（仅 A股，原型 `.ind`） ---------------- */}
@@ -686,7 +741,7 @@ export function MarketScreen() {
               onPressExtra={() => openFeature('行业板块')}
             />
             <View style={st.sectors}>
-              {SECTOR_DEFS.slice(0, 3).map((sector, si) => (
+              {sectorItems.slice(0, 3).map((sector, si) => (
                 <ScalePressable
                   key={sector.name}
                   onPress={() => navigation.navigate('Sector')}

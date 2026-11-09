@@ -30,7 +30,7 @@
  * ⚠️ **`.fnote` 已按用户需求 8 整段移除**（页面直接从卡片列表开始）。
  * ⚠️ **`.fnote` 在 `.fbody`（可滚动区）内** → RN 侧必须放进 `ScrollView`。
  */
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { View, Text, ScrollView, StyleSheet } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useNavigation } from '@react-navigation/native';
@@ -40,7 +40,11 @@ import { NavBar } from '../components/ui';
 import { FCard } from '../components/forms';
 import { ConfirmDialog } from '../components/confirmDialog';
 import { AccentGradient, GradientButton } from '../components/hero';
+import { useToast } from '../components/toast';
 import { NUM_TEXT_STYLE } from '../theme/tokens';
+import { isAuditMode } from '../utils/audit';
+import * as api from '../api';
+import type { ApiPlacement } from '../api/types';
 import type { RootStackParamList } from '../navigation/routes';
 
 type Nav = NativeStackNavigationProp<RootStackParamList>;
@@ -61,6 +65,16 @@ interface ProtoPlace {
   pr: number;
   /** 截止日 */
   end: string;
+  /**
+   * ⚠️ **后端接入** —— 配售代码（后端 `GET /config/placements` 返回）。
+   *
+   * 静态列表不填（此时认购 / 取消只改本地状态）。
+   */
+  c?: string;
+  /**
+   * ⚠️ **后端接入** —— 是否已认购（后端 `subscribed` 字段）。
+   */
+  on?: boolean;
 }
 
 const PLACE: ProtoPlace[] = [
@@ -81,9 +95,52 @@ export function StrategicPlacementScreen() {
   const navigation = useNavigation<Nav>();
   const insets = useSafeAreaInsets();
   const { colors, fontScale } = useTheme();
+  const { showToast } = useToast();
 
   /** 已认购集合（原型 `fsArr('pl')` —— 存索引） */
   const [subscribed, setSubscribed] = useState<number[]>([]);
+
+  /**
+   * ⚠️ **后端接入** —— 战略配售列表（`GET /config/placements`）。
+   *
+   * 后端实测当前**返回空数组** ⇒ 保留静态 `PLACE`，后端有数据自动生效。
+   *
+   * ⚠️ 审计模式跳过远端，避免污染静态基线。
+   */
+  const [remotePlaces, setRemotePlaces] = useState<ApiPlacement[]>([]);
+  useEffect(() => {
+    if (isAuditMode()) return;
+    let alive = true;
+    api.content.fetchPlacements().then(
+      (r) => {
+        if (alive) setRemotePlaces(r ?? []);
+      },
+      () => {},
+    );
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  /**
+   * ⚠️ **后端接入** —— 配售列表（后端优先，回退静态）。
+   */
+  const places = useMemo<ProtoPlace[]>(() => {
+    if (!remotePlaces.length) return PLACE;
+    return remotePlaces.map((p) => ({
+      n: p.name,
+      m: p.market === 'HK' ? 'HK' : p.market === 'US' ? 'US' : 'CN',
+      p: String(p.price),
+      lock: `${p.winRate}%`,
+      min: p.total,
+      pr: p.progress > 1 ? p.progress / 100 : p.progress,
+      end: p.deadline,
+      /** 后端代码（认购 / 取消认购时用） */
+      c: p.code,
+      /** 后端「已认购」标记 */
+      on: p.subscribed,
+    }));
+  }, [remotePlaces]);
 
   /**
    * 二次确认弹窗状态（用户需求 10）：
@@ -99,14 +156,37 @@ export function StrategicPlacementScreen() {
     setConfirm({ index, cancel: isCancel });
   };
 
-  /** 确认后执行 */
-  const applyToggle = () => {
+  /**
+   * 确认后执行
+   *
+   * ⚠️ **后端接入** —— 认购 / 取消认购同步到后端
+   *   （`POST /config/placements/{code}/subscribe` / `.../unsubscribe`）。
+   */
+  const applyToggle = async () => {
     if (!confirm) return;
     const { index, cancel } = confirm;
     setConfirm(null);
+
+    const target = places[index];
+    /** 后端有代码 ⇒ 走真实接口 */
+    if (target?.c && !isAuditMode()) {
+      try {
+        if (cancel) {
+          await api.content.unsubscribePlacement(target.c);
+        } else {
+          await api.content.subscribePlacement(target.c);
+        }
+      } catch (e) {
+        const msg = e instanceof api.ApiError ? e.message : '操作失败，请稍后重试';
+        showToast(msg);
+        return;
+      }
+    }
+
     setSubscribed((s) =>
       cancel ? s.filter((v) => v !== index) : s.includes(index) ? s : [...s, index],
     );
+    showToast(cancel ? '已取消认购' : '认购成功');
   };
 
   return (
@@ -127,8 +207,8 @@ export function StrategicPlacementScreen() {
          *   已整段移除（页面直接从卡片列表开始）。
          */}
 
-        {PLACE.map((x, i) => {
-          const active = on.has(i);
+        {places.map((x, i) => {
+          const active = on.has(i) || x.on === true;
           const pct = Math.round(x.pr * 100);
           return (
             <FCard padded key={x.n}>
@@ -202,7 +282,9 @@ export function StrategicPlacementScreen() {
         title={confirm?.cancel ? '是否确定取消认购？' : '是否确定确认订购？'}
         confirmText="确定"
         cancelText="取消"
-        onConfirm={applyToggle}
+        onConfirm={() => {
+          void applyToggle();
+        }}
         onCancel={() => setConfirm(null)}
       />
     </View>

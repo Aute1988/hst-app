@@ -10,6 +10,9 @@ import { ALL_QUOTES, ALL_STOCK_CODES } from '../data/quotes';
 import { useAppStore } from '../store/useAppStore';
 import { FadePressable, ScalePressable } from '../components/press';
 import { StockRow } from '../components/market';
+import { isAuditMode } from '../utils/audit';
+import * as api from '../api';
+import type { ApiSearchItem } from '../api/types';
 import type { RootStackParamList } from '../navigation/routes';
 type Nav = NativeStackNavigationProp<RootStackParamList>;
 
@@ -61,9 +64,43 @@ export function SearchScreen() {
   const watchlist = useAppStore((s) => s.watchlist);
   const toggleWatch = useAppStore((s) => s.toggleWatch);
 
+  /**
+   * ⚠️ **后端接入** —— 搜索（`GET /market/search?keyword=`）。
+   *
+   * 后端实测返回真实标的（`600519` 贵州茅台，1453，精度 2）。
+   * 后端有结果 ⇒ 用后端；否则回退本地静态模糊匹配。
+   *
+   * ⚠️ 审计模式跳过远端，避免污染静态基线。
+   */
+  const [remote, setRemote] = useState<ApiSearchItem[]>([]);
+  useEffect(() => {
+    if (isAuditMode()) return;
+    const kw = keyword.trim();
+    if (!kw) {
+      setRemote([]);
+      return;
+    }
+    let alive = true;
+    /** 300ms 防抖 —— 避免每敲一个字打一次接口 */
+    const timer = setTimeout(() => {
+      api.market.fetchSearch(kw, market, 30).then(
+        (r) => {
+          if (alive) setRemote(r ?? []);
+        },
+        () => {},
+      );
+    }, 300);
+    return () => {
+      alive = false;
+      clearTimeout(timer);
+    };
+  }, [keyword, market]);
+
   /** 搜索结果：名称 / 代码 / 拼音首字母模糊匹配 */
   const results = useMemo(() => {
     const kw = keyword.trim().toLowerCase();
+    /** ⚠️ **后端接入** —— 后端有结果时直接用 */
+    if (remote.length) return remote.map((r) => r.code);
     const base = kw
       ? Object.keys(ALL_QUOTES).filter((code) => {
           const q = ALL_QUOTES[code];
@@ -80,7 +117,14 @@ export function SearchScreen() {
         : SUGGEST;
     if (!market) return base;
     return base.filter((code) => ALL_QUOTES[code]?.mkt === market);
-  }, [keyword, market]);
+  }, [keyword, market, remote]);
+
+  /** ⚠️ **后端接入** —— 后端结果的行情覆盖数据 */
+  const remoteMap = useMemo(() => {
+    const m: Record<string, ApiSearchItem> = {};
+    for (const r of remote) m[r.code] = r;
+    return m;
+  }, [remote]);
 
   const showHot = !keyword.trim();
 
@@ -206,7 +250,9 @@ export function SearchScreen() {
         }
         renderItem={({ item }) => {
           const q = ALL_QUOTES[item];
-          if (!q) return null;
+          /** ⚠️ **后端接入** —— 后端结果可能不在静态行情表里 */
+          const rm = remoteMap[item];
+          if (!q && !rm) return null;
           const watched = watchlist.includes(item);
           /**
            * 原型 `组件/功能页/78_搜索.html` 的搜索结果行复用 `.srow`：
@@ -226,6 +272,14 @@ export function SearchScreen() {
               watched={watched}
               onAddWatch={() => toggleWatch(item)}
               onPress={() => navigation.navigate('Detail', { code: item })}
+              /**
+               * ⚠️ **后端接入** —— 有后端数据时覆盖名称 / 价格 / 精度 / 市场。
+               */
+              override={
+                rm
+                  ? { name: rm.name, p: rm.p, prev: rm.prev, d: rm.d, mkt: rm.mkt }
+                  : undefined
+              }
             />
           );
         }}

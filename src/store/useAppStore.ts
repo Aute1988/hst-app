@@ -376,6 +376,13 @@ export interface AppState {
   /** 渠道管理：每个 Tab 的频道顺序（对应原型 `chUp` 上移） */
   channelOrder: Record<string, string[]>;
 
+  /**
+   * ⚠️ **后端接入** —— 设置某个 Tab 的频道顺序。
+   *
+   * 供「频道管理」页在远端拉取 / 用户上移后回写本地。
+   */
+  setChannelOrder: (scope: string, order: string[]) => void;
+
   setUser: (patch: Partial<UserState>) => void;
   setAccount: (patch: Partial<AccountState>) => void;
   /** 设置交易权限状态（A股 / 港股 / 美股） */
@@ -423,6 +430,8 @@ export interface AppState {
   advanceDepositOrder: (id: string) => void;
   /** 推送一条消息 */
   pushMessage: (msg: Omit<AppMessage, 'id' | 'ts'>) => void;
+  /** ⚠️ **后端接入** —— 用远端消息覆盖本地消息列表 */
+  setMessages: (msgs: AppMessage[]) => void;
   /** 标记消息已读 */
   readMessage: (id: string) => void;
   /** 全部已读 */
@@ -707,6 +716,19 @@ export const useAppStore = create<AppState>()(
           s.readMsgs.includes(id) ? s : { readMsgs: [...s.readMsgs, id] },
         ),
 
+      /**
+       * ⚠️ **后端接入** —— 用远端消息覆盖本地列表。
+       *
+       * 保留本地已读状态（`readMsgs`）—— 后端 `read` 字段可能滞后。
+       */
+      setMessages: (msgs) =>
+        set((s) => ({
+          messages: msgs.map((m) => ({
+            ...m,
+            read: m.read || s.readMsgs.includes(m.id),
+          })),
+        })),
+
       readAllMessages: () =>
         set((s) => ({ readMsgs: s.messages.map((m) => m.id) })),
 
@@ -730,6 +752,12 @@ export const useAppStore = create<AppState>()(
           [next[index - 1], next[index]] = [next[index], next[index - 1]];
           return { channelOrder: { ...s.channelOrder, [scope]: next } };
         }),
+
+      /**
+       * ⚠️ **后端接入** —— 设置频道顺序（远端拉取 / 上移后回写）。
+       */
+      setChannelOrder: (scope, order) =>
+        set((s) => ({ channelOrder: { ...s.channelOrder, [scope]: order } })),
 
       /**
        * 退出登录 —— ⚠️ 用户需求：

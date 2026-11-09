@@ -23,7 +23,7 @@
  *   - `pc()` = `<b class="u|d">` = 涨跌幅（不带 `.num`）
  *   - `pTxt(k)` = 收盘价（**普通文本**，无 `<b>`、无 `.num`）
  */
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { View, ScrollView } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useNavigation } from '@react-navigation/native';
@@ -35,6 +35,9 @@ import { TblHead, TblRow, TblText, TblNum, TblBold, TblSub } from '../components
 import { STOCKS_BY_MKT, ALL_QUOTES } from '../data/quotes';
 import { buildPrePost } from '../data/features';
 import { fmtPercent } from '../utils/format';
+import { isAuditMode } from '../utils/audit';
+import * as api from '../api';
+import type { ApiPrePost } from '../api/types';
 import type { RootStackParamList } from '../navigation/routes';
 
 type Nav = NativeStackNavigationProp<RootStackParamList>;
@@ -46,6 +49,9 @@ const TABS: { label: string; value: Tab }[] = [
   { label: '盘后', value: '盘后' },
 ];
 
+/** 前端 Tab → 后端 `session` 参数 */
+const TAB_TO_API: Record<Tab, 'pre' | 'post'> = { 盘前: 'pre', 盘后: 'post' };
+
 export function PrePostMarketScreen() {
   const navigation = useNavigation<Nav>();
   const insets = useSafeAreaInsets();
@@ -53,11 +59,44 @@ export function PrePostMarketScreen() {
 
   const [tab, setTab] = useState<Tab>('盘前');
 
+  /**
+   * ⚠️ **后端接入** —— 盘前/盘后行情（`GET /market/pre-post?session=`）。
+   *
+   * 后端实测返回 `{session, list:[{code,name,prePrice,prePct,closePrice}]}`。
+   * 后端为空 ⇒ 回退原型静态 `buildPrePost`。
+   *
+   * ⚠️ 审计模式跳过远端，避免污染静态基线。
+   */
+  const [remote, setRemote] = useState<ApiPrePost | null>(null);
+  useEffect(() => {
+    if (isAuditMode()) return;
+    let alive = true;
+    api.market.fetchPrePost(TAB_TO_API[tab]).then(
+      (r) => {
+        if (alive) setRemote(r);
+      },
+      () => {},
+    );
+    return () => {
+      alive = false;
+    };
+  }, [tab]);
+
   const rows = useMemo(() => {
+    /** 后端有数据 ⇒ 直接用（`prePrice` / `prePct` / `closePrice`） */
+    if (remote?.list?.length) {
+      return remote.list.map((r) => ({
+        code: r.code,
+        name: r.name,
+        price: r.prePrice,
+        change: r.prePct,
+        closePrice: r.closePrice,
+      }));
+    }
     const prices: Record<string, number> = {};
     for (const c of STOCKS_BY_MKT.US) prices[c] = ALL_QUOTES[c]?.p ?? 0;
     return buildPrePost(tab, STOCKS_BY_MKT.US, prices);
-  }, [tab]);
+  }, [tab, remote]);
 
   /** 表格列（原型 `--cols: 1.5fr 1fr 1fr 1fr`，第 2 列标题随 Tab 变化） */
   const COLS = [
@@ -85,6 +124,12 @@ export function PrePostMarketScreen() {
           {rows.map((row) => {
             const q = ALL_QUOTES[row.code];
             const c = row.change >= 0 ? up : down;
+            /**
+             * ⚠️ **后端接入** —— 后端自带 `name` / `closePrice`。
+             */
+            const dispName = row.name ?? q?.name ?? row.code;
+            const dispCode = q?.code ?? row.code;
+            const closePrice = row.closePrice ?? q?.p ?? 0;
             return (
               <TblRow
                 key={row.code}
@@ -93,8 +138,8 @@ export function PrePostMarketScreen() {
               >
                 {/* `nm(k)`：名称 + 代码 */}
                 <View style={{ minWidth: 0 }}>
-                  <TblText>{q?.name ?? row.code}</TblText>
-                  <TblSub>{q?.code ?? row.code}</TblSub>
+                  <TblText>{dispName}</TblText>
+                  <TblSub>{dispCode}</TblSub>
                 </View>
 
                 {/* `<b class="num">` */}
@@ -104,7 +149,7 @@ export function PrePostMarketScreen() {
                 <TblBold color={c}>{fmtPercent(row.change)}</TblBold>
 
                 {/* `pTxt(k)` —— 普通文本 */}
-                <TblText>{(q?.p ?? 0).toFixed(q?.d ?? 2)}</TblText>
+                <TblText>{closePrice.toFixed(q?.d ?? 2)}</TblText>
               </TblRow>
             );
           })}

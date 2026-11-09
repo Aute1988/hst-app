@@ -11,7 +11,7 @@
  *
  * 消息来源：订单状态推进时由 store 推送（委托审核通过 / 委托成交通知）。
  */
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { View, Text, ScrollView, StyleSheet } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useNavigation } from '@react-navigation/native';
@@ -21,6 +21,8 @@ import { NavBar } from '../components/ui';
 import { SegRow, FCard } from '../components/forms';
 import { ScalePressable } from '../components/press';
 import { useAppStore, type AppMessage } from '../store/useAppStore';
+import { isAuditMode } from '../utils/audit';
+import * as api from '../api';
 import type { RootStackParamList } from '../navigation/routes';
 
 type Nav = NativeStackNavigationProp<RootStackParamList>;
@@ -40,6 +42,16 @@ const CAT_LABEL: Record<AppMessage['cat'], string> = {
   activity: '活动',
 };
 
+/**
+ * ⚠️ **后端接入** —— 后端 `cat` 枚举与前端不一致：
+ *   后端实测返回 `'margin'`（融资融券），前端只有 trade / system / activity。
+ *   ⇒ 未知分类统一落到 `'trade'`（交易类）。
+ */
+function toFrontCat(cat: string): AppMessage['cat'] {
+  if (cat === 'system' || cat === 'activity') return cat;
+  return 'trade';
+}
+
 export function MessagesScreen() {
   const navigation = useNavigation<Nav>();
   const insets = useSafeAreaInsets();
@@ -49,8 +61,43 @@ export function MessagesScreen() {
   const readMsgs = useAppStore((s) => s.readMsgs);
   const readMessage = useAppStore((s) => s.readMessage);
   const readAllMessages = useAppStore((s) => s.readAllMessages);
+  const setMessages = useAppStore((s) => s.setMessages);
 
   const [tab, setTab] = useState<Tab>('all');
+
+  /**
+   * ⚠️ **后端接入** —— 消息列表（`GET /user/messages`）。
+   *
+   * 后端实测返回 4 条真实消息（融资融券申请通知）。
+   * 远端为空 ⇒ 保留本地 mock 消息，保证演示有内容。
+   *
+   * ⚠️ 审计模式跳过远端，避免污染静态基线。
+   */
+  useEffect(() => {
+    if (isAuditMode()) return;
+    let alive = true;
+    api.user.fetchMessages({ page: 1, pageSize: 50 }).then(
+      (r) => {
+        if (!alive) return;
+        const list = r?.list ?? [];
+        if (!list.length) return;
+        setMessages(
+          list.map((m) => ({
+            id: m.id,
+            cat: toFrontCat(m.cat),
+            title: m.title,
+            body: m.body,
+            ts: m.ts,
+            read: m.read,
+          })),
+        );
+      },
+      () => {},
+    );
+    return () => {
+      alive = false;
+    };
+  }, [setMessages]);
 
   const list = useMemo(
     () => (tab === 'all' ? messages : messages.filter((m) => m.cat === tab)),
@@ -58,6 +105,16 @@ export function MessagesScreen() {
   );
 
   const unreadCount = messages.filter((m) => !readMsgs.includes(m.id)).length;
+
+  /**
+   * ⚠️ **后端接入** —— 「全部已读」同步到后端（`POST /user/messages/read-all`）。
+   */
+  const onReadAll = () => {
+    readAllMessages();
+    if (!isAuditMode()) {
+      api.user.readAllMessages().catch(() => {});
+    }
+  };
 
   return (
     <View style={[st.root, { backgroundColor: colors.bg }]}>
@@ -67,7 +124,7 @@ export function MessagesScreen() {
           onBack={() => navigation.goBack()}
           right={
             unreadCount > 0 ? (
-              <ScalePressable onPress={readAllMessages} scale={0.92} duration={120} hitSlop={8}>
+              <ScalePressable onPress={onReadAll} scale={0.92} duration={120} hitSlop={8}>
                 <Text style={[st.markAll, { color: colors.t2, fontSize: 14 * fontScale }]}>
                   全部已读
                 </Text>
@@ -96,7 +153,15 @@ export function MessagesScreen() {
               return (
                 <ScalePressable
                   key={m.id}
-                  onPress={() => readMessage(m.id)}
+                  onPress={() => {
+                    readMessage(m.id);
+                    /**
+                     * ⚠️ **后端接入** —— 单条已读同步（`POST /user/messages/{id}/read`）。
+                     */
+                    if (!isAuditMode()) {
+                      api.user.readMessage(m.id).catch(() => {});
+                    }
+                  }}
                   scale={0.995}
                   duration={120}
                   style={[

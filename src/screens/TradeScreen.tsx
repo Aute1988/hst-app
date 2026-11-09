@@ -49,7 +49,7 @@ import { permOk, permDeniedText } from '../utils/tradePerm';
 import { useLiveQuote } from '../hooks/useLiveQuotes';
 import { isAuditMode } from '../utils/audit';
 import * as api from '../api';
-import type { ApiOrderCalc } from '../api/types';
+import type { ApiOrderCalc, ApiTradeRule } from '../api/types';
 import { useFlash, useMaskFade, useSheetSlide } from '../hooks/useAnimations';
 import { ScalePressable, FadePressable } from '../components/press';
 import type { RootStackParamList } from '../navigation/routes';
@@ -122,7 +122,36 @@ export function TradeScreen() {
 
   const q = findQuote(code);
   const rules = MARKET_RULES[mk];
-  const limitEnabled = rules.limit;
+
+  /**
+   * ⚠️ **后端接入** —— 交易规则（`GET /trade/rules`）。
+   *
+   * 后端返回 `[{market, allowLimit, allowMarketOrder, ipo, margin}]`。
+   *
+   * ⚠️ **后端当前 500**：`10500 method not exist:think\db\Query->smrzInfo`
+   *   （后端 DB 层缺陷，非前端问题）⇒ 拉取失败时保留本地 `MARKET_RULES`。
+   *
+   * ⚠️ 审计模式跳过远端，避免污染静态基线。
+   */
+  const [remoteRules, setRemoteRules] = useState<ApiTradeRule[]>([]);
+  useEffect(() => {
+    if (isAuditMode()) return;
+    let alive = true;
+    api.trade
+      .fetchTradeRules()
+      .then((r) => {
+        if (alive) setRemoteRules(r ?? []);
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  /** 后端规则覆盖本地规则（仅当后端明确给出该市场的记录时） */
+  const rr = remoteRules.find((x) => x.market === mk);
+  /** 是否允许限价单 —— 后端优先，回退本地 `MARKET_RULES` */
+  const limitEnabled = rr ? rr.allowLimit : rules.limit;
   const isLimit = orderType === 'limit' && limitEnabled;
   /**
    * 是否「仅支持市价单」。

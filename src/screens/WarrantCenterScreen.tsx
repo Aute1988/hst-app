@@ -46,7 +46,7 @@
  *
  * ⚠️ `.seg` × 2 与 `.fcard` 都在 `.fbody` 内 → 必须放进 `ScrollView`。
  */
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { View, Text, ScrollView } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useNavigation } from '@react-navigation/native';
@@ -66,6 +66,9 @@ import {
   type WrType,
 } from '../data/features';
 import { fmtPercent } from '../utils/format';
+import { isAuditMode } from '../utils/audit';
+import * as api from '../api';
+import type { ApiWarrant } from '../api/types';
 import type { RootStackParamList } from '../navigation/routes';
 
 type Nav = NativeStackNavigationProp<RootStackParamList>;
@@ -74,6 +77,25 @@ const TYPE_OPTIONS: { label: string; value: WrType }[] = WR_TYPES.map((t) => ({
   label: t,
   value: t,
 }));
+
+/** 前端轮证类型 → 后端 `GET /market/warrants?type=` */
+const TYPE_TO_API: Record<WrType, 'bull' | 'bear' | 'call' | 'put'> = {
+  牛证: 'bull',
+  熊证: 'bear',
+  认购证: 'call',
+  认沽证: 'put',
+};
+
+/** 轮证列表项（后端 / 静态统一形状） */
+interface WrRow {
+  name: string;
+  code: string;
+  price: number;
+  changePct: number;
+  leverage: string;
+  strike: number;
+  expiry: string;
+}
 
 export function WarrantCenterScreen() {
   const navigation = useNavigation<Nav>();
@@ -84,14 +106,40 @@ export function WarrantCenterScreen() {
   const [type, setType] = useState<WrType>('牛证');
   const [underlying, setUnderlying] = useState('HSI');
   /** 选中的轮证（打开详情弹层） */
-  const [selected, setSelected] = useState<ReturnType<typeof buildWrList>[number] | null>(null);
+  const [selected, setSelected] = useState<WrRow | null>(null);
   const [qty, setQty] = useState('10000');
 
   const basePrice = ALL_QUOTES[underlying]?.p ?? 0;
 
-  const list = useMemo(
-    () => buildWrList(type, underlying, basePrice),
-    [basePrice, type, underlying],
+  /**
+   * ⚠️ **后端接入** —— 轮证列表（`GET /market/warrants`）。
+   *
+   * 后端实测返回真实轮证（恒生摩通牛A 61234，收回价 21500，到期 2026-11-28）。
+   * 后端为空 ⇒ 回退原型静态 `buildWrList`。
+   *
+   * ⚠️ 审计模式跳过远端，避免污染静态基线。
+   */
+  const [remote, setRemote] = useState<ApiWarrant[]>([]);
+  useEffect(() => {
+    if (isAuditMode()) return;
+    let alive = true;
+    api.market.fetchWarrants(TYPE_TO_API[type], underlying).then(
+      (r) => {
+        if (alive) setRemote(r ?? []);
+      },
+      () => {},
+    );
+    return () => {
+      alive = false;
+    };
+  }, [type, underlying]);
+
+  const list = useMemo<WrRow[]>(
+    () =>
+      remote.length
+        ? remote
+        : buildWrList(type, underlying, basePrice),
+    [basePrice, remote, type, underlying],
   );
 
   /** 收回价 / 行使价列名 */

@@ -209,6 +209,26 @@ export function FeeDetailScreen() {
     return [...map.entries()];
   }, [records]);
 
+  /**
+   * ⚠️ **后端接入** —— 收费标准说明（`GET /config/fee-rates` 的 `note` 字段）。
+   *
+   * 后端实测 `note` 与原型静态文案**完全一致**；接上后如有调整自动生效。
+   */
+  const [feeNote, setFeeNote] = useState<string>(FEE_RATE_NOTE);
+  useEffect(() => {
+    if (isAuditMode()) return;
+    let alive = true;
+    api.content
+      .fetchFeeRates()
+      .then((r) => {
+        if (alive && r?.note) setFeeNote(r.note);
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, []);
+
   return (
     <View style={[st.root, { backgroundColor: colors.bg }]}>
       <View style={{ paddingTop: insets.top, backgroundColor: colors.card }}>
@@ -287,7 +307,7 @@ export function FeeDetailScreen() {
           </View>
         )}
 
-        <Note>{FEE_RATE_NOTE}</Note>
+        <Note>{feeNote}</Note>
       </ScrollView>
     </View>
   );

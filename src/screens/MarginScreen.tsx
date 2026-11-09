@@ -51,6 +51,7 @@ import { ALL_QUOTES, ALL_STOCK_CODES } from '../data/quotes';
 import { rng } from '../utils/rng';
 import { isAuditMode } from '../utils/audit';
 import * as api from '../api';
+import type { ApiMarginTargets, ApiShortPool } from '../api/types';
 import type { RootStackParamList } from '../navigation/routes';
 
 type Nav = NativeStackNavigationProp<RootStackParamList>;
@@ -79,11 +80,24 @@ const MARGIN_RULES: [string, string][] = [
 const FIN_RATIOS = [30, 50, 60, 70];
 
 /**
+ * ⚠️ **后端接入** —— 标的列表行（后端 / 静态统一形状）。
+ */
+interface MarginRow {
+  code: string;
+  /** 标的名称（后端返回；静态构建时不填） */
+  name?: string;
+  /** 融资比例（%）或可融券量（万股） */
+  value: string;
+  /** 是否融券池 */
+  pool: boolean;
+}
+
+/**
  * 标的列表 —— 与原型 `mtTab(t)` 的数据生成逻辑逐行对应。
  *
  * ⚠️ **PRNG 种子 = Tab 名**，每股票取 1 次随机数。
  */
-function buildMarginRows(t: '可融资标的' | '融券池') {
+function buildMarginRows(t: '可融资标的' | '融券池'): MarginRow[] {
   const r = rng(t);
   const pool = t === '融券池';
   return ALL_STOCK_CODES.map((code) => {
@@ -97,12 +111,91 @@ function buildMarginRows(t: '可融资标的' | '融券池') {
   });
 }
 
+/**
+ * ⚠️ **后端接入** —— 两融规则（`GET /config/margin-rules`）。
+ *
+ * 后端实测返回 6 条真实规则（融资买入 / 融券卖出 / 直接还款 / 买券还券 /
+ * 维持担保比例 / 适用范围）。后端为空 ⇒ 回退原型静态 `MARGIN_RULES`。
+ *
+ * ⚠️ 审计模式跳过远端，避免污染静态基线。
+ */
+function useRemoteMarginRules() {
+  const [remoteRules, setRemoteRules] = useState<{ label: string; value: string }[]>([]);
+  useEffect(() => {
+    if (isAuditMode()) return;
+    let alive = true;
+    api.content.fetchMarginRules().then(
+      (r) => {
+        if (alive) setRemoteRules(r?.list ?? []);
+      },
+      () => {},
+    );
+    return () => {
+      alive = false;
+    };
+  }, []);
+  return remoteRules;
+}
+
+/**
+ * ⚠️ **后端接入** —— 融券池（`GET /config/short-pool`）。
+ *
+ * 后端实测返回 1 条真实券源（600519 贵州茅台，可融 12000 股，费率 0.32）。
+ * 后端为空 ⇒ 回退原型静态 `buildMarginRows('融券池')`。
+ */
+function useRemoteShortPool() {
+  const [shortPool, setShortPool] = useState<ApiShortPool['list']>([]);
+  useEffect(() => {
+    if (isAuditMode()) return;
+    let alive = true;
+    api.content.fetchShortPool().then(
+      (r) => {
+        if (alive) setShortPool(r?.list ?? []);
+      },
+      () => {},
+    );
+    return () => {
+      alive = false;
+    };
+  }, []);
+  return shortPool;
+}
+
+/**
+ * ⚠️ **后端接入** —— 可融资标的（`GET /config/margin-targets`）。
+ *
+ * 后端实测返回 1 条真实标的（300750 宁德时代，融资比例 60%）。
+ * 后端为空 ⇒ 回退原型静态 `buildMarginRows('可融资标的')`。
+ */
+function useRemoteMarginTargets() {
+  const [targets, setTargets] = useState<ApiMarginTargets['list']>([]);
+  useEffect(() => {
+    if (isAuditMode()) return;
+    let alive = true;
+    api.content.fetchMarginTargets().then(
+      (r) => {
+        if (alive) setTargets(r?.list ?? []);
+      },
+      () => {},
+    );
+    return () => {
+      alive = false;
+    };
+  }, []);
+  return targets;
+}
+
 export function MarginScreen() {
   const navigation = useNavigation<Nav>();
   const insets = useSafeAreaInsets();
   const { colors, fontScale } = useTheme();
   const { showToast } = useToast();
   const [tab, setTab] = useState<Tab>('可融资标的');
+
+  /** ⚠️ **后端接入** —— 两融规则 / 融券池远端数据 */
+  const remoteRules = useRemoteMarginRules();
+  const shortPool = useRemoteShortPool();
+  const marginTargets = useRemoteMarginTargets();
 
   /**
    * ⚠️ **后端接入** —— 融资融券账户汇总（`GET /margin/account`）。
@@ -238,10 +331,35 @@ export function MarginScreen() {
     }
   };
 
-  const rows = useMemo(
-    () => (tab === '两融规则' ? [] : buildMarginRows(tab)),
-    [tab],
-  );
+  /**
+   * ⚠️ **后端接入** —— 表格行数据。
+   *
+   * - 「两融规则」⇒ 不用表格（渲染 `.kvr` 键值行）
+   * - 「融券池」⇒ 后端有券源数据时用后端（`code/name/lendQty/fee`），
+   *   否则回退原型静态生成
+   * - 「可融资标的」⇒ 后端 `/config/margin-targets` 有融资比例数据时用后端，
+   *   否则回退原型静态生成
+   */
+  const rows = useMemo<MarginRow[]>(() => {
+    if (tab === '两融规则') return [];
+    if (tab === '融券池' && shortPool.length) {
+      return shortPool.map((s) => ({
+        code: s.code,
+        name: s.name,
+        value: `${(s.lendQty / 10000).toFixed(2)}万股`,
+        pool: true,
+      }));
+    }
+    if (tab === '可融资标的' && marginTargets.length) {
+      return marginTargets.map((t) => ({
+        code: t.code,
+        name: t.name,
+        value: `${t.ratio}%`,
+        pool: false,
+      }));
+    }
+    return buildMarginRows(tab);
+  }, [tab, shortPool, marginTargets]);
 
   /** 表格列（原型 `--cols: 1.6fr 1fr 1fr .8fr`） */
   const COLS = [
@@ -287,7 +405,13 @@ export function MarginScreen() {
         {tab === '两融规则' ? (
           /* `.fcard.fp` 内是一组 `.kvr` */
           <FCard padded>
-            {MARGIN_RULES.map(([a, b]) => (
+            {/**
+             * ⚠️ **后端接入** —— 后端规则优先（6 条），否则回退原型静态 5 条。
+             */}
+            {(remoteRules.length
+              ? remoteRules.map((r) => [r.label, r.value] as [string, string])
+              : MARGIN_RULES
+            ).map(([a, b]) => (
               <KeyValueRow key={a} label={a} value={b} valueColor={colors.t1} />
             ))}
           </FCard>
@@ -304,7 +428,7 @@ export function MarginScreen() {
                 >
                   {/* `nm(k)`：名称 + 代码 */}
                   <View style={{ minWidth: 0 }}>
-                    <TblText>{q?.name ?? row.code}</TblText>
+                    <TblText>{row.name ?? q?.name ?? row.code}</TblText>
                     <TblSub>{q?.code ?? row.code}</TblSub>
                   </View>
 

@@ -93,6 +93,7 @@ import { useToast } from '../components/toast';
 import { useToggleKnob } from '../hooks/useAnimations';
 import { useAppStore } from '../store/useAppStore';
 import { clearCache, isCacheCleared } from '../utils/cache';
+import { isAuditMode } from '../utils/audit';
 import * as api from '../api';
 import type { RootStackParamList } from '../navigation/routes';
 
@@ -228,6 +229,35 @@ export function SettingsScreen() {
     setRefreshEnabled(v);
     api.user.updatePreferences({ liveRefreshEnabled: v }).catch(() => {});
   };
+
+  /**
+   * ⚠️ **后端接入** —— 读取偏好（`GET /user/preferences`）。
+   *
+   * ⚠️ **后端当前 500**：`10500 method not exist:think\db\Query->smrzInfo`
+   *   （后端 bug，不是前端问题）⇒ 拉取失败时保留本地默认值。
+   *
+   * ⚠️ 后端 GET 返回的是**字符串** `"1"` / `"0"`（不是布尔）⇒ 需转换。
+   */
+  useEffect(() => {
+    if (isAuditMode()) return;
+    let alive = true;
+    api.user
+      .fetchPreferences()
+      .then((p) => {
+        if (!alive || !p) return;
+        const truthy = (v: boolean | string | undefined, dft: boolean) => {
+          if (v === undefined || v === null) return dft;
+          if (typeof v === 'boolean') return v;
+          return v === '1' || v === 'true';
+        };
+        setPushEnabled(truthy(p.pushEnabled, true));
+        setRefreshEnabled(truthy(p.liveRefreshEnabled, true));
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, []);
   const [avatarVisible, setAvatarVisible] = useState(false);
   const [nicknameVisible, setNicknameVisible] = useState(false);
   const [passwordVisible, setPasswordVisible] = useState(false);

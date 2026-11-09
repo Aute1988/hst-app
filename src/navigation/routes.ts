@@ -38,7 +38,7 @@ export type RootStackParamList = {
   /** 关于 */
   About: undefined;
   /** 协议文档（用户协议 / 隐私政策 / 风险披露声明） */
-  Doc: { title: string };
+  Doc: { title: string; /** ⚠️ 后端接入 —— 协议类型（`userAgreement` / `privacyPolicy` / `riskDisclosure`） */ type?: string };
   /** 横屏行情宽表 */
   Landscape: undefined;
 
@@ -109,7 +109,7 @@ export type RootStackParamList = {
   /** 管理自选 */
   ManageWatchlist: undefined;
   /** 资讯详情（文章） */
-  Article: { title: string };
+  Article: { title: string; /** ⚠️ 后端接入 —— 资讯 ID（`GET /news/{id}`），无则用静态正文 */ id?: string };
 };
 
 export const MAIN_TABS: { key: MainTabKey; label: string }[] = [

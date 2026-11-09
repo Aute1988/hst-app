@@ -32,7 +32,7 @@
  *    `*1.6` 只出现在**显示值**里 —— 排序与显示是两套逻辑。
  * ⚠️ `.seg` 与 `.fcard` 都在 `.fbody` 内 → 必须放进 `ScrollView`。
  */
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { View, ScrollView } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useNavigation } from '@react-navigation/native';
@@ -45,6 +45,9 @@ import { useToast } from '../components/toast';
 import { ALL_QUOTES } from '../data/quotes';
 import { OPTION_SORTS, OPTION_UNDERLYINGS, buildOptionList, type OptionSort } from '../data/features';
 import { fmtPercent } from '../utils/format';
+import { isAuditMode } from '../utils/audit';
+import * as api from '../api';
+import type { ApiOption } from '../api/types';
 import type { RootStackParamList } from '../navigation/routes';
 
 type Nav = NativeStackNavigationProp<RootStackParamList>;
@@ -54,6 +57,17 @@ const SORT_OPTIONS: { label: string; value: OptionSort }[] = OPTION_SORTS.map((t
   value: t,
 }));
 
+/**
+ * ⚠️ **后端接入** —— 前端排序 Tab → 后端 `GET /market/options?sort=`。
+ *
+ * 后端枚举：`volume`（成交量）/ `openInterest`（未平仓量）/ `iv`（隐含波动率）。
+ */
+const SORT_TO_API: Record<OptionSort, 'volume' | 'openInterest' | 'iv'> = {
+  成交量: 'volume',
+  未平仓量: 'openInterest',
+  隐含波动率: 'iv',
+};
+
 export function OptionBoardScreen() {
   const navigation = useNavigation<Nav>();
   const insets = useSafeAreaInsets();
@@ -62,12 +76,37 @@ export function OptionBoardScreen() {
 
   const [sort, setSort] = useState<OptionSort>('成交量');
 
-  /** 合约列表（与原型 `opTab` 一致） */
+  /**
+   * ⚠️ **后端接入** —— 期权榜单（`GET /market/options`）。
+   *
+   * 后端实测返回真实合约（NVDA 251031 185C 等），含
+   * `{name, call, price, changePct, volume, openInterest, iv}`。
+   * 后端为空 ⇒ 回退原型静态 `buildOptionList`。
+   *
+   * ⚠️ 审计模式跳过远端，避免污染静态基线。
+   */
+  const [remote, setRemote] = useState<ApiOption[]>([]);
+  useEffect(() => {
+    if (isAuditMode()) return;
+    let alive = true;
+    api.market.fetchOptions(SORT_TO_API[sort]).then(
+      (r) => {
+        if (alive) setRemote(r ?? []);
+      },
+      () => {},
+    );
+    return () => {
+      alive = false;
+    };
+  }, [sort]);
+
+  /** 合约列表（后端优先，否则与原型 `opTab` 一致） */
   const rows = useMemo(() => {
+    if (remote.length) return remote;
     const prices: Record<string, number> = {};
     for (const c of OPTION_UNDERLYINGS) prices[c] = ALL_QUOTES[c]?.p ?? 0;
     return buildOptionList(sort, prices);
-  }, [sort]);
+  }, [sort, remote]);
 
   /** 表格列（原型 `--cols: 1.9fr .9fr 1fr .9fr`，第 4 列标题随 Tab 变化） */
   const COLS = [
