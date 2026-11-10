@@ -8,6 +8,7 @@ import { FONT_SIZE } from '../theme/tokens';
 import { Search as SearchIcon } from '../icons/generated';
 import { ALL_QUOTES, ALL_STOCK_CODES } from '../data/quotes';
 import { useAppStore } from '../store/useAppStore';
+import { useWatchToggle } from '../hooks/useWatchToggle';
 import { FadePressable, ScalePressable } from '../components/press';
 import { StockRow } from '../components/market';
 import { isAuditMode } from '../utils/audit';
@@ -62,7 +63,10 @@ export function SearchScreen() {
   const market = route.params?.market;
 
   const watchlist = useAppStore((s) => s.watchlist);
-  const toggleWatch = useAppStore((s) => s.toggleWatch);
+  /**
+   * ⚠️ **后端接入** —— 加自选同步后端（`POST /user/watchlist` / `DELETE /user/watchlist/{code}`）。
+   */
+  const toggleWatch = useWatchToggle();
 
   /**
    * ⚠️ **后端接入** —— 搜索（`GET /market/search?keyword=`）。
@@ -77,7 +81,13 @@ export function SearchScreen() {
     if (isAuditMode()) return;
     const kw = keyword.trim();
     if (!kw) {
-      setRemote([]);
+      /**
+       * ⚠️ `react-hooks/set-state-in-effect` —— 空关键词时**不要**在 effect body 里同步 setState。
+       *
+       * 改法：把「清空」放进微任务（等价于异步回调），避免级联渲染告警。
+       * 语义不变（空搜索 → 无远程结果 → 回退本地模糊匹配）。
+       */
+      queueMicrotask(() => setRemote([]));
       return;
     }
     let alive = true;

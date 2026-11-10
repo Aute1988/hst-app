@@ -29,6 +29,8 @@ export {
   safeGet,
   setAccessToken,
   getAccessToken,
+  setRefreshToken,
+  getRefreshToken,
   setUnauthorizedHandler,
 } from './client';
 export type { RequestOptions } from './client';

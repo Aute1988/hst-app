@@ -4,7 +4,7 @@
  * - 自动注入 `Authorization: Bearer <token>`
  * - 统一解包 `{ code, message, data, requestId }`
  * - `code !== 0` → 抛 `ApiError`（带业务码，可按码分支）
- * - `40100` → 触发 `onUnauthorized` 回调（清 token + 弹登录层）
+ * - `40100` → **自动用 refreshToken 续期并重试一次**；续期失败才触发 `onUnauthorized`
  * - 超时 / 网络错误 → 抛 `ApiError`（`code = -1`）
  *
  * ⚠️ **不做全局 toast** —— 由调用方决定怎么提示（页面级文案差异很大）。
@@ -46,6 +46,8 @@ export class ApiError extends Error {
  * ------------------------------------------------------------------ */
 
 let accessToken: string | null = null;
+/** ⚠️ **后端接入** —— 续期用的 refreshToken（`POST /auth/refresh`） */
+let refreshToken: string | null = null;
 
 /** 注入 token（登录成功后调用） */
 export function setAccessToken(token: string | null): void {
@@ -55,6 +57,20 @@ export function setAccessToken(token: string | null): void {
 /** 读取当前 token */
 export function getAccessToken(): string | null {
   return accessToken;
+}
+
+/**
+ * ⚠️ **后端接入** —— 注入 refreshToken。
+ *
+ * 登录成功 / 续期成功后调用，供 `40100` 时自动续期。
+ */
+export function setRefreshToken(token: string | null): void {
+  refreshToken = token;
+}
+
+/** 读取当前 refreshToken */
+export function getRefreshToken(): string | null {
+  return refreshToken;
 }
 
 /* ------------------------------------------------------------------ *
@@ -92,6 +108,12 @@ export interface RequestOptions {
   timeout?: number;
   /** 额外请求头 */
   headers?: Record<string, string>;
+  /**
+   * ⚠️ **内部** —— 是否已重试过（防止 401 无限续期）。
+   *
+   * 不对外暴露语义，调用方不需要传。
+   */
+  _retried?: boolean;
 }
 
 /** 构造 query string */
@@ -124,6 +146,7 @@ export async function request<T>(
     auth = true,
     timeout = API_TIMEOUT,
     headers: extra,
+    _retried = false,
   } = opts;
 
   if (body !== undefined && form !== undefined) {
@@ -178,7 +201,21 @@ export async function request<T>(
 
   if (env.code !== CODE_OK) {
     if (env.code === CODE_UNAUTHORIZED) {
-      // 清 token，避免后续请求继续带脏 token
+      /**
+       * ⚠️ **自动续期** —— 收到 `40100` 时先用 `refreshToken` 换新 token 并**重试一次**。
+       *
+       * 后端 `expiresIn: 7200`（2 小时）⇒ 用户 App 放一会儿回来就会掉登录。
+       * 续期成功 ⇒ 用户无感；续期失败（refreshToken 也过期）才清理登录态。
+       *
+       * ⚠️ `_retried` 保证**最多重试一次**，避免 refreshToken 失效时无限循环。
+       */
+      if (auth && !_retried && refreshToken) {
+        const renewed = await renewAccessToken();
+        if (renewed) {
+          return request<T>(path, { ...opts, _retried: true });
+        }
+      }
+      // 续期失败 ⇒ 清 token，避免后续请求继续带脏 token
       setAccessToken(null);
       onUnauthorized?.();
     }
@@ -186,6 +223,42 @@ export async function request<T>(
   }
 
   return (env.data ?? null) as T;
+}
+
+/* ------------------------------------------------------------------ *
+ * 自动续期
+ * ------------------------------------------------------------------ */
+
+/**
+ * ⚠️ **后端接入** —— 用 `refreshToken` 换新的 accessToken。
+ *
+ * ⚠️ 内部直接 `fetch`（不走 `request`）—— 否则续期接口自己返回 401 时会递归。
+ *
+ * @returns 成功返回新的 accessToken；失败返回 `null`
+ */
+async function renewAccessToken(): Promise<string | null> {
+  if (!refreshToken) return null;
+  try {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), API_TIMEOUT);
+    const res = await fetch(`${API_BASE}/auth/refresh`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+      body: JSON.stringify({ refreshToken }),
+      signal: ctrl.signal,
+    });
+    clearTimeout(timer);
+    const env = (await res.json()) as {
+      code: number;
+      data?: { accessToken?: string; refreshToken?: string };
+    } | null;
+    if (env?.code !== CODE_OK || !env.data?.accessToken) return null;
+    setAccessToken(env.data.accessToken);
+    if (env.data.refreshToken) setRefreshToken(env.data.refreshToken);
+    return env.data.accessToken;
+  } catch {
+    return null;
+  }
 }
 
 /** GET */

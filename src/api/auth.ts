@@ -1,7 +1,7 @@
 /**
  * 认证与用户接口
  */
-import { get, post, put, setAccessToken } from './client';
+import { get, post, put, setAccessToken, setRefreshToken } from './client';
 import type { LoginResult, SendCodeResult, UserProfile } from './types';
 
 /* ------------------------------------------------------------------ *
@@ -20,6 +20,8 @@ export function sendCode(email: string, scene: CodeScene = 'login') {
 
 /**
  * 密码登录 —— **自动写入 token**。
+ *
+ * ⚠️ **同时写入 refreshToken** —— 供 `40100` 时自动续期（见 `client.ts`）。
  */
 export async function loginWithPassword(
   email: string,
@@ -31,6 +33,7 @@ export async function loginWithPassword(
     { auth: false },
   );
   if (data?.accessToken) setAccessToken(data.accessToken);
+  if (data?.refreshToken) setRefreshToken(data.refreshToken);
   return data;
 }
 
@@ -48,6 +51,7 @@ export async function loginWithCode(
     { auth: false },
   );
   if (data?.accessToken) setAccessToken(data.accessToken);
+  if (data?.refreshToken) setRefreshToken(data.refreshToken);
   return data;
 }
 
@@ -67,6 +71,7 @@ export async function register(
     { auth: false },
   );
   if (data?.accessToken) setAccessToken(data.accessToken);
+  if (data?.refreshToken) setRefreshToken(data.refreshToken);
   return data;
 }
 
@@ -85,6 +90,7 @@ export async function refreshToken(token: string): Promise<{
     expiresIn: number;
   }>('/auth/refresh', { refreshToken: token }, { auth: false });
   if (data?.accessToken) setAccessToken(data.accessToken);
+  if (data?.refreshToken) setRefreshToken(data.refreshToken);
   return data;
 }
 
@@ -97,6 +103,7 @@ export async function logout(): Promise<void> {
     await post('/auth/logout');
   } finally {
     setAccessToken(null);
+    setRefreshToken(null);
   }
 }
 

@@ -96,6 +96,48 @@ export function ConvertScreen() {
   /** ⚠️ 兑换中（防重复提交） */
   const [submitting, setSubmitting] = useState(false);
 
+  /**
+   * ⚠️ **后端接入** —— 批量汇率（`POST /fund/fx/convert-batch`）。
+   *
+   * 页面首次进入时**一次性**取回所有币种对的汇率，
+   * 之后用户切换「卖出 / 买入」币种**无需再等网络**（直接查表）。
+   *
+   * ⚠️ 单笔仍走 `convertFx`（`POST /fund/fx/convert`）—— 批量表只作缓存加速，
+   *    且后端批量接口在金额为 0 时可能返回 `converted: 0`，故用 `rate` 字段。
+   */
+  const [rateMap, setRateMap] = useState<Record<string, number>>({});
+  useEffect(() => {
+    if (isAuditMode()) return;
+    let alive = true;
+    /** 所有「卖出币种 → 买入币种」的组合（不含同币种） */
+    const pairs: { from: ExchangeCurrency; to: ExchangeCurrency }[] = [];
+    CUR_OPTIONS.forEach((f) => {
+      CUR_OPTIONS.forEach((t) => {
+        if (f.value !== t.value) pairs.push({ from: f.value, to: t.value });
+      });
+    });
+    api.fund
+      .convertFxBatch(
+        pairs.map((p) => ({ amount: 1, from: p.from, to: p.to })),
+      )
+      .then(
+        (r) => {
+          if (!alive) return;
+          const list = r?.list ?? [];
+          if (!list.length) return;
+          const map: Record<string, number> = {};
+          list.forEach((c) => {
+            if (c?.from && c?.to && c.rate > 0) map[`${c.from}->${c.to}`] = c.rate;
+          });
+          setRateMap(map);
+        },
+        () => {},
+      );
+    return () => {
+      alive = false;
+    };
+  }, []);
+
   useEffect(() => {
     if (isAuditMode()) return;
     let alive = true;
@@ -116,7 +158,7 @@ export function ConvertScreen() {
   }, [from, to, amount]);
 
   /** 后端实时汇率优先，失败回退静态表 */
-  const rate = remoteRate ?? fxRate(from, to);
+  const rate = remoteRate ?? rateMap[`${from}->${to}`] ?? fxRate(from, to);
   const amountNum = Number(amount) || 0;
   const receive = amountNum * rate;
   /** ⚠️ USDT 复用 USD 钱包（原型 `walCur()`） */

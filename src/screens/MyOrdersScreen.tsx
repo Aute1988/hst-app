@@ -40,7 +40,12 @@ import { NavBar } from '../components/ui';
 import { SegRow } from '../components/forms';
 import { ScalePressable, ShiftPressable } from '../components/press';
 import { useToast } from '../components/toast';
-import { useAppStore, type OrderItem, type WithdrawStatus } from '../store/useAppStore';
+import {
+  useAppStore,
+  type OrderItem,
+  type WithdrawStatus,
+  type WithdrawOrderItem,
+} from '../store/useAppStore';
 import { useRemoteOrders } from '../hooks/useRemoteData';
 import * as api from '../api';
 import { fx, fmtMoney } from '../utils/format';
@@ -195,6 +200,25 @@ export function MyOrdersScreen() {
     }
   };
 
+  /**
+   * ⚠️ **后端接入** —— 取消提现（`POST /fund/withdrawals/{id}/cancel`）。
+   *
+   * ⚠️ 之前只改本地 store ⇒ **后端仍在处理中**，用户会看到「已取消」但钱没退回来。
+   * 现在改为：先调后端，成功后再改本地；失败则提示并刷新列表。
+   */
+  const handleCancelWithdraw = async (o: WithdrawOrderItem) => {
+    try {
+      await api.fund.cancelWithdraw(o.id);
+      cancelWithdrawOrder(o.id);
+      showToast('已取消提现');
+      refreshOrders();
+    } catch (e) {
+      const msg = e instanceof api.ApiError ? e.message : '取消失败，请稍后重试';
+      showToast(msg);
+      refreshOrders();
+    }
+  };
+
   /** 撤单（原型 `odCancel`：仅「已报 / 待审核」可撤）—— **走真实后端** */
   const handleCancel = async (o: OrderItem) => {
     if (o.status !== 'pending' && o.status !== 'reviewing') return;
@@ -302,10 +326,7 @@ export function MyOrdersScreen() {
                     {/* ⚠️ 仅「待审核」可取消 */}
                     {o.status === 'reviewing' ? (
                       <ShiftPressable
-                        onPress={() => {
-                          cancelWithdrawOrder(o.id);
-                          showToast('已取消提现');
-                        }}
+                        onPress={() => handleCancelWithdraw(o)}
                         style={[st.mini, { borderColor: colors.ac }]}
                       >
                         <Text style={{ color: colors.ac, fontSize: 11.5 * fontScale }}>取消</Text>

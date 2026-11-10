@@ -46,6 +46,7 @@ import { useAppStore } from '../store/useAppStore';
 import { useMarketClock } from '../hooks/useLiveQuotes';
 import { useRemoteMarket } from '../hooks/useRemoteData';
 import { useAccountGuard } from '../hooks/useAccountGuard';
+import { useWatchToggle } from '../hooks/useWatchToggle';
 import { isAuditMode } from '../utils/audit';
 import * as api from '../api';
 import {
@@ -149,7 +150,10 @@ export function MarketScreen() {
   const clock = useMarketClock();
 
   const watchlist = useAppStore((s) => s.watchlist);
-  const toggleWatch = useAppStore((s) => s.toggleWatch);
+  /**
+   * ⚠️ **后端接入** —— 加自选同步后端（`POST /user/watchlist` / `DELETE /user/watchlist/{code}`）。
+   */
+  const toggleWatch = useWatchToggle();
 
   /** 受限功能守卫（对应原型 `needAcct()`） */
   const guardAccount = useAccountGuard('account');

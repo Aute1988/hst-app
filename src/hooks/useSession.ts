@@ -46,6 +46,7 @@ export function useSessionBootstrap(onUnauthorized?: () => void): void {
       if (!alive) return;
       useAppStore.getState().logout();
       AsyncStorage.multiRemove([TOKEN_KEY, REFRESH_KEY]).catch(() => {});
+      api.setRefreshToken(null);
       onUnauthorized?.();
     });
 
@@ -55,6 +56,15 @@ export function useSessionBootstrap(onUnauthorized?: () => void): void {
         const token = await AsyncStorage.getItem(TOKEN_KEY);
         if (!token) return;
         api.setAccessToken(token);
+
+        /**
+         * ⚠️ **后端接入** —— 恢复 refreshToken。
+         *
+         * 用于 `40100` 时自动续期（`client.ts` 的 `renewAccessToken`）。
+         * 后端 `expiresIn: 7200` ⇒ 没有它用户放一会儿回来就得重新登录。
+         */
+        const rt = await AsyncStorage.getItem(REFRESH_KEY);
+        if (rt) api.setRefreshToken(rt);
 
         // 2) 拉取用户资料
         try {
@@ -114,13 +124,18 @@ export function useSessionBootstrap(onUnauthorized?: () => void): void {
  * 保存 token 到本地存储。
  *
  * 登录成功后调用。
+ *
+ * ⚠️ 同时写入 `api.setRefreshToken` —— 供 `40100` 自动续期。
  */
 export async function persistTokens(
   accessToken: string,
   refreshToken?: string,
 ): Promise<void> {
   const pairs: [string, string][] = [[TOKEN_KEY, accessToken]];
-  if (refreshToken) pairs.push([REFRESH_KEY, refreshToken]);
+  if (refreshToken) {
+    pairs.push([REFRESH_KEY, refreshToken]);
+    api.setRefreshToken(refreshToken);
+  }
   try {
     await AsyncStorage.multiSet(pairs);
   } catch {
@@ -130,6 +145,8 @@ export async function persistTokens(
 
 /** 清除本地 token */
 export async function clearTokens(): Promise<void> {
+  api.setAccessToken(null);
+  api.setRefreshToken(null);
   try {
     await AsyncStorage.multiRemove([TOKEN_KEY, REFRESH_KEY]);
   } catch {

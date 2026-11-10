@@ -24,7 +24,7 @@ import { useTheme } from '../theme/ThemeContext';
 import { NavBar } from '../components/ui';
 import { ScalePressable } from '../components/press';
 import { useToast } from '../components/toast';
-import { useAppStore } from '../store/useAppStore';
+import { useWatchToggle } from '../hooks/useWatchToggle';
 import { ALL_QUOTES } from '../data/quotes';
 import { fx, fmtPercent } from '../utils/format';
 import { isAuditMode } from '../utils/audit';
@@ -52,13 +52,14 @@ export function ArticleScreen() {
   const { colors, fontScale, up, down } = useTheme();
   const { showToast } = useToast();
 
-  const watchlist = useAppStore((s) => s.watchlist);
-  const toggleWatch = useAppStore((s) => s.toggleWatch);
+  /**
+   * ⚠️ **后端接入** —— 加自选同步后端（`POST /user/watchlist` / `DELETE /user/watchlist/{code}`）。
+   */
+  const toggleWatch = useWatchToggle();
 
   const title = route.params?.title ?? '资讯详情';
   const newsId = route.params?.id;
   const q = ALL_QUOTES[RELATED];
-  const watched = watchlist.includes(RELATED);
   const change = q ? q.p - q.prev : 0;
   const pct = q ? (change / q.prev) * 100 : 0;
   const c = change > 0 ? up : change < 0 ? down : colors.t3;
@@ -184,9 +185,12 @@ export function ArticleScreen() {
               {fmtPercent(pct)}
             </Text>
             <ScalePressable
-              onPress={() => {
-                toggleWatch(RELATED);
-                showToast(watched ? '已移出自选' : '已加入自选');
+              onPress={async () => {
+                /**
+                 * ⚠️ **后端接入** —— 加自选同步后端。
+                 */
+                const now = await toggleWatch(RELATED);
+                showToast(now ? '已加入自选' : '已移出自选');
               }}
               scale={0.9}
               duration={120}

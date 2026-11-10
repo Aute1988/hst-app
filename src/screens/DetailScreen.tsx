@@ -105,6 +105,7 @@ import { NavBar, SecTitle } from '../components/ui';
 import { findQuote } from '../data/quotes';
 import { INDEX_CONSTITUENTS, type Constituent } from '../data/indexConstituents';
 import { useAppStore } from '../store/useAppStore';
+import { useWatchToggle } from '../hooks/useWatchToggle';
 import { fx, sign, fmtPercent } from '../utils/format';
 import { useLiveQuote, useMarketClock } from '../hooks/useLiveQuotes';
 import { useRemoteKline, useRemoteOrderBook } from '../hooks/useRemoteData';
@@ -884,7 +885,10 @@ export function DetailScreen() {
   const clock = useMarketClock();
 
   const watchlist = useAppStore((s) => s.watchlist);
-  const toggleWatch = useAppStore((s) => s.toggleWatch);
+  /**
+   * ⚠️ **后端接入** —— 加自选同步后端（`POST /user/watchlist` / `DELETE /user/watchlist/{code}`）。
+   */
+  const toggleWatch = useWatchToggle();
   const watched = watchlist.includes(code);
 
   /**
@@ -1348,7 +1352,14 @@ export function DetailScreen() {
         ]}
       >
         <ScalePressable
-          onPress={() => toggleWatch(code)}
+          onPress={async () => {
+            /**
+             * ⚠️ **后端接入** —— 加自选同步后端。
+             * 后端失败会回滚本地并由 `useWatchToggle` 统一处理。
+             */
+            const now = await toggleWatch(code);
+            showToast(now ? '已加入自选' : '已移出自选');
+          }}
           scale={0.96}
           duration={120}
           style={[st.bFav, q.idx && st.bFavIdx]}
