@@ -98,8 +98,26 @@ export function joinActivity(id: string | number) {
  * 7.9 Banner
  * ------------------------------------------------------------------ */
 
-export async function fetchBanners(): Promise<ApiBanner[]> {
-  const data = await get<{ list: ApiBanner[] }>('/content/banners');
+/**
+ * Banner 位置（文档 7.12 给的三个取值）
+ *
+ * - `''` —— 全部
+ * - `'mine'` —— 我的页
+ * - `'home'` —— 首页
+ */
+export type BannerPosition = '' | 'mine' | 'home';
+
+/**
+ * 拉取运营 Banner。
+ *
+ * ⚠️ 后端实测当前返回 `{list:[]}`（空）⇒ 前端需保留静态兜底。
+ */
+export async function fetchBanners(
+  position: BannerPosition = '',
+): Promise<ApiBanner[]> {
+  const data = await get<{ list: ApiBanner[] }>('/content/banners', {
+    query: { position },
+  });
   return data?.list ?? [];
 }
 

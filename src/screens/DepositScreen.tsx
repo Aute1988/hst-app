@@ -178,9 +178,26 @@ export function DepositScreen() {
       return;
     }
     setSubmitting(true);
+    /**
+     * ⚠️ **后端接入** —— 凭证文件元数据（`GET /files/{fid}`）探测结果。
+     * `null` ⇒ 后端**查不到**该文件（当前后端 `OSS_` ID 必返 500）。
+     */
+    let fileInfo: api.ApiFileInfo | null = null;
     try {
       // 1) 上传凭证 → 拿 fileId
       const up = await api.files.uploadFile(voucher, 'voucher');
+      /**
+       * ⚠️ **后端接入** —— 文件元数据校验（`GET /files/{fid}`）。
+       *
+       * ⚠️ **后端缺陷（2026-11-11 实测）**：上传返回的 `OSS_xxx` ID 查详情会返
+       *   **HTTP 500**（后端未写入文件记录表），
+       *   而 `POST /fund/deposits` 带 `voucherImageId` 也因此返 500。
+       *
+       * ⇒ 这里**先探一次**，拿到结论后在充值失败时给出**可读提示**，
+       *   而不是把 `响应解析失败（HTTP 500）` 这种天书丢给用户。
+       */
+      fileInfo = await api.files.checkFileInfo(up.fileId);
+
       // 2) 提交充值
       const r = await api.fund.submitDeposit({
         currency: cur,
@@ -202,8 +219,22 @@ export function DepositScreen() {
       showToast('转入通知已提交，请等待审核');
       navigation.goBack();
     } catch (e) {
-      const msg = e instanceof api.ApiError ? e.message : '提交失败，请稍后重试';
-      showToast(msg);
+      /**
+       * ⚠️ **后端接入** —— 失败提示分级。
+       *
+       * 后端 `POST /fund/deposits` 带 `voucherImageId` 必返 HTTP 500（HTML 错误页）
+       * ⇒ `client.ts` 抛 `ApiError(-1, '响应解析失败（HTTP 500）')`。
+       *
+       * 这里若检测到是**凭证相关**的失败（`fileInfo === null` ⇒ 后端查不到该文件），
+       * ⇒ 给出**可读**的用户提示 + 引导重传，而不是天书。
+       */
+      const isServerError = e instanceof api.ApiError && e.code === -1 && e.status === 500;
+      if (isServerError && fileInfo === null) {
+        showToast('凭证校验失败，请重新上传转账凭证');
+      } else {
+        const msg = e instanceof api.ApiError ? e.message : '提交失败，请稍后重试';
+        showToast(msg);
+      }
     } finally {
       setSubmitting(false);
     }

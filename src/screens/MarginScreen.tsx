@@ -150,8 +150,7 @@ function useRemoteMarginRules() {
  *
  * 后端实测返回 1 条真实券源（600519 贵州茅台，可融 12000 股，费率 0.32）。
  * 后端为空 ⇒ 回退原型静态 `buildMarginRows('融券池')`。
- */
-function useRemoteShortPool() {
+ */function useRemoteShortPool() {
   const [shortPool, setShortPool] = useState<ApiShortPool['list']>([]);
   useEffect(() => {
     if (isAuditMode()) return;
@@ -256,6 +255,54 @@ function useRemoteMarginApplies() {
 }
 
 /**
+ * ⚠️ **后端接入** —— 我的两融合约（`GET /margin/contracts`）。
+ *
+ * ⚠️ 原型**没有**合约列表 ⇒ 作为追加区块放在「我的两融申请」下方。
+ * ⚠️ 后端为空 ⇒ 整块不渲染。
+ */
+function useRemoteMarginContracts() {
+  const [contracts, setContracts] = useState<api.margin.ApiMarginContract[]>([]);
+  useEffect(() => {
+    if (isAuditMode()) return;
+    let alive = true;
+    api.margin.fetchMarginContracts().then(
+      (list) => {
+        if (alive) setContracts(list ?? []);
+      },
+      () => {},
+    );
+    return () => {
+      alive = false;
+    };
+  }, []);
+  return contracts;
+}
+
+/**
+ * ⚠️ **后端接入** —— 强制平仓记录（`GET /margin/liquidations`）。
+ *
+ * ⚠️ 原型**没有**强平记录区块 ⇒ 作为追加区块。
+ * ⚠️ 后端为空 ⇒ 整块不渲染。
+ */
+function useRemoteLiquidations() {
+  const [list, setList] = useState<api.margin.ApiMarginLiquidation[]>([]);
+  useEffect(() => {
+    if (isAuditMode()) return;
+    let alive = true;
+    api.margin.fetchMarginLiquidations().then(
+      (r) => {
+        if (alive) setList(r ?? []);
+      },
+      () => {},
+    );
+    return () => {
+      alive = false;
+    };
+  }, []);
+  return list;
+}
+
+/**
  * ⚠️ **后端接入** —— 申请记录时间格式化。
  *
  * ⚠️ 后端 `createdAt` 是**秒级**时间戳（实测 `2026000`），
@@ -281,6 +328,32 @@ export function MarginScreen() {
   const remoteRules = useRemoteMarginRules();
   const shortPool = useRemoteShortPool();
   const marginTargets = useRemoteMarginTargets();
+
+  /** ⚠️ **后端接入** —— 我的合约 / 强平记录 */
+  const marginContracts = useRemoteMarginContracts();
+  const liquidations = useRemoteLiquidations();
+
+  /**
+   * ⚠️ **后端接入** —— 合约详情弹层（`GET /margin/contracts/{id}`）。
+   */
+  const [contractVisible, setContractVisible] = useState(false);
+  const [contractDetail, setContractDetail] = useState<api.margin.ApiMarginContract | null>(null);
+  const [contractLoading, setContractLoading] = useState(false);
+
+  const openContract = async (id: number) => {
+    setContractVisible(true);
+    setContractLoading(true);
+    setContractDetail(null);
+    try {
+      const d = await api.margin.fetchMarginContract(id);
+      setContractDetail(d);
+    } catch (e) {
+      const msg = e instanceof api.ApiError ? e.message : '加载失败，请稍后重试';
+      showToast(msg);
+    } finally {
+      setContractLoading(false);
+    }
+  };
 
   /**
    * ⚠️ **后端接入** —— 融资融券账户汇总（`GET /margin/account`）。
@@ -344,6 +417,16 @@ export function MarginScreen() {
   const MARGIN_DEBT = '82,300.00';
 
   /**
+   * ⚠️ **后端接入** —— 「买券还券」弹层状态。
+   *
+   * ⚠️ 原型把「买券还券」和「融券卖出」都导向同一个买卖弹层，
+   *   但**语义不同** ⇒ 这里独立成还券面板。
+   */
+  const [returnVisible, setReturnVisible] = useState(false);
+  /** 还券提交中（防重复） */
+  const [returning, setReturning] = useState(false);
+
+  /**
    * ⚠️ **后端接入** —— 两融申请记录（`GET /margin/applies`）+ 申请提交（`POST /margin/apply`）。
    *
    * ⚠️ 原型**没有**这个区块 —— 但后端接口存在且**有真实数据**，
@@ -389,7 +472,18 @@ export function MarginScreen() {
       setRepayVisible(true);
       return;
     }
-    // 融资买入 / 融券卖出 / 买券还券 → 买卖弹层
+    /**
+     * ⚠️ **后端接入** —— 「买券还券」走真实的
+     * `POST /margin/contracts/{mcid}/return`（融券还券）。
+     *
+     * ⚠️ 之前这里直接跳**普通买卖弹层**（`Trade`）⇒ 语义完全不对
+     *   （买券还券是**还掉融券负债**，不是开新仓）。
+     */
+    if (/买券还券/.test(label)) {
+      setReturnVisible(true);
+      return;
+    }
+    // 融资买入 / 融券卖出 → 买卖弹层
     /**
      * ⚠️ 交易权限守卫 —— 用户需求：
      *   **无该市场权益时不能买卖**（融资融券属 A股市场）。
@@ -397,6 +491,33 @@ export function MarginScreen() {
     guardTradePerm('CN', () => {
       navigation.navigate('Trade', { side: 'buy', market: 'CN' });
     });
+  };
+
+  /**
+   * ⚠️ **后端接入** —— 确认还券（`POST /margin/contracts/{mcid}/return`）。
+   *
+   * ⚠️ 需先找到一笔**融券合约**（`contractType:'short'`）。
+   * ⚠️ 后端当前测试库**无融券合约** ⇒ 返 `40400 融券合约不存在`，
+   *   此时提示用户（不伪造成功）。
+   */
+  const confirmReturn = async () => {
+    setReturnVisible(false);
+    setReturning(true);
+    try {
+      const list = await api.margin.fetchMarginContracts({ type: 'short' });
+      const contract = list?.[0];
+      if (!contract) {
+        showToast('暂无融券合约，无需还券');
+        return;
+      }
+      await api.margin.returnMarginContract(contract.id);
+      showToast('还券成功');
+    } catch (e) {
+      const msg = e instanceof api.ApiError ? e.message : '还券失败，请稍后重试';
+      showToast(msg);
+    } finally {
+      setReturning(false);
+    }
   };
 
   /**
@@ -680,6 +801,86 @@ export function MarginScreen() {
             ))}
           </FCard>
         ) : null}
+
+        {/**
+         * ⚠️ **后端接入** —— 「我的两融合约」区块（`GET /margin/contracts`）。
+         *
+         * ⚠️ 原型**没有**这个区块 ⇒ 作为追加内容放在表格下方。
+         * ⚠️ 点击行 ⇒ 拉合约详情（`GET /margin/contracts/{id}`）弹层展示。
+         */}
+        {marginContracts.length ? (
+          <FCard padded>
+            <View style={styles.applyHead}>
+              <Text style={{ color: colors.t1, fontSize: 14 * fontScale, fontWeight: '600' }}>
+                我的两融合约
+              </Text>
+              <Text style={{ color: '#98A1B2', fontSize: 11.5 * fontScale }}>
+                {marginContracts.length} 笔
+              </Text>
+            </View>
+
+            {marginContracts.map((c) => (
+              <ShiftPressable
+                key={c.id}
+                onPress={() => openContract(c.id)}
+                style={[styles.applyRow, { borderTopColor: colors.rowLine }]}
+              >
+                <View style={{ flex: 1, minWidth: 0 }}>
+                  <Text style={{ color: colors.t1, fontSize: 13 * fontScale }}>
+                    {c.typeName || (c.contractType === 'short' ? '融券' : '融资')}
+                    {' · '}
+                    {c.name || c.code}
+                  </Text>
+                  <Text style={{ color: '#98A1B2', fontSize: 11 * fontScale, marginTop: 2 }}>
+                    {c.amount.toLocaleString('en-US')} · 杠杆 {c.leverage ?? '--'}倍
+                    {c.createdAt ? ` · ${fmtApplyTime(c.createdAt)}` : ''}
+                  </Text>
+                </View>
+                <Text style={{ color: colors.t3, fontSize: 12 * fontScale }}>
+                  {c.statusName || (c.contractType === 'short' ? '融券中' : '融资中')}
+                </Text>
+              </ShiftPressable>
+            ))}
+          </FCard>
+        ) : null}
+
+        {/**
+         * ⚠️ **后端接入** —— 「强制平仓记录」区块（`GET /margin/liquidations`）。
+         *
+         * ⚠️ 原型**没有**这个区块 ⇒ 作为追加内容。
+         */}
+        {liquidations.length ? (
+          <FCard padded>
+            <View style={styles.applyHead}>
+              <Text style={{ color: colors.t1, fontSize: 14 * fontScale, fontWeight: '600' }}>
+                强制平仓记录
+              </Text>
+              <Text style={{ color: '#98A1B2', fontSize: 11.5 * fontScale }}>
+                {liquidations.length} 条
+              </Text>
+            </View>
+
+            {liquidations.map((l) => (
+              <View
+                key={String(l.id)}
+                style={[styles.applyRow, { borderTopColor: colors.rowLine }]}
+              >
+                <View style={{ flex: 1, minWidth: 0 }}>
+                  <Text style={{ color: colors.t1, fontSize: 13 * fontScale }}>
+                    {l.name || l.code}
+                  </Text>
+                  <Text style={{ color: '#98A1B2', fontSize: 11 * fontScale, marginTop: 2 }}>
+                    平仓价 {l.price} · 数量 {l.amount?.toLocaleString('en-US')}
+                    {l.ts ? ` · ${fmtApplyTime(l.ts)}` : ''}
+                  </Text>
+                </View>
+                <Text style={{ color: colors.t3, fontSize: 12 * fontScale }}>
+                  已平仓
+                </Text>
+              </View>
+            ))}
+          </FCard>
+        ) : null}
       </ScrollView>
 
       {/**
@@ -703,6 +904,101 @@ export function MarginScreen() {
           marginTop={0}
         />
         <SheetButton label="确认还款" onPress={confirmRepay} />
+      </Sheet>
+
+      {/**
+       * ⚠️ **后端接入** —— 合约详情弹层（`GET /margin/contracts/{id}`）。
+       */}
+      <Sheet
+        visible={contractVisible}
+        onClose={() => setContractVisible(false)}
+        title="合约详情"
+        subtitle={contractDetail ? `${contractDetail.name || ''} ${contractDetail.code}` : ''}
+      >
+        {contractLoading ? (
+          <Text style={{ color: colors.t3, fontSize: 12.5 * fontScale, marginBottom: 12 }}>
+            加载中…
+          </Text>
+        ) : contractDetail ? (
+          <View style={{ marginBottom: 8 }}>
+            <KeyValueRow
+              label="合约类型"
+              value={
+                contractDetail.typeName ||
+                (contractDetail.contractType === 'short' ? '融券合约' : '融资合约')
+              }
+              valueColor={colors.t1}
+            />
+            <KeyValueRow
+              label="融资金额"
+              value={contractDetail.amount.toLocaleString('en-US')}
+              valueColor={colors.t1}
+            />
+            <KeyValueRow
+              label="已还金额"
+              value={(contractDetail.repaid ?? 0).toLocaleString('en-US')}
+              valueColor={colors.t1}
+            />
+            <KeyValueRow
+              label="剩余应还"
+              value={(contractDetail.outstanding ?? contractDetail.amount).toLocaleString('en-US')}
+              valueColor={colors.t1}
+            />
+            <KeyValueRow
+              label="利息"
+              value={(contractDetail.interest ?? 0).toLocaleString('en-US')}
+              valueColor={colors.t1}
+            />
+            <KeyValueRow
+              label="杠杆倍数"
+              value={`${contractDetail.leverage ?? '--'}倍`}
+              valueColor={colors.t1}
+            />
+            <KeyValueRow
+              label="状态"
+              value={contractDetail.statusName || '进行中'}
+              valueColor={colors.t1}
+            />
+            <KeyValueRow
+              label="创建时间"
+              value={contractDetail.createdAt ? fmtApplyTime(contractDetail.createdAt) : '--'}
+              valueColor={colors.t1}
+            />
+          </View>
+        ) : (
+          <Text style={{ color: colors.t3, fontSize: 12.5 * fontScale, marginBottom: 12 }}>
+            暂无合约详情
+          </Text>
+        )}
+      </Sheet>
+
+      {/**
+       * ⚠️ **后端接入** —— 「买券还券」弹层（`POST /margin/contracts/{mcid}/return`）。
+       *
+       * ⚠️ 原型没有这个面板（原型把「买券还券」导向买卖弹层），
+       *   但**融券还券**与**融券卖出**语义完全不同 ⇒ 独立成还券面板。
+       */}
+      <Sheet
+        visible={returnVisible}
+        onClose={() => setReturnVisible(false)}
+        title="买券还券"
+        subtitle="偿还融券负债"
+      >
+        <Text
+          style={{
+            color: colors.t3,
+            fontSize: 12.5 * fontScale,
+            lineHeight: 19,
+            marginBottom: 14,
+          }}
+        >
+          将买回标的并归还所借证券，抵消融券负债。后端会自动结算利息与费用。
+        </Text>
+        <SheetButton
+          label={returning ? '提交中…' : '确认还券'}
+          onPress={confirmReturn}
+          disabled={returning}
+        />
       </Sheet>
 
       {/**

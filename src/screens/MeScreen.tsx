@@ -9,7 +9,7 @@
  *   4. 运营 Banner（用户需求 1：原「主题风格」卡片已删除，改为 banner 图）
  *   5. 菜单列表（4 项）+ 退出登录
  */
-import React, { useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { View, Text, ScrollView, Image, StyleSheet } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useNavigation } from '@react-navigation/native';
@@ -35,6 +35,7 @@ import { FEATURE_ROUTES } from '../navigation/featureRoutes';
 import { useAccountGuard } from '../hooks/useAccountGuard';
 import { useToast } from '../components/toast';
 import { openProgress } from '../utils/openProgress';
+import { isAuditMode } from '../utils/audit';
 import * as api from '../api';
 import type { RootStackParamList } from '../navigation/routes';
 import { TABBAR_CONTENT_PADDING } from '../navigation/RootNavigator';
@@ -177,6 +178,52 @@ export function MeScreen() {
    * 首次布局前用 `Math.round(372 * 288 / 1170)` 兜底（≈92）。
    */
   const [bannerH, setBannerH] = useState(92);
+
+  /**
+   * ⚠️ **后端接入** —— 运营轮播（`GET /content/banners?position=mine`）。
+   *
+   * ⚠️ 之前轮播内容是**前端写死的** `CAROUSELS`（4 张卡片）
+   *   ⇒ 运营换活动必须发版。
+   * ⚠️ 后端实测当前返回**空数组** ⇒ 后端无数据时保留静态兜底。
+   */
+  const [remoteBanners, setRemoteBanners] = useState<api.ApiBanner[]>([]);
+
+  useEffect(() => {
+    if (isAuditMode()) return;
+    let alive = true;
+    api.content
+      .fetchBanners('mine')
+      .then((list) => {
+        if (alive) setRemoteBanners(list ?? []);
+      })
+      .catch(() => {
+        /* 未登录 / 网络失败 —— 保留静态兜底 */
+      });
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  /**
+   * ⚠️ **后端接入** —— 轮播数据源（后端优先）。
+   *
+   * ⚠️ 只取 `enabled` 的项，并按 `order` 升序。
+   */
+  const carouselItems = useMemo<Omit<CarouselItem, 'onPress'>[]>(() => {
+    const enabled = remoteBanners
+      .filter((b) => b.enabled !== false)
+      .sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
+    if (!enabled.length) return CAROUSELS;
+    return enabled.map((b) => ({
+      tag: b.tag ?? '',
+      ico: b.ico ?? '',
+      title: b.title ?? '',
+      desc: b.desc ?? '',
+      go: b.go ?? '',
+      bg: (b.bg?.length ? b.bg : ['#2F6BFF', '#36D1FF']) as [string, string],
+      image: b.image,
+    }));
+  }, [remoteBanners]);
 
   /**
    * ⚠️ 用户需求：机构码**只在注册时填写** ⇒ 登录后可能没有机构码，
@@ -397,7 +444,7 @@ export function MeScreen() {
            *   同时 `CarouselItem.image` 支持**后台自行上传图片**
            *   （配置了图片地址就用图片铺底，未配置则保持渐变背景）。
            */}
-          <Carousel inset={16} items={CAROUSELS} />
+          <Carousel inset={16} items={carouselItems} />
         </HeaderBackground>
 
         {/* ---------------- 功能宫格 ---------------- */}

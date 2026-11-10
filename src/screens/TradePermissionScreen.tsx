@@ -29,6 +29,7 @@ import { ScalePressable } from '../components/press';
 import { useToast } from '../components/toast';
 import { useAppStore, type TradePermStatus } from '../store/useAppStore';
 import { PERM_MKT_NAME, permNeed, type OpenMkt } from '../utils/tradePerm';
+import { isAuditMode } from '../utils/audit';
 import * as api from '../api';
 import type { MarketKey } from '../types/market';
 import type { RootStackParamList } from '../navigation/routes';
@@ -134,11 +135,56 @@ export function TradePermissionScreen() {
   const openMkt: OpenMkt = accountType ?? 'cn';
 
   /**
-   * 某市场的门槛 —— ⚠️ **后端优先**（`list[].need`），否则用本地规则表。
+   * ⚠️ **后端接入** —— 各市场门槛规则（`GET /account/trade-permissions/{market}/threshold`）。
+   *
+   * 后端实测：
+   *   HK → `{need:300000, rule:"累计净入金达到 300,000 人民币可申请港股交易权限"}`
+   *   CN → `{need:0, rule:"开户市场，无需额外申请"}`
+   *
+   * ⚠️ 之前页面上的门槛说明是**前端写死的静态文案**
+   *   （「港股需满 30 万人民币可申请，美股需满 50 万人民币可申请」），
+   *   与后端规则可能不一致 ⇒ 改为**后端优先**。
+   */
+  const [thresholds, setThresholds] = useState<Record<string, api.TradePermThreshold>>({});
+
+  useEffect(() => {
+    if (isAuditMode()) return;
+    let alive = true;
+    MKTS.forEach((mkt) => {
+      api.account
+        .fetchTradePermThreshold(mkt)
+        .then((r) => {
+          if (!alive || !r) return;
+          setThresholds((prev) => ({ ...prev, [mkt]: r }));
+        })
+        .catch(() => {
+          /* 未登录 / 网络失败 —— 保留列表接口的值 */
+        });
+    });
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  /**
+   * 某市场的门槛 —— ⚠️ **后端优先**（`threshold.need` → 列表 `list[].need`），
+   *   都没有才用本地规则表。
    */
   const needOf = (mkt: MarketKey): number => {
+    const th = thresholds[mkt];
+    if (th && typeof th.need === 'number') return th.need;
     const hit = remotePerms?.list?.find((i) => i.market === mkt);
     return hit?.need ?? permNeed(openMkt, mkt);
+  };
+
+  /**
+   * 某市场的门槛规则文案 —— ⚠️ **后端优先**（`threshold.rule`）。
+   */
+  const ruleOf = (mkt: MarketKey): string => {
+    const th = thresholds[mkt];
+    if (th?.rule) return th.rule;
+    const need = needOf(mkt);
+    return `累计净入金达到 ${need.toLocaleString('en-US')} 人民币可申请${PERM_MKT_NAME[mkt]}交易权限`;
   };
 
   /**
@@ -307,8 +353,14 @@ export function TradePermissionScreen() {
           </View>
 
           {/* `.perm-tip` —— 11.5px / opacity .9 */}
+          {/**
+           * ⚠️ **后端接入** —— 门槛说明改用后端 `rule` 文案。
+           * 后端未返回时回退到前端静态兜底文案。
+           */}
           <Text style={[st.permTip, { color: fg, opacity: 0.9, fontSize: 11.5 * fontScale }]}>
-            港股需满 30 万人民币可申请，美股需满 50 万人民币可申请
+            {MKTS.filter((m) => !isOpenMkt(m))
+              .map((m) => ruleOf(m))
+              .join('；') || '当前开户市场已默认开通全部交易权限'}
           </Text>
         </HeroGradient>
 
@@ -352,6 +404,23 @@ export function TradePermissionScreen() {
                       累计入金 {wan2(need)} 人民币
                     </Text>
                   </View>
+
+                  {/**
+                   * ⚠️ **后端接入** —— 门槛规则说明（后端 `threshold.rule`）。
+                   * 后端没返回 ⇒ 不展示（保持原型排版紧凑）。
+                   */}
+                  {thresholds[mkt]?.rule ? (
+                    <Text
+                      style={{
+                        color: '#98A1B2',
+                        fontSize: 11.5 * fontScale,
+                        lineHeight: 17,
+                        marginTop: 2,
+                      }}
+                    >
+                      {thresholds[mkt].rule}
+                    </Text>
+                  ) : null}
 
                   {/* `.prog` —— 进度条 */}
                   <ProgressBar percent={pct} />

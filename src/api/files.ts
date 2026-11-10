@@ -37,7 +37,28 @@ export type UploadScene = 'idFront' | 'idBack' | 'voucher' | 'avatar';
  * @param fileId 文件 ID
  */
 export function fetchFileInfo(fileId: string): Promise<ApiFileInfo> {
-  return get<ApiFileInfo>(`/files/${encodeURIComponent(fileId)}`);
+  return get<ApiFileInfo>(`/files/${encodeURIComponent(String(fileId))}`);
+}
+
+/**
+ * ⚠️ **后端接入** —— 文件元数据**软校验**（`GET /files/{fid}`）。
+ *
+ * ⚠️ **后端缺陷（2026-11-11 实测）**：
+ *   - `GET /files/1`（数字 ID）→ `200 {code:40400 文件不存在}` —— **正常**
+ *   - `GET /files/OSS_00000028`（上传返回的 fileId）→ **HTTP 500**（HTML 错误页）
+ *   ⇒ 后端上传后**未写入文件记录表**，
+ *     与 `POST /fund/deposits` 带 `voucherImageId` 返 500 **同源**。
+ *
+ * ⚠️ 这里**不抛错**，只返回 `null` ⇒ 由调用方决定提示文案
+ *   （避免把一个「诊断性」请求变成阻断流程的失败）。
+ */
+export async function checkFileInfo(fileId: string): Promise<ApiFileInfo | null> {
+  if (!fileId) return null;
+  try {
+    return await fetchFileInfo(fileId);
+  } catch {
+    return null;
+  }
 }
 
 /**
