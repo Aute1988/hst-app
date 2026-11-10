@@ -59,7 +59,7 @@
  * - `.kvr`：`display:flex; justify-content:space-between; gap:12px; padding:7px 0; font-size:12.5px`
  * - `.empty`：`text-align:center; padding:44px 0 60px; color:#999; font-size:13.5px`
  */
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { View, Text, ScrollView, StyleSheet } from 'react-native';
 import { LinearGradient } from 'expo-linear-gradient';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -277,6 +277,28 @@ export function IpoScreen() {
    *   这里改为组件级 state —— 远端有数据时用远端，否则用静态并支持本地追加。
    */
   const [localMy, setLocalMy] = useState<MyIpo[]>(MY_IPOS);
+
+  /**
+   * ⚠️ **后端接入** —— 「查询中签」（`GET /ipo/my`）。
+   *
+   * ⚠️ 之前只是把本地记录的 `res` 改成「未中签」（假查询），
+   *   现在改为**重新向后端拉取**中签结果。
+   */
+  const refreshMyIpo = useCallback(async () => {
+    if (isAuditMode()) {
+      setLocalMy((prev) => prev.map((x) => (x.res ? x : { ...x, res: '未中签' })));
+      setMyTick((t) => t + 1);
+      return;
+    }
+    try {
+      const r = await api.content.fetchMyIpo();
+      setRemoteMine(r?.list ?? []);
+      showToast('中签结果已更新');
+    } catch {
+      showToast('查询失败，请稍后重试');
+    }
+  }, [showToast]);
+
   const myIpos = useMemo(() => {
     if (!remoteMine.length) return localMy;
     return remoteMine.map((m) => ({
@@ -595,20 +617,18 @@ export function IpoScreen() {
                 {/* 按钮：我的认购且未公布 → `.fbtn.ghost` 查询中签；可认购 → `.fbtn` 立即认购 */}
                 {mine ? (
                   mine.res ? null : (
-                    <GradientButton
-                      label="查询中签"
-                      ghost
-                      onPress={() => {
-                        setLocalMy((prev) =>
-                          prev.map((x) =>
-                            x.c === ipo.c ? { ...x, res: '未中签' } : x,
-                          ),
-                        );
-                        setMyTick((t) => t + 1);
-                        setMode('我的');
-                      }}
-                      style={st.cardBtn}
-                    />
+                  <GradientButton
+                    label="查询中签"
+                    ghost
+                    onPress={() => {
+                      /**
+                       * ⚠️ **后端接入** —— 重新拉取 `GET /ipo/my` 拿真实中签结果。
+                       */
+                      refreshMyIpo();
+                      setMode('我的');
+                    }}
+                    style={st.cardBtn}
+                  />
                   )
                 ) : ipo.st === '可认购' ? (
                   <GradientButton

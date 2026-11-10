@@ -55,6 +55,7 @@ import { useTheme } from '../theme/ThemeContext';
 import { ScalePressable } from '../components/press';
 import { ALL_STOCK_CODES, findQuote } from '../data/quotes';
 import { useAppStore } from '../store/useAppStore';
+import { useRemoteKline } from '../hooks/useRemoteData';
 import { fx } from '../utils/format';
 import type { RootStackParamList } from '../navigation/routes';
 
@@ -71,9 +72,12 @@ const PAD_B = 26;
 /** 顶部留白（px） */
 const PAD_T = 10;
 
-/* ------------------------------------------------------------------ *
+/**
  * 伪随机 K 线序列（与 `DetailScreen` 的 `seriesFor` 同构）
- * ------------------------------------------------------------------ */
+ *
+ * ⚠️ **仅在后端 K 线不可用时兜底** —— 正常路径走 `useRemoteKline`。
+ * ⚠️ 不含 `v`（成交量）⇒ 成交量柱回退到原型算法。
+ */
 function seriesFor(code: string, n: number, base: number, prev: number) {
   let seed = [...code].reduce((a, c) => a + c.charCodeAt(0), 0) + n;
   const rnd = () => {
@@ -81,7 +85,7 @@ function seriesFor(code: string, n: number, base: number, prev: number) {
     return seed / 233280;
   };
   const vol = base * 0.018;
-  const arr: { o: number; h: number; l: number; c: number }[] = [];
+  const arr: { o: number; h: number; l: number; c: number; v?: number }[] = [];
   let v = base * (0.85 + rnd() * 0.2);
   for (let i = 0; i < n; i += 1) {
     const o = v;
@@ -184,9 +188,19 @@ function KLineChart({
   const q = findQuote(code);
 
   const n = period === '日K' ? 60 : period === '周K' ? 52 : period === '月K' ? 36 : 48;
+  /**
+   * ⚠️ **后端 K 线接入** —— 优先用真实 K 线（`GET /market/kline`），
+   * 没有数据时才回退到原型生成的随机序列。
+   *
+   * ⚠️ 之前横屏页**只用随机序列** ⇒ 与个股详情页（已接后端）**口径不一致**。
+   */
+  const { series: remoteSeries } = useRemoteKline(code, period);
   const s = useMemo(
-    () => seriesFor(code, n, q?.p ?? 1, q?.prev ?? 1),
-    [code, n, q?.p, q?.prev],
+    () =>
+      remoteSeries?.length
+        ? remoteSeries
+        : seriesFor(code, n, q?.p ?? 1, q?.prev ?? 1),
+    [remoteSeries, code, n, q?.p, q?.prev],
   );
 
   /** 绘图区尺寸（像素） */
@@ -252,12 +266,22 @@ function KLineChart({
     );
   });
 
-  /** 成交量柱（在价格区下方独立条带内） */
-  const maxVol = Math.max(
-    ...s.map((a, i) => 0.2 + Math.abs(Math.sin(i * 1.7 + code.length)) * 0.8),
-  );
+  /**
+   * 成交量柱（在价格区下方独立条带内）
+   *
+   * ⚠️ **后端 K 线接入** —— 有真实成交量（`v`）时用真实的；
+   *   回退到随机序列时用原型算法（`0.2 + |sin(i*1.7+len)|*0.8`）。
+   */
+  const hasRealVol = s.some((a) => typeof a.v === 'number' && a.v > 0);
+  const maxVol = hasRealVol
+    ? Math.max(...s.map((a) => a.v ?? 0), 1)
+    : Math.max(
+        ...s.map((a, i) => 0.2 + Math.abs(Math.sin(i * 1.7 + code.length)) * 0.8),
+      );
   const volBars = s.map((a, i) => {
-    const c = 0.2 + Math.abs(Math.sin(i * 1.7 + code.length)) * 0.8;
+    const c = hasRealVol
+      ? (a.v ?? 0)
+      : 0.2 + Math.abs(Math.sin(i * 1.7 + code.length)) * 0.8;
     const w = Math.max(0.8, bw * 0.45);
     const h = (c / maxVol) * volBandH * 0.9;
     const c2 = a.c >= a.o ? up : down;

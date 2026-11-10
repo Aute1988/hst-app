@@ -52,6 +52,8 @@ let refreshToken: string | null = null;
 /** 注入 token（登录成功后调用） */
 export function setAccessToken(token: string | null): void {
   accessToken = token;
+  /** 重新登录成功 ⇒ 允许再次触发「登录失效」回调 */
+  if (token) unauthorizedNotified = false;
 }
 
 /** 读取当前 token */
@@ -79,6 +81,8 @@ export function getRefreshToken(): string | null {
 
 type UnauthorizedHandler = () => void;
 let onUnauthorized: UnauthorizedHandler | null = null;
+/** ⚠️ **并发保护** —— 是否已触发过「登录失效」回调（避免并发 401 重复触发） */
+let unauthorizedNotified = false;
 
 /** 注册「401 未登录」回调（App 启动时绑定，用于清 store + 弹登录层） */
 export function setUnauthorizedHandler(fn: UnauthorizedHandler | null): void {
@@ -215,9 +219,29 @@ export async function request<T>(
           return request<T>(path, { ...opts, _retried: true });
         }
       }
-      // 续期失败 ⇒ 清 token，避免后续请求继续带脏 token
-      setAccessToken(null);
-      onUnauthorized?.();
+      /**
+       * ⚠️ **未带 token 的 401 不算「登录失效」** ——
+       *
+       * `useSessionBootstrap` 是**异步**恢复 token 的 ⇒ App 启动初期
+       * 某些页面先发请求，此时 `accessToken` 还是 `null` ⇒ 后端返 40100。
+       *
+       * 若此时触发 `onUnauthorized` ⇒ 会把**刚恢复**的 token 连同 store 一起清掉
+       * ⇒ 用户被莫名登出。
+       *
+       * ⇒ 只有「**带了 token** 却仍被拒」才判定为登录失效。
+       */
+      if (accessToken) {
+        setAccessToken(null);
+        /**
+         * ⚠️ **并发保护** —— 同一时刻可能有多个请求同时 401，
+         *   只让**第一个**触发「登录失效」回调，其余静默。
+         *   （后端 refreshToken 单次有效 ⇒ 并发续期必然有一批失败。）
+         */
+        if (!unauthorizedNotified) {
+          unauthorizedNotified = true;
+          onUnauthorized?.();
+        }
+      }
     }
     throw new ApiError(env.code, env.message || '请求失败', env.requestId, res.status);
   }
@@ -234,31 +258,51 @@ export async function request<T>(
  *
  * ⚠️ 内部直接 `fetch`（不走 `request`）—— 否则续期接口自己返回 401 时会递归。
  *
+ * ⚠️ **单飞（single-flight）** —— 后端 `refreshToken` 是**单次有效**
+ *   （实测：同一个 refreshToken 第二次调用返回 `40100 refreshToken 无效`）。
+ *   ⇒ 并发多个接口同时 401 时，若各自都去续期，
+ *     第 1 个成功、第 2~N 个必然失败 ⇒ 失败后触发 `onUnauthorized` 把用户踢下线。
+ *   ⇒ 这里用 `refreshPromise` 保证**同一时刻只有一次续期**，其余请求复用其结果。
+ *
  * @returns 成功返回新的 accessToken；失败返回 `null`
  */
+let refreshPromise: Promise<string | null> | null = null;
+
 async function renewAccessToken(): Promise<string | null> {
   if (!refreshToken) return null;
-  try {
-    const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), API_TIMEOUT);
-    const res = await fetch(`${API_BASE}/auth/refresh`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-      body: JSON.stringify({ refreshToken }),
-      signal: ctrl.signal,
-    });
-    clearTimeout(timer);
-    const env = (await res.json()) as {
-      code: number;
-      data?: { accessToken?: string; refreshToken?: string };
-    } | null;
-    if (env?.code !== CODE_OK || !env.data?.accessToken) return null;
-    setAccessToken(env.data.accessToken);
-    if (env.data.refreshToken) setRefreshToken(env.data.refreshToken);
-    return env.data.accessToken;
-  } catch {
-    return null;
-  }
+
+  /** 已有续期在进行 ⇒ 复用同一个 Promise */
+  if (refreshPromise) return refreshPromise;
+
+  refreshPromise = (async () => {
+    const rt = refreshToken;
+    try {
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), API_TIMEOUT);
+      const res = await fetch(`${API_BASE}/auth/refresh`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify({ refreshToken: rt }),
+        signal: ctrl.signal,
+      });
+      clearTimeout(timer);
+      const env = (await res.json()) as {
+        code: number;
+        data?: { accessToken?: string; refreshToken?: string };
+      } | null;
+      if (env?.code !== CODE_OK || !env.data?.accessToken) return null;
+      setAccessToken(env.data.accessToken);
+      if (env.data.refreshToken) setRefreshToken(env.data.refreshToken);
+      return env.data.accessToken;
+    } catch {
+      return null;
+    } finally {
+      /* 本轮续期结束 ⇒ 允许下次再发起 */
+      refreshPromise = null;
+    }
+  })();
+
+  return refreshPromise;
 }
 
 /** GET */

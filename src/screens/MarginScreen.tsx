@@ -32,14 +32,21 @@
  * ⚠️ 表格第 4 列是 `<i class="mini">` 小按钮（`.mini{ padding:3px 10px; border-radius:12px;
  *    border:1px solid var(--ac); color:var(--ac); font-size:11.5px; display:inline-block }`）。
  */
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { View, Text, ScrollView } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useNavigation } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { useTheme } from '../theme/ThemeContext';
 import { NavBar } from '../components/ui';
-import { KeyValueRow, SegRow, FCard, AmountInput } from '../components/forms';
+import {
+  KeyValueRow,
+  SegRow,
+  FCard,
+  AmountInput,
+  Chip,
+  FieldLabel,
+} from '../components/forms';
 import { ActionGrid, HeroCard } from '../components/hero';
 import { TblHead, TblRow, TblText, TblNum, TblSub } from '../components/table';
 import { ShiftPressable } from '../components/press';
@@ -50,6 +57,7 @@ import { useAppStore } from '../store/useAppStore';
 import { ALL_QUOTES, ALL_STOCK_CODES } from '../data/quotes';
 import { rng } from '../utils/rng';
 import { isAuditMode } from '../utils/audit';
+import { toBack } from '../api/codeAdapter';
 import * as api from '../api';
 import type { ApiMarginTargets, ApiShortPool } from '../api/types';
 import type { RootStackParamList } from '../navigation/routes';
@@ -185,6 +193,83 @@ function useRemoteMarginTargets() {
   return targets;
 }
 
+/**
+ * ⚠️ **后端接入** —— 两融申请记录（`GET /margin/applies`）。
+ *
+ * 后端实测返回 **4 条真实数据**（融资 / 融券，含 `statusName:"待审核"`）。
+ * 后端为空 ⇒ 不展示该区块（原型无此区块）。
+ *
+ * ⚠️ 审计模式跳过远端，避免污染静态基线。
+ *
+ * ⚠️ **token 竞态** —— `useSessionBootstrap` 是**异步**恢复 token 的，
+ *   本页挂载时 `accessToken` 可能还是 `null` ⇒ 首帧请求会带空 token 返回 401。
+ *   ⇒ 这里对 401 做**一次延迟重试**（1.2s），等 token 恢复后重发。
+ */
+function useRemoteMarginApplies() {
+  const [applies, setApplies] = useState<api.margin.ApiMarginApply[]>([]);
+
+  useEffect(() => {
+    if (isAuditMode()) return;
+    let alive = true;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+
+    /**
+     * ⚠️ **token 竞态** —— `useSessionBootstrap` 是**异步**恢复 token 的，
+     *   本页挂载时 `accessToken` 可能还是 `null` ⇒ 首帧请求会带空 token 返回 401。
+     *   ⇒ 这里对 401 做**一次延迟重试**（1.2s），等 token 恢复后重发。
+     */
+    function run(retryOn401: boolean): void {
+      api.margin.fetchMarginApplies().then(
+        (list) => {
+          if (alive) setApplies(list ?? []);
+        },
+        (e) => {
+          if (retryOn401 && e instanceof api.ApiError && e.isUnauthorized) {
+            timer = setTimeout(() => {
+              if (alive) run(false);
+            }, 1200);
+          }
+          /* 未登录 / 无数据 —— 保留空列表 */
+        },
+      );
+    }
+
+    run(true);
+    return () => {
+      alive = false;
+      if (timer) clearTimeout(timer);
+    };
+  }, []);
+
+  /** 手动刷新（提交申请后调用） */
+  const reload = useCallback(async () => {
+    if (isAuditMode()) return;
+    try {
+      const list = await api.margin.fetchMarginApplies();
+      setApplies(list ?? []);
+    } catch {
+      /* 忽略 */
+    }
+  }, []);
+
+  return { applies, reload };
+}
+
+/**
+ * ⚠️ **后端接入** —— 申请记录时间格式化。
+ *
+ * ⚠️ 后端 `createdAt` 是**秒级**时间戳（实测 `2026000`），
+ *   而前端其它地方用**毫秒** ⇒ 直接 `new Date(ts)` 会变成 1970。
+ * ⇒ 这里按量级自动判定（< 1e11 视为秒）。
+ */
+function fmtApplyTime(ts?: number): string {
+  if (!ts) return '';
+  const ms = ts < 1e11 ? ts * 1000 : ts;
+  const d = new Date(ms);
+  const p = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+}
+
 export function MarginScreen() {
   const navigation = useNavigation<Nav>();
   const insets = useSafeAreaInsets();
@@ -257,6 +342,27 @@ export function MarginScreen() {
   const [repayAmount, setRepayAmount] = useState('');
   /** 当前融资负债（演示常量，与原型一致） */
   const MARGIN_DEBT = '82,300.00';
+
+  /**
+   * ⚠️ **后端接入** —— 两融申请记录（`GET /margin/applies`）+ 申请提交（`POST /margin/apply`）。
+   *
+   * ⚠️ 原型**没有**这个区块 —— 但后端接口存在且**有真实数据**，
+   *   ⇒ 在表格下方追加「我的两融申请」，不影响原型 seg / 表格结构。
+   */
+  const { applies: marginApplies, reload: reloadApplies } = useRemoteMarginApplies();
+
+  /** 申请弹层 */
+  const [applyVisible, setApplyVisible] = useState(false);
+  /** 申请类型：`margin` = 融资 / `short` = 融券 */
+  const [applyType, setApplyType] = useState<'margin' | 'short'>('margin');
+  /** 申请金额 */
+  const [applyAmount, setApplyAmount] = useState('');
+  /** 杠杆倍数 */
+  const [applyLeverage, setApplyLeverage] = useState('2');
+  /** 申请标的（默认取第一只可融资标的） */
+  const [applyCode, setApplyCode] = useState('');
+  /** 提交中（防重复） */
+  const [applying, setApplying] = useState(false);
 
   const logged = useAppStore((s) => s.user.logged);
   const opened = useAppStore((s) => s.account.opened);
@@ -360,6 +466,46 @@ export function MarginScreen() {
     }
     return buildMarginRows(tab);
   }, [tab, shortPool, marginTargets]);
+
+  /**
+   * ⚠️ **后端接入** —— 提交两融申请（`POST /margin/apply`）。
+   *
+   * ⚠️ 后端必填：`code` / `market` / `amount` / `type` / `leverage`。
+   * ⚠️ `code` 要**后端格式**（`sh600519`）⇒ 用 `codeAdapter.toBack` 转换。
+   */
+  const confirmApply = async () => {
+    const amt = Number(applyAmount);
+    if (!(amt > 0)) {
+      showToast('请输入申请金额');
+      return;
+    }
+    const code = applyCode || rows[0]?.code || '';
+    if (!code) {
+      showToast('暂无可申请的标的');
+      return;
+    }
+    setApplying(true);
+    try {
+      const q = ALL_QUOTES[code];
+      await api.margin.applyMargin({
+        type: applyType,
+        code: toBack(code, 'CN'),
+        name: q?.name ?? '',
+        market: 'CN',
+        amount: amt,
+        leverage: Number(applyLeverage) || 2,
+      });
+      showToast('申请已提交');
+      setApplyVisible(false);
+      setApplyAmount('');
+      reloadApplies();
+    } catch (e) {
+      const msg = e instanceof api.ApiError ? e.message : '申请失败，请稍后重试';
+      showToast(msg);
+    } finally {
+      setApplying(false);
+    }
+  };
 
   /** 表格列（原型 `--cols: 1.6fr 1fr 1fr .8fr`） */
   const COLS = [
@@ -479,6 +625,61 @@ export function MarginScreen() {
             })}
           </FCard>
         )}
+
+        {/**
+         * ⚠️ **后端接入** —— 「我的两融申请」区块。
+         *
+         * - 数据：`GET /margin/applies`（后端实测有 4 条真实数据）
+         * - 申请：`POST /margin/apply`
+         *
+         * ⚠️ 原型**没有**这个区块（原型只有 3 个 seg + 表格），
+         *   这里作为**追加内容**放在表格下方 ⇒ 不破坏原型结构。
+         *   后端无数据 ⇒ 整块不渲染。
+         */}
+        {marginApplies.length ? (
+          <FCard padded>
+            <View style={styles.applyHead}>
+              <Text style={{ color: colors.t1, fontSize: 14 * fontScale, fontWeight: '600' }}>
+                我的两融申请
+              </Text>
+              <ShiftPressable
+                onPress={() => {
+                  setApplyType('margin');
+                  setApplyAmount('');
+                  setApplyCode(rows[0]?.code ?? '');
+                  setApplyVisible(true);
+                }}
+                style={[styles.applyBtn, { borderColor: colors.ac }]}
+              >
+                <Text style={{ color: colors.ac, fontSize: 11.5 * fontScale }}>申请两融</Text>
+              </ShiftPressable>
+            </View>
+
+            {marginApplies.map((a) => (
+              <View key={a.id} style={[styles.applyRow, { borderTopColor: colors.rowLine }]}>
+                <View style={{ flex: 1, minWidth: 0 }}>
+                  <Text style={{ color: colors.t1, fontSize: 13 * fontScale }}>
+                    {a.typeName || (a.type === 'margin' ? '融资' : '融券')}
+                    {' · '}
+                    {a.code}
+                  </Text>
+                  <Text style={{ color: '#98A1B2', fontSize: 11 * fontScale, marginTop: 2 }}>
+                    {a.amount.toLocaleString('en-US')} · {a.leverage}倍
+                    {a.createdAt ? ` · ${fmtApplyTime(a.createdAt)}` : ''}
+                  </Text>
+                </View>
+                <Text
+                  style={{
+                    color: a.statusName === '待审核' ? colors.ac : colors.t3,
+                    fontSize: 12 * fontScale,
+                  }}
+                >
+                  {a.statusName || '待审核'}
+                </Text>
+              </View>
+            ))}
+          </FCard>
+        ) : null}
       </ScrollView>
 
       {/**
@@ -503,6 +704,58 @@ export function MarginScreen() {
         />
         <SheetButton label="确认还款" onPress={confirmRepay} />
       </Sheet>
+
+      {/**
+       * ⚠️ **后端接入** —— 两融申请弹层（`POST /margin/apply`）。
+       *
+       * ⚠️ 后端必填：`type` / `code` / `market` / `amount` / `leverage`。
+       */}
+      <Sheet
+        visible={applyVisible}
+        onClose={() => setApplyVisible(false)}
+        title="两融申请"
+        subtitle="融资 / 融券标的申请"
+      >
+        <FieldLabel>申请类型</FieldLabel>
+        <View style={styles.applyChipRow}>
+          <Chip
+            label="融资"
+            active={applyType === 'margin'}
+            onPress={() => setApplyType('margin')}
+          />
+          <Chip
+            label="融券"
+            active={applyType === 'short'}
+            onPress={() => setApplyType('short')}
+          />
+        </View>
+
+        <FieldLabel style={styles.applyLabel}>申请金额</FieldLabel>
+        <AmountInput
+          value={applyAmount}
+          onChangeText={setApplyAmount}
+          placeholder="请输入申请金额"
+          marginTop={0}
+        />
+
+        <FieldLabel style={styles.applyLabel}>杠杆倍数</FieldLabel>
+        <View style={styles.applyChipRow}>
+          {['2', '3', '4'].map((lv) => (
+            <Chip
+              key={lv}
+              label={`${lv}倍`}
+              active={applyLeverage === lv}
+              onPress={() => setApplyLeverage(lv)}
+            />
+          ))}
+        </View>
+
+        <SheetButton
+          label={applying ? '提交中…' : '提交申请'}
+          onPress={confirmApply}
+          disabled={applying}
+        />
+      </Sheet>
     </View>
   );
 }
@@ -520,4 +773,35 @@ const styles = {
     borderWidth: 1,
     alignSelf: 'flex-end' as const,
   },
+  /** 「我的两融申请」标题行 */
+  applyHead: {
+    flexDirection: 'row' as const,
+    alignItems: 'center' as const,
+    justifyContent: 'space-between' as const,
+    marginBottom: 4,
+  },
+  /** 「申请两融」小按钮（复用 `.mini` 风格） */
+  applyBtn: {
+    paddingHorizontal: 10,
+    paddingVertical: 3,
+    borderRadius: 12,
+    borderWidth: 1,
+  },
+  /** 申请记录行 */
+  applyRow: {
+    flexDirection: 'row' as const,
+    alignItems: 'center' as const,
+    gap: 10,
+    paddingTop: 10,
+    borderTopWidth: 1,
+  },
+  /** 弹层里的 chip 行 */
+  applyChipRow: {
+    flexDirection: 'row' as const,
+    flexWrap: 'wrap' as const,
+    gap: 8,
+    marginBottom: 12,
+  },
+  /** 弹层字段间距 */
+  applyLabel: { marginTop: 4 },
 };
