@@ -45,7 +45,8 @@ export type DedicatedRoute =
   | 'OptionBoard'
   | 'Sector'
   | 'EarningsCalendar'
-  | 'ChannelManage';
+  | 'ChannelManage'
+  | 'Auction';
 
 /** 功能名 → 路由名 */
 export const FEATURE_ROUTES: Record<string, DedicatedRoute> = {
@@ -70,6 +71,7 @@ export const FEATURE_ROUTES: Record<string, DedicatedRoute> = {
   大宗交易: 'BlockTrade',
   盘前盘后榜: 'PrePostMarket',
   资金流向: 'FundFlow',
+  集合竞价: 'Auction',
 
   // 服务
   在线客服: 'CustomerService',

@@ -29,7 +29,7 @@
  * ⚠️ **`.od-st` 文案**：状态为「已报」或「待审核」时显示「待成交」，其余显示原状态。
  * ⚠️ **撤单按钮 `<i class="mini">` 仅「已报」时显示**（原型只判断 `o.st==='已报'`）。
  */
-import React, { useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { View, Text, ScrollView, StyleSheet } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useNavigation } from '@react-navigation/native';
@@ -161,6 +161,39 @@ export function MyOrdersScreen() {
    * ⚠️ **后端接入** —— 拉取真实订单 / 提现订单。
    */
   const { refresh: refreshOrders } = useRemoteOrders();
+
+  /**
+   * ⚠️ **后端接入（v2.2）** —— 涨停待审列表（`GET /trade/limit-up/pending`）。
+   *
+   * 后端实测返回 `{list:[], total:0}`（测试账号无待审涨停委托）。
+   * 仅在「待审核」分页展示。
+   */
+  const [limitUpPending, setLimitUpPending] = useState<api.auction.LimitUpPendingItem[]>([]);
+  const loadLimitUp = useCallback(() => {
+    api.auction
+      .fetchLimitUpPending(1, 50)
+      .then((r) => setLimitUpPending(r?.list ?? []))
+      .catch(() => {});
+  }, []);
+
+  useEffect(() => {
+    if (filter !== '待审核') return;
+    loadLimitUp();
+  }, [filter, loadLimitUp]);
+
+  /**
+   * ⚠️ **后端接入（v2.2）** —— 涨停板审核（`POST /trade/limit-up/audit`）。
+   */
+  const handleAudit = async (item: api.auction.LimitUpPendingItem, action: 'approve' | 'reject') => {
+    try {
+      await api.auction.auditLimitUp(item.id, action);
+      showToast(action === 'approve' ? '已通过' : '已拒绝');
+      loadLimitUp();
+    } catch (e) {
+      const msg = e instanceof api.ApiError ? e.message : '审核失败，请稍后重试';
+      showToast(msg);
+    }
+  };
 
   /** 撤单（原型 `odCancel`：仅「已报 / 待审核」可撤）—— **走真实后端** */
   const handleCancel = async (o: OrderItem) => {
@@ -318,9 +351,7 @@ export function MyOrdersScreen() {
             </Text>
           </View>
         ) : (
-          /* `.fcard` */
-          <View style={[st.fcard, { backgroundColor: colors.card, boxShadow: cardShadowCss(colors.isDark) }]}>
-            {list.map((o, idx) => {
+          <View style={[st.fcard, { backgroundColor: colors.card, boxShadow: cardShadowCss(colors.isDark) }]}>            {list.map((o, idx) => {
               /** ⚠️ 原型 `.frow:first-child{ border-top:0 }` */
               const first = idx === 0;
               const isBuy = o.side === 'buy';
@@ -378,6 +409,63 @@ export function MyOrdersScreen() {
             })}
           </View>
         )}
+
+        {/* ---------------- ⚠️ v2.2 新增：涨停待审列表 ---------------- */}
+        {filter === '待审核' ? (
+          <View
+            style={[
+              st.fcard,
+              { backgroundColor: colors.card, boxShadow: cardShadowCss(colors.isDark) },
+            ]}
+          >
+            <View style={[st.auditHead, { borderBottomColor: colors.line }]}>
+              <Text style={[st.auditTitle, { color: colors.t1, fontSize: 15 * fontScale }]}>
+                涨停待审
+              </Text>
+              <Text style={{ color: '#98A1B2', fontSize: 12 * fontScale }}>
+                {limitUpPending.length} 笔
+              </Text>
+            </View>
+
+            {limitUpPending.length === 0 ? (
+              <View style={st.auditEmpty}>
+                <Text style={{ color: colors.t3, fontSize: 13.5 * fontScale }}>暂无待审涨停委托</Text>
+              </View>
+            ) : (
+              limitUpPending.map((it, idx) => (
+                <View
+                  key={it.id}
+                  style={[st.frow, { borderTopColor: colors.line }, idx > 0 && { borderTopWidth: 1 }]}
+                >
+                  <View style={st.nm}>
+                    <Text style={[st.nmTitle, { color: colors.t1, fontSize: 14 * fontScale }]}>
+                      {it.name ?? it.code ?? '--'}
+                    </Text>
+                    <Text style={[st.nmSub, { color: '#98A1B2', fontSize: 11 * fontScale }]}>
+                      {it.code ?? ''} · {it.side === 'buy' ? '买入' : '卖出'} · 价 {it.price ?? '--'} ×{' '}
+                      {it.qty ?? 0}
+                    </Text>
+                  </View>
+
+                  <View style={st.auditBtns}>
+                    <ShiftPressable
+                      onPress={() => handleAudit(it, 'approve')}
+                      style={[st.mini, { borderColor: colors.ac, marginRight: 6 }]}
+                    >
+                      <Text style={{ color: colors.ac, fontSize: 11.5 * fontScale }}>通过</Text>
+                    </ShiftPressable>
+                    <ShiftPressable
+                      onPress={() => handleAudit(it, 'reject')}
+                      style={[st.mini, { borderColor: down }]}
+                    >
+                      <Text style={{ color: down, fontSize: 11.5 * fontScale }}>拒绝</Text>
+                    </ShiftPressable>
+                  </View>
+                </View>
+              ))
+            )}
+          </View>
+        ) : null}
       </ScrollView>
     </View>
   );
@@ -458,4 +546,17 @@ const st = StyleSheet.create({
 
   /** `.empty{ text-align:center; padding:44px 0 60px; color:#999; font-size:13.5px }` */
   empty: { alignItems: 'center', paddingTop: 44, paddingBottom: 60 },
+
+  /** ⚠️ **v2.2 新增** —— 涨停待审区块 */
+  auditHead: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: 14,
+    paddingVertical: 12,
+    borderBottomWidth: 1,
+  },
+  auditTitle: { fontWeight: '600' },
+  auditEmpty: { alignItems: 'center', paddingVertical: 24 },
+  auditBtns: { flexDirection: 'row', alignItems: 'center' },
 });

@@ -110,6 +110,8 @@ export type RootStackParamList = {
   ManageWatchlist: undefined;
   /** 资讯详情（文章） */
   Article: { title: string; /** ⚠️ 后端接入 —— 资讯 ID（`GET /news/{id}`），无则用静态正文 */ id?: string };
+  /** 集合竞价（v2.2 新增） */
+  Auction: undefined;
 };
 
 export const MAIN_TABS: { key: MainTabKey; label: string }[] = [

@@ -65,6 +65,7 @@ export * as user from './user';
 export * as content from './content';
 export * as files from './files';
 export * as margin from './margin';
+export * as auction from './auction';
 
 // —— 类型 ——
 export type * from './types';

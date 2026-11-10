@@ -58,6 +58,7 @@ import { EarningsCalendarScreen } from '../screens/EarningsCalendarScreen';
 import { ChannelManageScreen } from '../screens/ChannelManageScreen';
 import { ManageWatchlistScreen } from '../screens/ManageWatchlistScreen';
 import { ArticleScreen } from '../screens/ArticleScreen';
+import { AuctionScreen } from '../screens/AuctionScreen';
 import { useAppStore } from '../store/useAppStore';
 import { SubScreenProvider } from '../theme/SubScreenContext';
 import { useWebDeepLink, flushDeepLink } from './webDeepLink';
@@ -339,6 +340,7 @@ export function RootNavigator() {
         <Stack.Screen name="ChannelManage" component={sub(ChannelManageScreen, 'ChannelManage')} />
         <Stack.Screen name="ManageWatchlist" component={sub(ManageWatchlistScreen, 'ManageWatchlist')} />
         <Stack.Screen name="Article" component={sub(ArticleScreen, 'Article')} />
+        <Stack.Screen name="Auction" component={sub(AuctionScreen, 'Auction')} />
       </Stack.Navigator>
     </NavigationContainer>
   );

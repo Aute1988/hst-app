@@ -888,6 +888,31 @@ export function DetailScreen() {
   const watched = watchlist.includes(code);
 
   /**
+   * ⚠️ **后端接入** —— 涨停检测（`GET /trade/limit-up/check`）。
+   *
+   * 后端实测返回 `{isLimitUp, isLimitDown, currentPrice, prevClose, change,
+   * limitUpPrice, limitDownPrice, tip}`。
+   *
+   * ⚠️ 仅**个股**（非指数）检测；A 股才有涨跌停制度 ⇒ 只在 `mkt === 'CN'` 时请求。
+   */
+  const [limitUp, setLimitUp] = useState<api.auction.LimitUpCheck | null>(null);
+  useEffect(() => {
+    if (isAuditMode()) return;
+    if (q?.idx) return;
+    if (q?.mkt !== 'CN') return;
+    let alive = true;
+    api.auction
+      .fetchLimitUpCheck(code, 'CN')
+      .then((r) => {
+        if (alive) setLimitUp(r);
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, [code, q?.idx, q?.mkt]);
+
+  /**
    * 指数成分股 —— 对齐原型 `20261102.html` 的 `CONS` 常量（L2427-2429）。
    *
    * ⚠️ 原型 `openDetail()` L1812：
@@ -1080,6 +1105,29 @@ export function DetailScreen() {
           <Text style={[st.dtSt, { color: colors.t3, fontSize: 12 * fontScale }]}>
             {q.mkt === 'US' ? '已收盘 10-23 16:00:00 美东' : `交易中 ${clock}`}
           </Text>
+
+          {/**
+           * ⚠️ **后端接入** —— 涨停 / 跌停状态（`GET /trade/limit-up/check`）。
+           *
+           * 后端实测返回 `tip` 文案 + `limitUpPrice` / `limitDownPrice`。
+           * 仅 A 股个股显示（涨跌停制度为 A 股特有）。
+           */}
+          {limitUp && (limitUp.isLimitUp || limitUp.isLimitDown) ? (
+            <View
+              style={[
+                st.limitBadge,
+                {
+                  backgroundColor: limitUp.isLimitUp ? up : down,
+                },
+              ]}
+            >
+              <Text style={[st.limitBadgeText, { fontSize: 12 * fontScale }]}>
+                {limitUp.tip ||
+                  (limitUp.isLimitUp ? '涨停' : '跌停') +
+                    ` · ${limitUp.isLimitUp ? limitUp.limitUpPrice : limitUp.limitDownPrice}`}
+              </Text>
+            </View>
+          ) : null}
 
           {/*
            * `.dt-kv` —— 原型 `20261102.html` L274：
@@ -1367,6 +1415,15 @@ const st = StyleSheet.create({
   dtChange: { fontVariant: ['tabular-nums'], letterSpacing: 0.2 },
   /* `.dt-st` —— L266 */
   dtSt: { marginTop: 2 },
+  /** ⚠️ **后端接入** —— 涨停 / 跌停徽标（`GET /trade/limit-up/check`） */
+  limitBadge: {
+    alignSelf: 'flex-start',
+    marginTop: 6,
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 5,
+  },
+  limitBadgeText: { color: '#FFFFFF', fontWeight: '600' },
   /* `.dt-kv` —— L267 */
   dtKv: { marginTop: 12, rowGap: 8 },
   dtKvRow: { flexDirection: 'row', columnGap: 12 },

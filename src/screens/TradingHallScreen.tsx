@@ -295,6 +295,27 @@ export function TradingHallScreen() {
         {/* 市场切换（原型 `.seg`） */}
         <SegRow options={MK_OPTIONS} value={mk} onChange={setMk} />
 
+        {/* ---------------- 集合竞价入口（v2.2 新增） ---------------- */}
+        <ScalePressable
+          onPress={() => navigation.navigate('Auction')}
+          scale={0.98}
+          duration={120}
+          style={[
+            st.auctionBar,
+            { backgroundColor: colors.card, boxShadow: cardShadowCss(colors.isDark) },
+          ]}
+        >
+          <View style={st.auctionBarText}>
+            <Text style={[st.auctionTitle, { color: colors.t1, fontSize: 14 * fontScale }]}>
+              集合竞价
+            </Text>
+            <Text style={[st.auctionSub, { color: WEAK, fontSize: 11.5 * fontScale }]}>
+              开盘 / 收盘竞价 · 实时快照 · 竞价委托
+            </Text>
+          </View>
+          <Text style={[st.auctionArrow, { color: colors.t3, fontSize: 18 * fontScale }]}>›</Text>
+        </ScalePressable>
+
         {/* 资金卡（原型 `.fcard > .tdh-c`） */}
         <View
           style={[
@@ -445,6 +466,21 @@ const st = StyleSheet.create({
     borderRadius: 14,
     overflow: 'hidden',
   },
+
+  /** ⚠️ **v2.2 新增** —— 集合竞价入口条 */
+  auctionBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    marginHorizontal: 12,
+    marginTop: 10,
+    paddingHorizontal: 14,
+    paddingVertical: 12,
+    borderRadius: 14,
+  },
+  auctionBarText: { flex: 1, minWidth: 0 },
+  auctionTitle: { fontWeight: '600' },
+  auctionSub: { marginTop: 2 },
+  auctionArrow: { fontWeight: '300' },
   /** 资金卡内层 `.tdh-c{ padding:14px }` */
   cashRow: { flexDirection: 'row', alignItems: 'center', gap: 14, padding: 14 },
   /** `.tdh-c>div{ flex:1 }` */
