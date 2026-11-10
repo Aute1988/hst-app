@@ -32,12 +32,15 @@ export {
   setRefreshToken,
   getRefreshToken,
   setUnauthorizedHandler,
+  probeActiveBase,
+  ensureActiveBase,
 } from './client';
 export type { RequestOptions } from './client';
 
 // —— 配置 ——
 export {
   API_BASE,
+  API_BASE_FALLBACK,
   API_TIMEOUT,
   CODE_OK,
   CODE_UNAUTHORIZED,

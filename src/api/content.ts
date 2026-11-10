@@ -99,18 +99,20 @@ export function joinActivity(id: string | number) {
  * ------------------------------------------------------------------ */
 
 /**
- * Banner 位置（文档 7.12 给的三个取值）
+ * Banner 位置（文档 7.12 的三个取值，1111 已拆成三条独立条目）
  *
- * - `''` —— 全部
- * - `'mine'` —— 我的页
- * - `'home'` —— 首页
+ * - `''` —— 全部（`7.12 Banner全部`）
+ * - `'mine'` —— 我的页（`7.12 Banner我的页`）
+ * - `'home'` —— 首页（`7.12 Banner首页`）
+ *
+ * ⚠️ 1111 实测：`position=''` 返回 8 条，`'home'` / `'mine'` 各 4 条。
  */
 export type BannerPosition = '' | 'mine' | 'home';
 
 /**
  * 拉取运营 Banner。
  *
- * ⚠️ 后端实测当前返回 `{list:[]}`（空）⇒ 前端需保留静态兜底。
+ * ⚠️ 1111 实测：后端已有数据（`''` → 8 条）⇒ 前端静态兜底只在请求失败时生效。
  */
 export async function fetchBanners(
   position: BannerPosition = '',

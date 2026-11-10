@@ -41,6 +41,37 @@ export interface LoginResult {
   user: UserProfile;
 }
 
+/* ------------------------------------------------------------------ *
+ * 1.0 / 1.0bis 测试机构码（`GET /auth/org-code/pick`）
+ * ------------------------------------------------------------------ */
+
+/** 单条机构码 */
+export interface ApiOrgCode {
+  id: number;
+  code: string;
+  batch_no: string;
+  /** 0 = 未使用 */
+  status: number;
+  create_time: number;
+}
+
+/** 领取 / 预览机构码的返回 */
+export interface ApiOrgCodePick {
+  /** 机构码（首个） */
+  org: string;
+  list: ApiOrgCode[];
+  /** 下一页游标 */
+  nextAfterId: number;
+  /** 剩余可用总数 */
+  unusedTotal: number;
+}
+
+/** 1.6bis 重置登录密码（`POST /auth/reset-password`） */
+export interface ApiResetPasswordResult {
+  /** 重置时间戳 */
+  resetAt: number;
+}
+
 /* ================================================================== *
  * 2. 开户与账户
  * ================================================================== */
@@ -650,6 +681,41 @@ export interface ApiEarnings {
   slot: string;
   eps: string;
   rev: string;
+}
+
+/* ------------------------------------------------------------------ *
+ * 6.11 ~ 6.14 财报提醒（`/user/earnings-remind`）
+ * ------------------------------------------------------------------ */
+
+/** 单条财报提醒 */
+export interface ApiEarningsRemind {
+  /** 提醒 ID（字符串型，后端返回 `"1"`） */
+  id: string;
+  /** 标的代码（`AAPL` / `00700`） */
+  code: string;
+  /** 标的名称（后端填充） */
+  name: string;
+  /** 财报日期 `YYYY-MM-DD` */
+  dayDate: string;
+  /** 盘前 / 盘后 */
+  slot: string;
+  /** 提前天数 */
+  ahead: number;
+  /** 提醒时间戳（毫秒） */
+  remindTime: number;
+  /** 是否已推送 */
+  pushed: boolean;
+  /** 是否开启 */
+  enabled: boolean;
+}
+
+/** 6.12 新增财报提醒的返回 */
+export interface ApiEarningsRemindResult {
+  /** 本次是否新建（`false` 表示已存在） */
+  created: boolean;
+  /** 是否已存在 */
+  alreadyExist: boolean;
+  remind: ApiEarningsRemind;
 }
 
 export interface ApiActivity {

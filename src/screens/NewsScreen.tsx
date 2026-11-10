@@ -458,6 +458,15 @@ export function NewsScreen() {
   const [newId, setNewId] = useState<number | null>(null);
   /** 财报提醒开关 */
   const [reminder, setReminder] = useState(false);
+  /**
+   * ⚠️ **后端接入（1111 新增）** —— 财报提醒持久化到后端
+   * （`GET/POST/DELETE /user/earnings-remind`）。
+   *
+   * ⚠️ 之前是纯本地 state ⇒ 重启丢失。
+   */
+  const [remindId, setRemindId] = useState<string | null>(null);
+  /** ⚠️ **后端接入** —— 提交中 */
+  const [remindBusy, setRemindBusy] = useState(false);
   /** 头部公司 Logo 组件 */
   const PreviewLogo = EARNINGS_PREVIEW.logo;
 
@@ -471,6 +480,63 @@ export function NewsScreen() {
   );
 
   const liveIdx = useRef(10);
+
+  /**
+   * ⚠️ **后端接入（1111 新增）** —— 读取已设置的财报提醒。
+   *
+   * 后端以**标的代码**为键 ⇒ 这里用 `EARNINGS_PREVIEW.code`（`GOOGL`）匹配。
+   * ⚠️ 未登录时后端返 `40100` ⇒ 忽略即可（保持静态默认「未开启」）。
+   */
+  useEffect(() => {
+    if (isAuditMode()) return;
+    let alive = true;
+    api.user
+      .fetchEarningsReminders()
+      .then((list) => {
+        if (!alive) return;
+        const hit = (list ?? []).find((r) => r.code === EARNINGS_PREVIEW.code);
+        if (hit) {
+          setRemindId(hit.id);
+          setReminder(!!hit.enabled);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  /**
+   * 切换财报提醒 —— ⚠️ **后端接入（1111 新增）**。
+   *
+   * | 当前状态 | 动作 | 接口 |
+   * |---|---|---|
+   * | 未设置 | 设置提醒 | `POST /user/earnings-remind` |
+   * | 已设置 | 取消提醒 | `DELETE /user/earnings-remind/{rid}` |
+   */
+  const toggleReminder = async () => {
+    if (remindBusy) return;
+    setRemindBusy(true);
+    try {
+      if (remindId) {
+        await api.user.deleteEarningsReminder(remindId);
+        setRemindId(null);
+        setReminder(false);
+        showToast('已取消提醒');
+      } else {
+        const r = await api.user.addEarningsReminder(EARNINGS_PREVIEW.code, '', 30);
+        const id = r?.remind?.id;
+        if (id) setRemindId(id);
+        setReminder(true);
+        showToast('已设置财报提醒');
+      }
+    } catch (e) {
+      const msg = e instanceof api.ApiError ? e.message : '操作失败，请稍后重试';
+      showToast(msg);
+    } finally {
+      setRemindBusy(false);
+    }
+  };
 
   /**
    * ⚠️ **后端接入** —— 7×24 实时快讯（`GET /news/live`）。
@@ -897,10 +963,7 @@ export function NewsScreen() {
                 </Text>
               </View>
               <ScalePressable
-                onPress={() => {
-                  setReminder((v) => !v);
-                  showToast(reminder ? '已取消提醒' : '已设置财报提醒');
-                }}
+                onPress={toggleReminder}
                 scale={0.94}
                 duration={120}
                 style={[

@@ -36,7 +36,7 @@ import type { RootStackParamList } from '../navigation/routes';
 
 type Nav = NativeStackNavigationProp<RootStackParamList>;
 
-type Mode = 'password' | 'code' | 'register';
+type Mode = 'password' | 'code' | 'register' | 'forgot';
 
 /** 机构码校验：4~12 位字母或数字 */
 function isValidOrg(org: string): boolean {
@@ -90,6 +90,8 @@ export function AuthScreen() {
   /** ⚠️ **后端接入** —— 提交中 / 发码中状态 */
   const [submitting, setSubmitting] = useState(false);
   const [sending, setSending] = useState(false);
+  /** ⚠️ **后端接入（1111）** —— 领取测试机构码中 */
+  const [pickingOrg, setPickingOrg] = useState(false);
   const [password, setPassword] = useState('');
   const [confirmPw, setConfirmPw] = useState('');
   const [code, setCode] = useState('');
@@ -113,6 +115,9 @@ export function AuthScreen() {
    * ⚠️ 用户需求：「只有注册的时候需要填写机构吗，登录的时候不用。」
    * ⇒ 机构码**只在注册模式**显示且必填；
    *   登录（密码 / 验证码）**不再展示、也不再校验**机构码。
+   *
+   * ⚠️ **后端接入（1111）** —— 「忘记密码」重置同样**不需要机构码**
+   *   （`POST /auth/reset-password` 只收 email + code + newPassword）。
    */
   const needOrg = mode === 'register';
   const orgValid = needOrg ? isValidOrg(org) : true;
@@ -127,6 +132,15 @@ export function AuthScreen() {
     }
     if (mode === 'code') {
       return emailValid && code.trim().length >= 4;
+    }
+    if (mode === 'forgot') {
+      /** 重置密码：邮箱 + 验证码 + 新密码（两次一致） */
+      return (
+        emailValid &&
+        code.trim().length >= 4 &&
+        pwValid &&
+        password === confirmPw
+      );
     }
     return emailValid && password.length >= 6;
   })();
@@ -179,6 +193,26 @@ export function AuthScreen() {
     if (!canSubmit || submitting) return;
     setSubmitting(true);
     try {
+      /**
+       * ⚠️ **后端接入（1111 新增）** —— 「忘记密码」重置流程。
+       *
+       * 走 `POST /auth/reset-password`（email + code + newPassword，**不鉴权**）。
+       * ⚠️ 实测：**重置成功会作废当前 token** ⇒ 重置后直接回登录页，不保留登录态。
+       */
+      if (mode === 'forgot') {
+        await api.auth.resetLoginPassword(
+          email.trim(),
+          code.trim(),
+          password,
+        );
+        showToast('密码已重置，请使用新密码登录');
+        setPassword('');
+        setConfirmPw('');
+        setCode('');
+        setMode('password');
+        return;
+      }
+
       let res: Awaited<ReturnType<typeof api.auth.loginWithPassword>>;
       if (mode === 'register') {
         res = await api.auth.register(
@@ -211,6 +245,12 @@ export function AuthScreen() {
         phone: u?.phone ?? phone.trim(),
         nickname: u?.nickname,
         avatar: u?.avatar,
+        /**
+         * ⚠️ **后端接入（1111）** —— 登录 / 注册响应里已带密码设置状态，
+         *    一并写入，避免设置页显示成「未设置」。
+         */
+        hasPassword: u?.hasPassword ?? true,
+        hasFundPassword: u?.hasFundPassword ?? false,
       });
       // 注册成功后直接进入开户流程（PRD：注册 → 自动进入开户）
       if (mode === 'register') {
@@ -231,7 +271,11 @@ export function AuthScreen() {
     if (!orgValid || !emailValid || countdown > 0) return;
     setSending(true);
     try {
-      const scene = mode === 'register' ? 'register' : 'login';
+      /**
+       * ⚠️ **后端接入（1111）** —— 场景枚举只认三个值：
+       *   `register` / `login` / `resetPassword`。
+       */
+      const scene = mode === 'register' ? 'register' : mode === 'forgot' ? 'resetPassword' : 'login';
       const r = await api.auth.sendCode(email.trim(), scene);
       setCountdown(r?.resendAfter ?? 60);
       /**
@@ -252,11 +296,39 @@ export function AuthScreen() {
     }
   };
 
-  const title = mode === 'register' ? '注册账户' : '邮箱登录';
+  /**
+   * ⚠️ **后端接入（1111 新增）** —— 领取测试机构码（`GET /auth/org-code/pick`）。
+   *
+   * 后端返回 `{ org, list, nextAfterId, unusedTotal }` ⇒ 直接填第一个 `code`。
+   * ⚠️ 该接口**不鉴权** ⇒ 注册前也能调。
+   */
+  const pickOrgCode = async () => {
+    if (pickingOrg) return;
+    setPickingOrg(true);
+    try {
+      const r = await api.auth.pickOrgCodes(0, 1);
+      const code = r?.list?.[0]?.code ?? r?.org;
+      if (code) {
+        setOrg(code.toUpperCase());
+        showToast(`已获取机构码：${code}`);
+      } else {
+        showToast('暂无可用机构码');
+      }
+    } catch (e) {
+      const msg = e instanceof api.ApiError ? e.message : '获取失败，请稍后重试';
+      showToast(msg);
+    } finally {
+      setPickingOrg(false);
+    }
+  };
+
+  const title = mode === 'register' ? '注册账户' : mode === 'forgot' ? '重置密码' : '邮箱登录';
   const sub =
     mode === 'register'
       ? '机构客户专属通道 · 设置登录密码完成注册'
-      : '机构客户专属通道 · 登录后查看实时行情';
+      : mode === 'forgot'
+        ? '通过邮箱验证码重置登录密码'
+        : '机构客户专属通道 · 登录后查看实时行情';
   return (
     <View style={s.mask}>
       {/**
@@ -288,8 +360,8 @@ export function AuthScreen() {
              */
             keyboardHeight={keyboardHeight}
           >
-          {/* 登录方式切换 */}
-          {mode !== 'register' && (
+          {/* 登录方式切换 —— ⚠️ 「重置密码」模式下不显示 */}
+          {mode !== 'register' && mode !== 'forgot' && (
             <View
               style={[
                 s.segs,
@@ -347,6 +419,9 @@ export function AuthScreen() {
 
           {/**
            * 机构码 —— ⚠️ 用户需求：**只在注册时显示**，登录（密码/验证码）不需要。
+           *
+           * ⚠️ **后端接入（1111 新增）** —— `GET /auth/org-code/pick`
+           *   可领取 / 预览测试机构码 ⇒ 注册页提供「获取」入口（免去手抄）。
            */}
           {needOrg && (
             <View style={[s.fi, { borderBottomColor: '#EEEEEE' }]}>
@@ -369,6 +444,21 @@ export function AuthScreen() {
                   },
                 ]}
               />
+              <ScalePressable
+                onPress={pickOrgCode}
+                disabled={pickingOrg}
+                scale={0.9}
+                hitSlop={8}
+              >
+                <Text
+                  style={{
+                    color: pickingOrg ? colors.t3 : colors.ac,
+                    fontSize: FONT_SIZE.body * fontScale,
+                  }}
+                >
+                  {pickingOrg ? '获取中…' : '获取'}
+                </Text>
+              </ScalePressable>
             </View>
           )}
 
@@ -395,8 +485,8 @@ export function AuthScreen() {
             />
           </View>
 
-          {/* 验证码（验证码登录 / 注册） */}
-          {(mode === 'code' || mode === 'register') && (
+          {/* 验证码（验证码登录 / 注册 / 重置密码） */}
+          {(mode === 'code' || mode === 'register' || mode === 'forgot') && (
             <View style={[s.fi, { borderBottomColor: '#EEEEEE' }]}>
               <Text style={[s.fiLabel, { fontSize: 14.5 * fontScale }]}>
                 验证码
@@ -431,16 +521,20 @@ export function AuthScreen() {
             </View>
           )}
 
-          {/* 密码 */}
+          {/* 密码 —— ⚠️ 验证码登录不需要密码 */}
           {mode !== 'code' && (
             <View style={[s.fi, { borderBottomColor: '#EEEEEE' }]}>
               <Text style={[s.fiLabel, { fontSize: 14.5 * fontScale }]}>
-                密码
+                {mode === 'forgot' ? '新密码' : '密码'}
               </Text>
               <TextInput
                 value={password}
                 onChangeText={setPassword}
-                placeholder={mode === 'register' ? '8~20位，含字母和数字' : '请输入登录密码'}
+                placeholder={
+                  mode === 'register' || mode === 'forgot'
+                    ? '8~20位，含字母和数字'
+                    : '请输入登录密码'
+                }
                 placeholderTextColor={colors.t3}
                 maxLength={20}
                 secureTextEntry={!showPw}
@@ -461,7 +555,7 @@ export function AuthScreen() {
           )}
 
           {/* 密码强度（原型 `.pwm`）—— 复用 `forms.tsx` 的 `PasswordMeter` */}
-          {mode === 'register' && (
+          {(mode === 'register' || mode === 'forgot') && (
             <PasswordMeter
               score={pwStrength(password) as 0 | 1 | 2 | 3}
               empty={!password}
@@ -469,7 +563,7 @@ export function AuthScreen() {
           )}
 
           {/* 确认密码 */}
-          {mode === 'register' && (
+          {(mode === 'register' || mode === 'forgot') && (
             <View style={[s.fi, { borderBottomColor: '#EEEEEE' }]}>
               <Text style={[s.fiLabel, { fontSize: 14.5 * fontScale }]}>
                 确认密码
@@ -500,11 +594,20 @@ export function AuthScreen() {
             </View>
           )}
 
-          {/* 忘记密码 */}
+          {/* 忘记密码 —— ⚠️ **后端接入（1111）**：进入「重置密码」模式 */}
           {mode === 'password' && (
-            <ScalePressable onPress={() => setMode('code')} scale={0.96} style={s.forgot} hitSlop={8}>
+            <ScalePressable onPress={() => setMode('forgot')} scale={0.96} style={s.forgot} hitSlop={8}>
               <Text style={{ color: '#8A93A3', fontSize: 12 * fontScale }}>
                 忘记密码
+              </Text>
+            </ScalePressable>
+          )}
+
+          {/* 返回登录 —— ⚠️ 对应原型 `openForgot()` 底部「返回登录」 */}
+          {mode === 'forgot' && (
+            <ScalePressable onPress={() => setMode('password')} scale={0.96} style={s.forgot} hitSlop={8}>
+              <Text style={{ color: colors.ac, fontSize: 12 * fontScale }}>
+                返回登录
               </Text>
             </ScalePressable>
           )}
@@ -555,23 +658,27 @@ export function AuthScreen() {
                 ? '处理中…'
                 : mode === 'register'
                   ? '注册并登录'
-                  : '登录'}
+                  : mode === 'forgot'
+                    ? '重置密码'
+                    : '登录'}
             </Text>
           </ScalePressable>
 
-          {/* 切换注册 / 登录 */}
-          <ScalePressable
-            onPress={() => setMode(mode === 'register' ? 'password' : 'register')}
-            scale={0.98}
-            style={s.switchRow}
-          >
-            <Text style={{ color: colors.t3, fontSize: FONT_SIZE.body * fontScale }}>
-              {mode === 'register' ? '已有账户？' : '还没有账户？'}
-              <Text style={{ color: colors.ac, fontWeight: '600' }}>
-                {mode === 'register' ? '立即登录' : '立即注册'}
+          {/* 切换注册 / 登录 —— ⚠️「重置密码」模式下不显示 */}
+          {mode !== 'forgot' && (
+            <ScalePressable
+              onPress={() => setMode(mode === 'register' ? 'password' : 'register')}
+              scale={0.98}
+              style={s.switchRow}
+            >
+              <Text style={{ color: colors.t3, fontSize: FONT_SIZE.body * fontScale }}>
+                {mode === 'register' ? '已有账户？' : '还没有账户？'}
+                <Text style={{ color: colors.ac, fontWeight: '600' }}>
+                  {mode === 'register' ? '立即登录' : '立即注册'}
+                </Text>
               </Text>
-            </Text>
-          </ScalePressable>
+            </ScalePressable>
+          )}
 
           {/**
            * ⚠️ 用户需求：删除「机构码 4~12 位字母或数字（如 HS8888），验证码 123456」这句提示。

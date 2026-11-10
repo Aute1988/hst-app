@@ -55,8 +55,20 @@ export function EarningsCalendarScreen() {
   const { showToast } = useToast();
 
   const [day, setDay] = useState(0);
-  /** 已设置提醒的财报（对应原型 `fsArr('er')`） */
+  /**
+   * ⚠️ **后端接入（1111 新增）** —— 财报提醒改为**持久化到后端**
+   * （`GET/POST/PUT/DELETE /user/earnings-remind`）。
+   *
+   * ⚠️ 之前是纯本地 `reminded` 数组 ⇒ 重启丢失。
+   *
+   * ⚠️ 后端以**标的代码 `code`** 为键（如 `AAPL` / `00700`），
+   *   而原型 `fsArr('er')` 存的是**名称** ⇒ 这里按 `code` 匹配。
+   */
   const [reminded, setReminded] = useState<string[]>([]);
+  /** ⚠️ **后端接入** —— 提醒 ID（用于开关 / 删除） */
+  const [remindMap, setRemindMap] = useState<Record<string, string>>({});
+  /** ⚠️ **后端接入** —— 提交中 */
+  const [remindBusy, setRemindBusy] = useState(false);
 
   /**
    * ⚠️ **后端接入** —— 财报日历（`GET /news/earnings-calendar`）。
@@ -93,6 +105,35 @@ export function EarningsCalendarScreen() {
     }));
   }, [remoteCal]);
 
+  /**
+   * ⚠️ **后端接入（1111 新增）** —— 拉取已设置的财报提醒。
+   *
+   * 后端返回 `{ list: [...] }`，每项含 `id` / `code` / `enabled`。
+   * ⇒ 前端按 `code` 建索引：`reminded` 存**已开启**的 code，`remindMap` 存 id。
+   */
+  useEffect(() => {
+    if (isAuditMode()) return;
+    let alive = true;
+    api.user
+      .fetchEarningsReminders()
+      .then((list) => {
+        if (!alive) return;
+        const map: Record<string, string> = {};
+        const on: string[] = [];
+        (list ?? []).forEach((r) => {
+          if (!r?.code) return;
+          map[r.code] = r.id;
+          if (r.enabled) on.push(r.code);
+        });
+        setRemindMap(map);
+        setReminded(on);
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, []);
+
   /** 日期条（今天起 7 天） */
   const days = useMemo(() => {
     const base = new Date();
@@ -109,10 +150,51 @@ export function EarningsCalendarScreen() {
 
   const list = calendar.filter((e) => e.dayOffset === day);
 
-  const toggleRemind = (name: string) => {
-    const on = !reminded.includes(name);
-    setReminded((prev) => (on ? [...prev, name] : prev.filter((n) => n !== name)));
-    showToast(on ? '已设置财报提醒' : '已取消提醒');
+  /**
+   * 切换财报提醒 —— ⚠️ **后端接入（1111 新增）**。
+   *
+   * | 当前状态 | 动作 | 接口 |
+   * |---|---|---|
+   * | 未设置 | 设置提醒 | `POST /user/earnings-remind` |
+   * | 已设置 | 取消提醒 | `DELETE /user/earnings-remind/{rid}` |
+   *
+   * ⚠️ 后端以**标的代码**为键 ⇒ 静态兜底数据（无 `code`）无法设置提醒，
+   *   此时提示用户而非静默失败。
+   */
+  const toggleRemind = async (item: EarningsCalItem) => {
+    if (remindBusy) return;
+    const code = item.code;
+    if (!code) {
+      showToast('该标的暂不支持财报提醒');
+      return;
+    }
+    setRemindBusy(true);
+    try {
+      const rid = remindMap[code];
+      if (!rid) {
+        const r = await api.user.addEarningsReminder(code, '', 30);
+        const newId = r?.remind?.id;
+        if (newId) setRemindMap((prev) => ({ ...prev, [code]: newId }));
+        setReminded((prev) => (prev.includes(code) ? prev : [...prev, code]));
+        showToast(
+          r?.alreadyExist ? '已设置财报提醒' : '已设置财报提醒',
+        );
+      } else {
+        await api.user.deleteEarningsReminder(rid);
+        setRemindMap((prev) => {
+          const next = { ...prev };
+          delete next[code];
+          return next;
+        });
+        setReminded((prev) => prev.filter((c) => c !== code));
+        showToast('已取消提醒');
+      }
+    } catch (e) {
+      const msg = e instanceof api.ApiError ? e.message : '操作失败，请稍后重试';
+      showToast(msg);
+    } finally {
+      setRemindBusy(false);
+    }
   };
 
   return (
@@ -210,7 +292,8 @@ export function EarningsCalendarScreen() {
           /* `.fcard` */
           <View style={[st.card, { backgroundColor: colors.card, boxShadow: cardShadowCss(colors.isDark) }]}>
             {list.map((e, idx) => {
-              const on = reminded.includes(e.name);
+              /** ⚠️ **后端接入** —— 后端以**标的代码**为键 */
+              const on = !!e.code && reminded.includes(e.code);
               /** `cl(1, e.rev)` = `<b class="u">` —— 700 字重 + 涨跌色 */
               const c = e.rev.startsWith('-') ? down : up;
               return (
@@ -261,7 +344,7 @@ export function EarningsCalendarScreen() {
 
                   {/* `.mini` / `.mini.off` */}
                   <ShiftPressable
-                    onPress={() => toggleRemind(e.name)}
+                    onPress={() => toggleRemind(e)}
                     style={[
                       st.remindBtn,
                       on

@@ -15,6 +15,7 @@ import { Sheet, SheetButton } from '../components/sheet';
 import { ScalePressable } from '../components/press';
 import { useToast } from '../components/toast';
 import { 显示密码, 隐藏密码 } from '../icons/generated';
+import * as api from '../api';
 
 /* ------------------------------------------------------------------ *
  * 预设头像
@@ -232,6 +233,19 @@ export function NicknameSheet({
  * 设置 / 修改登录密码
  * ------------------------------------------------------------------ */
 
+/**
+ * 设置 / 修改登录密码。
+ *
+ * ⚠️ **后端接入（1111 新增）** —— 2026-11-11 对接 `PUT /account/password`：
+ *
+ * | 场景 | 接口 | 参数 |
+ * |---|---|---|
+ * | 已设置密码 → 修改 | `PUT /account/password` | `oldPassword` + `newPassword` |
+ * | 未设置密码 → 设置 | `POST /auth/reset-password` | `email` + `code` + `newPassword` |
+ *
+ * ⚠️ **后端缺陷**：`PUT /account/password` 改密**成功**时返 HTTP 500（HTML 错误页），
+ *   但密码**已生效** ⇒ 走 `changeLoginPasswordSafe()` 复核。
+ */
 export function PasswordSheet({
   visible,
   onClose,
@@ -252,6 +266,9 @@ export function PasswordSheet({
   const [confirm, setConfirm] = useState('');
   const [showPw, setShowPw] = useState(false);
   const [countdown, setCountdown] = useState(0);
+  /** ⚠️ **后端接入** —— 提交中 / 发码中 */
+  const [submitting, setSubmitting] = useState(false);
+  const [sending, setSending] = useState(false);
 
   useEffect(() => {
     if (countdown <= 0) return;
@@ -284,7 +301,77 @@ export function PasswordSheet({
   })();
 
   const pwValid = password.length >= 8 && /[A-Za-z]/.test(password) && /\d/.test(password);
-  const canSave = code.length >= 4 && pwValid && password === confirm;
+  const canSave = pwValid && password === confirm && !submitting;
+
+  /**
+   * 发送「重置密码」验证码 —— 走真实后端。
+   *
+   * ⚠️ scene 必须是 `resetPassword`（后端只认 `register` / `login` / `resetPassword`）。
+   */
+  const sendResetCode = async () => {
+    if (countdown > 0 || sending || !email) return;
+    setSending(true);
+    try {
+      const r = await api.auth.sendCode(email, 'resetPassword');
+      setCountdown(r?.resendAfter ?? 60);
+      if (r?.testCode) {
+        setCode(r.testCode);
+        showToast(`验证码已发送：${r.testCode}`);
+      } else {
+        showToast('验证码已发送');
+      }
+    } catch (e) {
+      const msg = e instanceof api.ApiError ? e.message : '网络异常，请稍后重试';
+      showToast(msg);
+    } finally {
+      setSending(false);
+    }
+  };
+
+  /**
+   * 保存 —— 走真实后端。
+   *
+   * - 已设置密码 ⇒ `PUT /account/password`（需原密码）
+   * - 未设置密码 ⇒ `POST /auth/reset-password`（需邮箱验证码）
+   */
+  const save = async () => {
+    if (!canSave) return;
+    setSubmitting(true);
+    try {
+      if (hasPassword) {
+        /**
+         * ⚠️ 已设置密码 —— 后端 `PUT /account/password` 需要**原密码**。
+         *
+         * 这里复用第一个输入框填**原密码**（原型 `pwSheet()` 在「已设置」
+         * 场景下第一行就是「原密码」，见 `20261102.html` L1905）。
+         */
+        if (code.length < 6) {
+          showToast('请输入原密码');
+          return;
+        }
+        await api.account.changeLoginPasswordSafe(code, password);
+        showToast('密码已修改');
+      } else {
+        if (!email) {
+          showToast('未获取到邮箱，无法设置密码');
+          return;
+        }
+        if (code.length < 4) {
+          showToast('请输入验证码');
+          return;
+        }
+        await api.auth.resetLoginPassword(email, code.trim(), password);
+        showToast('登录密码设置成功');
+      }
+      onSuccess?.();
+      onClose();
+    } catch (e) {
+      const msg = e instanceof api.ApiError ? e.message : '网络异常，请稍后重试';
+      showToast(msg);
+    } finally {
+      setSubmitting(false);
+    }
+  };
 
   return (
     <Sheet
@@ -297,32 +384,40 @@ export function PasswordSheet({
     >
       <View style={[s.fi, { borderBottomColor: colors.line }]}>
         <Text style={[s.fiLabel, { color: colors.t3, fontSize: FONT_SIZE.bodyLg * fontScale }]}>
-          验证码
+          {hasPassword ? '原密码' : '验证码'}
         </Text>
         <TextInput
           value={code}
           onChangeText={setCode}
-          placeholder={`发送至 ${masked}`}
+          placeholder={hasPassword ? '请输入原密码' : `发送至 ${masked}`}
           placeholderTextColor={colors.t3}
-          keyboardType="number-pad"
-          maxLength={6}
+          keyboardType={hasPassword ? 'default' : 'number-pad'}
+          maxLength={hasPassword ? 20 : 6}
+          secureTextEntry={hasPassword}
+          autoCapitalize="none"
           style={[s.fiInput, { color: colors.t1, fontSize: FONT_SIZE.bodyLg * fontScale }]}
         />
-        <ScalePressable
-          onPress={() => setCountdown(60)}
-          disabled={countdown > 0}
-          hitSlop={8}
-          scale={0.92}
-        >
-          <Text
-            style={{
-              color: countdown > 0 ? colors.t3 : colors.ac,
-              fontSize: FONT_SIZE.body * fontScale,
-            }}
+        {!hasPassword && (
+          <ScalePressable
+            onPress={sendResetCode}
+            disabled={countdown > 0 || sending}
+            hitSlop={8}
+            scale={0.92}
           >
-            {countdown > 0 ? `${countdown}s` : '获取验证码'}
-          </Text>
-        </ScalePressable>
+            <Text
+              style={{
+                color: countdown > 0 || sending ? colors.t3 : colors.ac,
+                fontSize: FONT_SIZE.body * fontScale,
+              }}
+            >
+              {sending
+                ? '发送中…'
+                : countdown > 0
+                  ? `${countdown}s`
+                  : '获取验证码'}
+            </Text>
+          </ScalePressable>
+        )}
       </View>
 
       <View style={[s.fi, { borderBottomColor: colors.line }]}>
@@ -403,13 +498,9 @@ export function PasswordSheet({
       </View>
 
       <SheetButton
-        label="确认设置"
+        label={submitting ? '提交中…' : '确认设置'}
         disabled={!canSave}
-        onPress={() => {
-          onSuccess?.();
-          showToast(hasPassword ? '密码已修改' : '登录密码设置成功');
-          onClose();
-        }}
+        onPress={save}
       />
     </Sheet>
   );

@@ -2,7 +2,39 @@
  * 认证与用户接口
  */
 import { get, post, put, setAccessToken, setRefreshToken } from './client';
-import type { LoginResult, SendCodeResult, UserProfile } from './types';
+import type {
+  ApiOrgCodePick,
+  ApiResetPasswordResult,
+  LoginResult,
+  SendCodeResult,
+  UserProfile,
+} from './types';
+
+/* ------------------------------------------------------------------ *
+ * 1.0 / 1.0bis 领取测试机构码
+ * ------------------------------------------------------------------ */
+
+/**
+ * 领取 / 预览测试机构码（`GET /auth/org-code/pick`）。
+ *
+ * ⚠️ **后端接入（1111 新增）** —— 2026-11-11 实测：
+ *   - `num=1` → 领 1 个（`list[0].code` 即机构码）
+ *   - `num=5` → 预览接下来 5 个（不消耗）
+ *   - `afterId` → 游标（`nextAfterId`）
+ *
+ * ⚠️ 该接口**不鉴权**（`a:0`）⇒ 注册页可匿名调用。
+ *
+ * ⚠️ 后端实测「重复同参调用」会返回**同一批码**（幂等），不会真正消耗。
+ */
+export function pickOrgCodes(
+  afterId = 0,
+  num = 1,
+): Promise<ApiOrgCodePick> {
+  return get<ApiOrgCodePick>('/auth/org-code/pick', {
+    query: { afterId, num },
+    auth: false,
+  });
+}
 
 /* ------------------------------------------------------------------ *
  * 1.1 发送邮箱验证码
@@ -105,6 +137,33 @@ export async function logout(): Promise<void> {
     setAccessToken(null);
     setRefreshToken(null);
   }
+}
+
+/* ------------------------------------------------------------------ *
+ * 1.6bis 重置登录密码（忘记密码）
+ * ------------------------------------------------------------------ */
+
+/**
+ * 重置登录密码（`POST /auth/reset-password`）—— **不鉴权**。
+ *
+ * ⚠️ **后端接入（1111 新增）** —— 2026-11-11 实测：
+ *   - 传对 `testCode` ⇒ `code:0`，返回 `{ resetAt }`；
+ *   - 验证码错误 ⇒ `40101 验证码错误或已过期`；
+ *   - ⚠️ **重置成功会作废当前 token** ⇒ 前端需清登录态并回到登录页。
+ *
+ * ⚠️ 验证码要先用 `sendCode(email, 'resetPassword')` 申请
+ *   （scene 只认 `register` / `login` / `resetPassword`，其它值返 `40001 场景参数错误`）。
+ */
+export function resetLoginPassword(
+  email: string,
+  code: string,
+  newPassword: string,
+): Promise<ApiResetPasswordResult> {
+  return post<ApiResetPasswordResult>(
+    '/auth/reset-password',
+    { email, code, newPassword },
+    { auth: false },
+  );
 }
 
 /* ------------------------------------------------------------------ *

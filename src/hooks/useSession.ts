@@ -52,6 +52,18 @@ export function useSessionBootstrap(onUnauthorized?: () => void): void {
 
     (async () => {
       try {
+        /**
+         * ⚠️ **后端接入** —— **先探活，再发业务请求**。
+         *
+         * 背景（2026-11-11 实测）：主地址 `195.75.129.77` 不可达时，
+         *   每个请求都要先等它超时（~15s）⇒ App 启动时并发发 4 个请求
+         *   会白卡 15s，且其中 3 个会因回退竞争而失败。
+         *
+         * ⇒ 这里先探一次活（`GET /app/info`，3s 超时），
+         *   把不可达地址标记掉，后续请求直接走可用地址。
+         */
+        await api.ensureActiveBase();
+
         // 1) 恢复 token
         const token = await AsyncStorage.getItem(TOKEN_KEY);
         if (!token) return;
@@ -77,6 +89,15 @@ export function useSessionBootstrap(onUnauthorized?: () => void): void {
             org: p.org ?? '',
             nickname: p.nickname,
             avatar: p.avatar,
+            /**
+             * ⚠️ **后端接入（1111）** —— 登录密码 / 资金密码设置状态。
+             *
+             * 后端 `GET /user/profile` 直接下发 `hasPassword` / `hasFundPassword`；
+             * 不写入的话，设置页永远显示「未设置」，且改密弹层会走错分支
+             * （已设置 ⇒ `PUT /account/password`，未设置 ⇒ `POST /auth/reset-password`）。
+             */
+            hasPassword: !!p.hasPassword,
+            hasFundPassword: !!p.hasFundPassword,
           });
         } catch {
           // token 已失效 ⇒ 401 回调已触发，清理即可

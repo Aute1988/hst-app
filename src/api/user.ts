@@ -5,6 +5,8 @@ import { del, get, post, put } from './client';
 import { toBack, toFront } from './codeAdapter';
 import type {
   ApiChannels,
+  ApiEarningsRemind,
+  ApiEarningsRemindResult,
   ApiMessages,
   ApiPreferences,
   ApiWatchItem,
@@ -89,4 +91,64 @@ export function readAllMessages() {
 
 export function readMessage(id: string) {
   return post(`/user/messages/${encodeURIComponent(id)}/read`);
+}
+
+/* ------------------------------------------------------------------ *
+ * 6.11 ~ 6.14 财报提醒
+ * ------------------------------------------------------------------ */
+
+/**
+ * 财报提醒列表（`GET /user/earnings-remind`）。
+ *
+ * ⚠️ **后端接入（1111 新增）** —— 2026-11-11 实测：
+ *   - 返回 `{ list: [...] }`（无分页，`total` 不返）；
+ *   - `onlyOpen` 传 `'1'` 只返回 `enabled:true` 的；传空 / `'0'` / 不传都返回全部。
+ */
+export async function fetchEarningsReminders(
+  onlyOpen?: boolean,
+): Promise<ApiEarningsRemind[]> {
+  const data = await get<{ list: ApiEarningsRemind[] }>('/user/earnings-remind', {
+    query: { onlyOpen: onlyOpen ? '1' : '' },
+  });
+  return data?.list ?? [];
+}
+
+/**
+ * 新增财报提醒（`POST /user/earnings-remind`）。
+ *
+ * ⚠️ **后端接入（1111 新增）** —— 2026-11-11 实测：
+ *   - 参数 `{ code, dayDate, ahead }`，`dayDate` 传空串即可（后端按财报日自动填）；
+ *   - 重复添加同一 `code` ⇒ `code:0` + `{ created:false, alreadyExist:true }`（**不报错**）；
+ *   - 标的没有财报安排 ⇒ `40400 该标的暂无财报安排，无法设置提醒`。
+ */
+export function addEarningsReminder(
+  code: string,
+  dayDate = '',
+  ahead = 30,
+): Promise<ApiEarningsRemindResult> {
+  return post<ApiEarningsRemindResult>('/user/earnings-remind', {
+    code,
+    dayDate,
+    ahead,
+  });
+}
+
+/**
+ * 财报提醒开关（`PUT /user/earnings-remind/{rid}`）。
+ *
+ * ⚠️ `status` 传 `'1'` 开启、`'0'` 暂停（后端返 `enabled` 字段）。
+ */
+export function toggleEarningsReminder(
+  rid: string,
+  status: 0 | 1,
+): Promise<ApiEarningsRemind> {
+  return put<ApiEarningsRemind>(
+    `/user/earnings-remind/${encodeURIComponent(rid)}`,
+    { status: String(status) },
+  );
+}
+
+/** 删除财报提醒（`DELETE /user/earnings-remind/{rid}`） */
+export function deleteEarningsReminder(rid: string): Promise<null> {
+  return del<null>(`/user/earnings-remind/${encodeURIComponent(rid)}`);
 }
