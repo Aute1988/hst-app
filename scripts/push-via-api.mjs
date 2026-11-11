@@ -165,5 +165,8 @@ await api(`/repos/${OWNER}/${REPO}/git/refs/heads/${BRANCH}`, {
 });
 console.log(`✅ 已推送 ${BRANCH} → ${newCommit.sha}`);
 
-// 本地 git 也指过去（避免下次 push 冲突）
-try { git('reset', '--soft', newCommit.sha); console.log('本地 master 已对齐（soft reset）'); } catch (e) { console.log('（本地对齐跳过：' + e.message.slice(0, 60) + '）'); }
+// ⚠️ 不要试图 `git reset --soft <newCommit.sha>` —— 该 commit 只存在于远端，
+//    本地对象库里没有，`git reset` 必然报 "Could not parse object"。
+//    本地保持自己的 commit 历史即可；下次再推时脚本按 blob sha 比对，
+//    没有差异就会直接退出，不会产生冲突。
+console.log('   （本地 git 历史保持独立；下次推送按 blob sha 比对，无差异自动跳过）');
