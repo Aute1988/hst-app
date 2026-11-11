@@ -23,6 +23,11 @@ expo-env.d.ts
 *.apk
 *.aab
 
+# ⚠️ 打包产物（zip）—— 必须忽略！
+#    `hst-app-full-*.zip` 含完整 node_modules，体积 170MB+，
+#    超过 GitHub 单文件 100MB 限制 ⇒ `git add -A` 会让远程构建脚本推送失败。
+*.zip
+
 # iOS 云端构建产物
 /build/
 /ios/

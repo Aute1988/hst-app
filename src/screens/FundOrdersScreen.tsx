@@ -163,7 +163,12 @@ export function FundOrdersScreen() {
             currency: (d.currency ?? 'HKD') as DepositOrderItem['currency'],
             amount: d.amount ?? 0,
             fee: d.fee ?? 0,
-            method: (d.method ?? 'bank') as 'bank' | 'usdt',
+            /**
+             * ⚠️ **后端接入（2026-11-12 实测）** —— `GET /fund/deposits` **不返回 `method`**。
+             *   ⇒ 按币种兜底推断（USDT ⇒ 链上充值，其余 ⇒ 银行转账），
+             *     否则 USDT 充值会被显示成「银行转账」。
+             */
+            method: (d.method ?? (d.currency === 'USDT' ? 'usdt' : 'bank')) as 'bank' | 'usdt',
             network: d.network as DepositOrderItem['network'],
             status: mapDepositStatus(d.status),
             createdAt: d.createdAt ?? TS_FALLBACK,
@@ -203,7 +208,13 @@ export function FundOrdersScreen() {
     return remote.records
       .map((r) => ({
         id: r.id,
-        type: (r.type === 'withdraw' ? 'withdraw' : 'deposit') as 'deposit' | 'withdraw',
+        /**
+         * ⚠️ **后端接入（2026-11-12 实测）** —— 区分出入金的字段是 **`kind`**，
+         *   不是 `type`（`GET /fund/records` 合并视图的实测返回）。
+         *   ⇒ 旧代码读 `r.type` 永远拿到 `undefined` ⇒ 提现记录被误判成充值。
+         *   ⇒ 这里优先读 `kind`，再兜底 `type`（兼容后端改名）。
+         */
+        type: ((r.kind ?? r.type) === 'withdraw' ? 'withdraw' : 'deposit') as 'deposit' | 'withdraw',
         currency: r.currency,
         amount: r.amount ?? 0,
         fee: r.fee ?? 0,

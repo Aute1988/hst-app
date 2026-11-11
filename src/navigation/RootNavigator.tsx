@@ -63,6 +63,7 @@ import { useAppStore } from '../store/useAppStore';
 import { SubScreenProvider } from '../theme/SubScreenContext';
 import { useWebDeepLink, flushDeepLink } from './webDeepLink';
 import { useSubSlide } from '../hooks/useAnimations';
+import { ErrorBoundary } from '../components/ErrorBoundary';
 import type { RootStackParamList, MainTabKey } from './routes';
 
 const Stack = createNativeStackNavigator<RootStackParamList>();
@@ -218,12 +219,14 @@ function sub<P extends object>(Component: React.ComponentType<P>, routeName: str
 
     return (
       <SubScreenProvider>
-        <Animated.View
-          testID={`route-${routeName}`}
-          style={[{ flex: 1 }, Platform.OS === 'web' ? slide : null]}
-        >
-          <Component {...props} />
-        </Animated.View>
+        <ErrorBoundary routeName={routeName}>
+          <Animated.View
+            testID={`route-${routeName}`}
+            style={[{ flex: 1 }, Platform.OS === 'web' ? slide : null]}
+          >
+            <Component {...props} />
+          </Animated.View>
+        </ErrorBoundary>
       </SubScreenProvider>
     );
   }

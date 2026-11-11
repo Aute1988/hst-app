@@ -137,13 +137,21 @@ export function BlockTradeScreen() {
     };
   }, []);
 
+  /**
+   * 成交额单位换算 —— 后端返回的是「**元**」，原型列头是「**成交额(亿)**」。
+   *
+   * ⚠️ 2026-11-12 E2E 实测：后端 `amount` = `10448550`（元），
+   *    原型期望 `1.04`（亿）⇒ 不换算会显示成 `10448550.00`。
+   */
+  const toYi = (yuan: number): string => (yuan / 1e8).toFixed(2);
+
   /** 后端优先，回退静态 */
   const baseRows = useMemo<BlockTradeRow[]>(() => {
     if (!remote.length) return ALL_ROWS;
     return remote.map((t) => ({
       code: t.code,
       pr: t.premium,
-      amt: t.amount.toFixed(2),
+      amt: toYi(t.amount),
       buy: t.buyer,
       price: t.price,
       name: t.name,
@@ -172,9 +180,10 @@ export function BlockTradeScreen() {
     }
     const total = remote.reduce((a, t) => a + (t.amount ?? 0), 0);
     const prem = remote.filter((t) => t.premium > 0).length;
-    const inst = remote.filter((t) => t.buyer.includes('机构')).length;
+    const inst = remote.filter((t) => (t.buyer ?? '').includes('机构')).length;
     return {
-      amount: total.toFixed(2),
+      /** ⚠️ 后端 `amount` 单位是「元」，卡片标签是「（亿）」⇒ 需换算 */
+      amount: toYi(total),
       count: String(remote.length),
       premiumRate: `${((prem / remote.length) * 100).toFixed(1)}%`,
       instCount: `${inst}笔`,
@@ -225,7 +234,7 @@ export function BlockTradeScreen() {
               <Text style={{ color: colors.t3, fontSize: 13.5 * fontScale }}>暂无数据</Text>
             </View>
           ) : (
-            list.map((x) => {
+            list.map((x, i) => {
               const q = ALL_QUOTES[x.code];
               /** ⚠️ **后端接入** —— 后端直接给成交价，优先使用 */
               const price =
@@ -233,7 +242,7 @@ export function BlockTradeScreen() {
               const isUp = x.pr > 0;
               return (
                 <TblRow
-                  key={`${x.code}-${x.buy}`}
+                  key={`${x.code}-${x.buy}-${i}`}
                   cols={COLS}
                   onPress={() => navigation.navigate('Detail', { code: x.code })}
                 >

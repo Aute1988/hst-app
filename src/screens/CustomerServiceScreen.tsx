@@ -233,7 +233,8 @@ export function CustomerServiceScreen() {
           contentContainerStyle={st.quickWrap}
           style={st.quickScroll}
           keyboardShouldPersistTaps="handled"
-        >          {quickQuestions.map((q) => (
+        >
+          {quickQuestions.map((q) => (
             <ScalePressable
               key={q}
               onPress={() => send(q)}

@@ -125,6 +125,21 @@ type Rt = RouteProp<RootStackParamList, 'Detail'>;
 /** K 线周期 —— 原型 `['分时','五日','日K','周K','月K']` */
 const PERIODS = ['分时', '五日', '日K', '周K', '月K'];
 
+/**
+ * 数值兜底 —— 把 `undefined` / `null` / `NaN` / `Infinity` 一律转成 `0`。
+ *
+ * ⚠️ **为什么必须有**（2026-11-12 用户反馈「APP 端点击指数…多点几次就闪退」）：
+ *   后端 `GET /market/indices/{code}/constituents` 对美股指数
+ *   （`gb_$ixic` / `gb_$inx`）返回的是**指数行情**而不是成分股：
+ *   `[{code,name,mkt,p,prev,d}]` —— **缺 `c`（涨跌幅）与 `w`（权重）**。
+ *   ⇒ 页面里任何 `c.w.toFixed(2)` / `c.c.toFixed(2)` 都会抛
+ *     `TypeError: Cannot read properties of undefined (reading 'toFixed')`
+ *   ⇒ **渲染期崩溃 ⇒ 整个 APP 闪退**。
+ */
+function num(v: unknown): number {
+  return typeof v === 'number' && Number.isFinite(v) ? v : 0;
+}
+
 /* ------------------------------------------------------------------ *
  * 原型 `seriesFor(k,n,kline)`（index.html L1478-1484）1:1 移植
  * ------------------------------------------------------------------ */
@@ -216,23 +231,54 @@ function DetailChart({ code, period }: { code: string; period: string }) {
     ? remoteSeries
     : seriesFor(code, n, kline, base, prev);
 
-  const vals = kline ? s.flatMap((a) => [a.h, a.l]) : [...s.map((a) => a.c), prev];
+  /**
+   * ⚠️ **纵轴范围必须剔除「无效价位」** —— 否则会算出 60 万像素级的畸形 SVG。
+   *
+   * 背景（2026-11-12 实测）：后端对 **A 股指数**（`sh000001` / `sh000300` …）
+   *   返回的 K 线是 `[{o:0, h:0, l:0, c:3655.6556, v:0}]` —— **开/高/低全是 0**，
+   *   只有收盘价 `c` 有值。
+   *   若直接 `vals = s.flatMap(a => [a.h, a.l])` ⇒ `mx = 0, mn = 0, rng = 1`
+   *   ⇒ `Y(3655.66) = 6 + ((0 - 3655.66) / 1) * 188 ≈ -687,257`
+   *   ⇒ SVG 渲染出 `<rect y="-687257" height="687263">`（**68 万像素高**）。
+   *   ⇒ 安卓上 `react-native-svg` 遇到这种退化坐标会出问题（甚至崩溃）。
+   *
+   * ⇒ 修复：把 `h/l` 为 0（或非有限）的点视为**无效**，
+   *    改用 `o/c` 参与计算；`o` 也为 0 时退回 `c`。
+   */
+  const norm = s.map((a) => {
+    const h = num(a.h);
+    const l = num(a.l);
+    const o = num(a.o);
+    const c = num(a.c);
+    /** 有效 high/low：任一为 0（后端未提供）⇒ 用 o/c 兜底 */
+    const hi = h > 0 ? h : Math.max(o, c);
+    const lo = l > 0 ? l : Math.min(o, c);
+    return { o, h: hi, l: lo, c };
+  });
+  /**
+   * 纵轴取值范围 —— K 线用 `h/l`，分时用 `c`。
+   * 全部非有限数已在 `num()` 里归零，且 `rng` 有下限 ⇒ 不会出现 NaN / 除零。
+   */
+  const vals = kline
+    ? norm.flatMap((a) => [a.h, a.l])
+    : [...norm.map((a) => a.c), prev];
   const mx = Math.max(...vals);
   const mn = Math.min(...vals);
-  const rng = mx - mn || 1;
+  /** ⚠️ `rng` 下限 —— `mx === mn`（指数横盘）时也要保证 `Y()` 有限 */
+  const rng = mx - mn > 0 ? mx - mn : 1;
   /** 原型 `Y(v)=P+(mx-v)/rng*(H-40-P*2)` → 有效区间 6..206 */
   const Y = (v: number) => CP + ((mx - v) / rng) * (CH - 40 - CP * 2);
   const col = base >= prev ? up : down;
 
   /* 成交量柱：原型 `c=.2+|sin(i*1.7+k.length)|*.8`，高度 `c*30`，底边 H-2 */
-  const volBars = s.map((a, i) => {
+  const volBars = norm.map((a, i) => {
     const c = 0.2 + Math.abs(Math.sin(i * 1.7 + code.length)) * 0.8;
-    const w = Math.max(0.8, (CW / s.length) * 0.45);
+    const w = Math.max(0.8, (CW / norm.length) * 0.45);
     const c2 = a.c >= a.o ? up : down;
     return (
       <Rect
         key={`v${i}`}
-        x={i * (CW / s.length) + (CW / s.length - w) / 2}
+        x={i * (CW / norm.length) + (CW / norm.length - w) / 2}
         y={CH - 2 - c * 30}
         width={w}
         height={c * 30}
@@ -244,7 +290,9 @@ function DetailChart({ code, period }: { code: string; period: string }) {
   });
 
   if (!kline) {
-    const pts = s.map((a, i) => `${((i / (s.length - 1)) * CW).toFixed(1)},${Y(a.c).toFixed(1)}`);
+    const pts = norm.map(
+      (a, i) => `${((i / (norm.length - 1)) * CW).toFixed(1)},${Y(a.c).toFixed(1)}`,
+    );
     const areaPath = `M0,${CH - 40} L${pts.join(' L')} L${CW},${CH - 40}Z`;
     return (
       // 原型 L1789：`<svg viewBox="0 0 360 240" preserveAspectRatio="none">`
@@ -277,15 +325,15 @@ function DetailChart({ code, period }: { code: string; period: string }) {
         />
         <Path d={areaPath} fill="url(#ga)" />
         <Polyline points={pts.join(' ')} fill="none" stroke={col} strokeWidth={1.6} />
-        <Circle cx={CW} cy={Y(s[s.length - 1].c)} r={pulseR} fill={col} />
+        <Circle cx={CW} cy={Y(norm[norm.length - 1].c)} r={pulseR} fill={col} />
         {volBars}
       </Svg>
     );
   }
 
   /* K 线 */
-  const bw = CW / s.length;
-  const candles = s.map((a, i) => {
+  const bw = CW / norm.length;
+  const candles = norm.map((a, i) => {
     const rise = a.c >= a.o;
     const c = rise ? up : down;
     const cx = i * bw + bw / 2;
@@ -307,10 +355,10 @@ function DetailChart({ code, period }: { code: string; period: string }) {
 
   /** MA5 / MA10 —— 原型 `[5,10].forEach((m,j)=>...)`，颜色 `#F5A623` / `#7B61FF` */
   const maLines = [5, 10].map((m, j) => {
-    const p = s
+    const p = norm
       .map((_, i) => {
         if (i < m - 1) return null;
-        const v = s.slice(i - m + 1, i + 1).reduce((a, b) => a + b.c, 0) / m;
+        const v = norm.slice(i - m + 1, i + 1).reduce((a, b) => a + b.c, 0) / m;
         return `${i * bw + bw / 2},${Y(v)}`;
       })
       .filter(Boolean)
@@ -969,10 +1017,11 @@ export function DetailScreen() {
   const [consSort, setConsSort] = useState<'chg' | 'w'>('chg');
   const sortedConstituents = useMemo(() => {
     const arr = [...allConstituents];
+    /** ⚠️ 用 `num()` 兜底排序 —— 后端可能缺 `c` / `w`（见 `num()` 注释） */
     if (consSort === 'chg') {
-      arr.sort((a, b) => b.c - a.c);
+      arr.sort((a, b) => num(b.c) - num(a.c));
     } else {
-      arr.sort((a, b) => b.w - a.w);
+      arr.sort((a, b) => num(b.w) - num(a.w));
     }
     return arr;
   }, [allConstituents, consSort]);
@@ -981,8 +1030,8 @@ export function DetailScreen() {
     let u = 0;
     let d = 0;
     allConstituents.forEach((c) => {
-      if (c.c > 0) u += 1;
-      else if (c.c < 0) d += 1;
+      if (num(c.c) > 0) u += 1;
+      else if (num(c.c) < 0) d += 1;
     });
     return { upCount: u, downCount: d };
   }, [allConstituents]);
@@ -995,7 +1044,13 @@ export function DetailScreen() {
          *    否则会露出 `colors.bg`（灰）形成灰色断层。
          */}
         <View style={{ paddingTop: insets.top, backgroundColor: colors.card }}>
-          <NavBar title="详情" onBack={() => navigation.goBack()} />
+          <NavBar
+            title="详情"
+            onBack={() => {
+              if (navigation.canGoBack()) navigation.goBack();
+              else navigation.navigate('Tabs');
+            }}
+          />
         </View>
       </View>
     );
@@ -1049,7 +1104,17 @@ export function DetailScreen() {
         <NavBar
           title={q.name}
           subtitle={`${q.code} · ${q.mkt === 'CN' ? 'A股' : q.mkt === 'HK' ? '港股' : '美股'}`}
-          onBack={() => navigation.goBack()}
+          onBack={() => {
+            /**
+             * ⚠️ **返回兜底**（2026-11-12 用户反馈「回就自动跳回去了」）。
+             *
+             * `navigation.goBack()` 在**已经是栈底**（无上一级）时会**抛异常**
+             * 或**空转**，导致原生栈与 JS 栈不同步 ⇒ 表现为「按返回又自动跳回去」。
+             * ⇒ 先判断能否返回；不能返回时回到 Tabs 根页。
+             */
+            if (navigation.canGoBack()) navigation.goBack();
+            else navigation.navigate('Tabs');
+          }}
           right={
             /**
              * 原型 `.nav .rt`（`openDetail` L1512 / `45_二级导航栏.html`）：
@@ -1295,7 +1360,24 @@ export function DetailScreen() {
             </View>
 
             {sortedConstituents.map((c, i) => {
-              const cdir = c.c > 0 ? 'up' : c.c < 0 ? 'down' : 'flat';
+              /**
+               * ⚠️ **后端字段可能缺失** —— 必须做数值兜底。
+               *
+               * 背景（2026-11-12 用户反馈「APP 端点击指数，跳进去指数页面然后回就自动跳回去了，
+               * 多点几次就闪退」）：
+               *   后端 `GET /market/indices/{code}/constituents` 对**美股指数**
+               *   （`gb_$ixic` / `gb_$inx`）返回的是**指数行情列表**而不是成分股：
+               *   `[{code,name,mkt,p,prev,d}]` —— **没有 `c`（涨跌幅）和 `w`（权重）**。
+               *   ⇒ 直接 `c.w.toFixed(2)` 会抛
+               *     `TypeError: Cannot read properties of undefined (reading 'toFixed')`
+               *   ⇒ 渲染期崩溃 ⇒ **整个 APP 白屏 / 闪退**。
+               *
+               * ⇒ 所有数值字段统一走 `num()` 兜底（非有限数 → 0）。
+               */
+              const cp = num(c.p);
+              const cc = num(c.c);
+              const cw = num(c.w);
+              const cdir = cc > 0 ? 'up' : cc < 0 ? 'down' : 'flat';
               return (
                 <ScalePressable
                   key={`${c.code}-${i}`}
@@ -1316,7 +1398,7 @@ export function DetailScreen() {
                     <Text style={[st.tblCode, { color: '#98A1B2', fontSize: 10.5 * fontScale }]}>{c.code}</Text>
                   </View>
                   <Text style={[st.tblRight, st.tblNum, { color: colors.t1, fontSize: 12.5 * fontScale }]}>
-                    {c.p.toFixed(2)}
+                    {cp.toFixed(2)}
                   </Text>
                   <Text
                     style={[
@@ -1328,10 +1410,10 @@ export function DetailScreen() {
                       },
                     ]}
                   >
-                    {fmtPercent(c.c)}
+                    {fmtPercent(cc)}
                   </Text>
                   <Text style={[st.tblWeight, st.tblNum, { color: colors.t2, fontSize: 12.5 * fontScale }]}>
-                    {`${c.w.toFixed(2)}%`}
+                    {`${cw.toFixed(2)}%`}
                   </Text>
                 </ScalePressable>
               );

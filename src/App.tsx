@@ -5,6 +5,7 @@ import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { ThemeProvider, useTheme } from './theme/ThemeContext';
 import { IconSemanticsProvider } from './icons/IconContext';
 import { ToastProvider } from './components/toast';
+import { ErrorBoundary } from './components/ErrorBoundary';
 import { RootNavigator } from './navigation/RootNavigator';
 import { SplashScreen } from './screens/SplashScreen';
 import { useSessionBootstrap } from './hooks/useSession';
@@ -51,7 +52,19 @@ export default function App() {
             <ThemedStatusBar />
             <ToastProvider>
               <SessionGate>
-                <RootNavigator />
+                {/**
+                 * ⚠️ **全局错误边界**（2026-11-12）。
+                 *
+                 * 用户反馈「APP 端点击指数…多点几次就闪退」——
+                 * 根因是指数成分股接口对美股指数返回了**缺字段**的数据，
+                 * 页面渲染期抛 `TypeError` ⇒ 无边界时 RN 会**杀掉进程**（闪退），
+                 * 且导航栈与原生栈不同步 ⇒ 表现为「回退时自动又跳回去」。
+                 *
+                 * ⇒ 这里兜住所有渲染异常，**保证 APP 不再闪退**。
+                 */}
+                <ErrorBoundary>
+                  <RootNavigator />
+                </ErrorBoundary>
               </SessionGate>
             </ToastProvider>
           </IconSemanticsProvider>

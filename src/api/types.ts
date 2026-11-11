@@ -231,9 +231,19 @@ export interface ApiConstituent {
   code: string;
   p: number;
   /** 涨跌幅 % */
-  c: number;
-  /** 权重 % */
-  w: number;
+  c?: number;
+  /**
+   * 权重 %。
+   *
+   * ⚠️ **可选**：后端对**美股指数**（`gb_$ixic` / `gb_$inx`）的成分股接口
+   * 返回的其实是「指数行情列表」（`{code,name,mkt,p,prev,d}`）—— 没有 `c` / `w`。
+   * ⇒ 类型上必须允许缺失，运行时由 `api/market.ts` 兜底。
+   */
+  w?: number;
+  /** 后端「指数行情」形态才会带的字段 */
+  mkt?: string;
+  prev?: number;
+  d?: number;
 }
 
 export interface ApiKline {
@@ -518,8 +528,14 @@ export interface ApiDepositOrder {
   amountCNY?: number;
   fxRate?: number;
   fxTime?: number;
-  fee: number;
-  method: 'bank' | 'usdt';
+  /**
+   * ⚠️ **后端 `GET /fund/deposits` 实测不返回此字段**（2026-11-12）。
+   *   ⇒ 前端按 `currency === 'USDT'` 兜底推断充值方式。
+   */
+  fee?: number;
+  /** ⚠️ 后端 `GET /fund/deposits` 实测不返回此字段 */
+  method?: 'bank' | 'usdt';
+  /** ⚠️ 后端 `GET /fund/deposits` 实测不返回此字段 */
   network?: string;
   voucherImageId?: string;
   status: DepositStatus;
@@ -543,10 +559,28 @@ export interface ApiWithdrawOrder {
 }
 
 /** ⚠️ 后端字段是 `items`（文档写 `list`） */
+/**
+ * ⚠️ **后端接入（2026-11-12 实测）** —— `GET /fund/records` 的记录项结构。
+ *
+ * 后端实测返回：
+ * ```json
+ * { "id": 65, "kind": "deposit", "currency": "CNY", "amount": 1000,
+ *   "status": "reviewing", "createdAt": 1794418720, "remark": "线上充值 1000 CNY" }
+ * ```
+ *
+ * ⚠️ **类型字段是 `kind`，不是 `type`** —— 后端其它接口用 `type`，
+ *   这个合并视图用 `kind` ⇒ 前端读 `type` 会全部拿到 `undefined`。
+ * ⇒ 这里同时声明两个字段，兼容后端两种命名。
+ */
 export interface ApiFundRecords {
   items: {
     id: string;
-    type: 'deposit' | 'withdraw';
+    /**
+     * ⚠️ 后端实际字段是 **`kind`**（`deposit` / `withdraw`）。
+     * `type` 是兼容别名（部分接口用 `type`）。
+     */
+    kind?: 'deposit' | 'withdraw';
+    type?: 'deposit' | 'withdraw';
     currency: string;
     amount: number;
     amountCNY?: number;
@@ -556,6 +590,8 @@ export interface ApiFundRecords {
     status: string;
     createdAt: number;
     arrivedAt: number | null;
+    /** 后端附带的备注（如「线上充值 1000 CNY」） */
+    remark?: string;
   }[];
 }
 
@@ -681,6 +717,34 @@ export interface ApiEarnings {
   slot: string;
   eps: string;
   rev: string;
+}
+
+/**
+ * ⚠️ **财报前瞻**（`GET /news/earnings-preview`）—— 结构与**财报日历**不同！
+ *
+ * 后端实测返回（**单个对象**，不是数组）：
+ * ```json
+ * { "code": "AAPL", "name": "苹果", "when": "11-12 盘后发布",
+ *   "rev": 8.2, "profit": 11.4, "preview": "服务毛利率创历史新高…", "logoText": "AAPL" }
+ * ```
+ *
+ * ⚠️ 注意与 `ApiEarnings`（财报**日历**，`/news/earnings-calendar`）区分：
+ *   - 日历：数组，字段 `dayOffset/date/slot/eps/rev`
+ *   - 前瞻：单对象，字段 `when/rev(number)/profit(number)/preview/logoText`
+ */
+export interface ApiEarningsPreview {
+  code: string;
+  name: string;
+  /** 发布时间描述（`11-12 盘后发布`） */
+  when: string;
+  /** 预估营收增速（**数字**，百分比） */
+  rev: number;
+  /** 预估净利润增速（**数字**，百分比） */
+  profit: number;
+  /** 前瞻标题 */
+  preview?: string;
+  /** Logo 文本（无图标时用） */
+  logoText?: string;
 }
 
 /* ------------------------------------------------------------------ *

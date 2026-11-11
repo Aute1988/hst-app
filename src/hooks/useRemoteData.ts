@@ -397,13 +397,21 @@ export function useRemoteKline(
       .then(
         (r) => {
           if (!alive) return;
-          const list = (r?.list ?? []).map((k) => ({
-            o: k.o,
-            h: k.h,
-            l: k.l,
-            c: k.c,
-            v: k.v,
-          }));
+          /**
+           * ⚠️ **兜底：剔除「全零」K 线点**（2026-11-12）。
+           *
+           * 后端对 A 股指数返回 `o/h/l = 0`，若直接参与纵轴计算会得出
+           * 退化坐标（`y ≈ -687,257`，68 万像素高的 SVG 矩形）。
+           * `api.market.fetchKline` 已做修正，这里再兜一层，
+           * 保证任何来源的数据都不会产生非法坐标。
+           */
+          const list = (r?.list ?? []).map((k) => {
+            const c = Number.isFinite(k.c) ? k.c : 0;
+            const o = Number.isFinite(k.o) && k.o > 0 ? k.o : c;
+            const h = Number.isFinite(k.h) && k.h > 0 ? k.h : Math.max(o, c);
+            const l = Number.isFinite(k.l) && k.l > 0 ? k.l : Math.min(o, c);
+            return { o, h, l, c, v: Number.isFinite(k.v) ? k.v : 0 };
+          });
           setSeries(list.length ? list : null);
           setError(null);
           setDone(key);

@@ -383,8 +383,26 @@ export function MarketScreen() {
     refreshQuotes().finally(() => setRefreshing(false));
   }, [refreshQuotes]);
 
+  /**
+   * 打开个股 / 指数详情页。
+   *
+   * ⚠️ **防连点**（2026-11-12 用户反馈「多点几次就闪退」）：
+   *   `navigate('Detail')` 在当前页**不是** Detail 时会 **push 新路由**。
+   *   连点几次指数卡 ⇒ 栈里被压入多个 Detail 路由 ⇒ 回退时需要按多次返回，
+   *   看起来就像「自动跳回去」；再叠加渲染异常就会闪退。
+   *
+   * ⇒ 这里加一个**短锁**（400ms），同一点击只触发一次跳转。
+   */
+  const detailLock = useRef(false);
   const openDetail = useCallback(
-    (code: string) => navigation.navigate('Detail', { code }),
+    (code: string) => {
+      if (detailLock.current) return;
+      detailLock.current = true;
+      setTimeout(() => {
+        detailLock.current = false;
+      }, 400);
+      navigation.navigate('Detail', { code });
+    },
     [navigation],
   );
 

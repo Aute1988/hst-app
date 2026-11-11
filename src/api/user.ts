@@ -89,8 +89,40 @@ export function readAllMessages() {
   return post('/user/messages/read-all');
 }
 
+/**
+ * 单条消息标记已读（`POST /user/messages/{mid}/read`）。
+ *
+ * ⚠️ **后端接入（2026-11-12 实测）** —— **`mid` 不是列表返回的 `id`！**
+ *
+ * 后端消息列表 `GET /user/messages` 返回的 `id` 形如 `M19700101039`
+ * （`M` + 日期戳 + 3 位序号），但 `POST /user/messages/{mid}/read` 的
+ * `{mid}` 路由参数只认**数字自增 id**（1~N）。
+ *
+ * 实测证据：
+ *   - `POST /user/messages/M19700101039/read` → `40400 消息不存在`
+ *   - `POST /user/messages/39/read`           → `code:0`
+ *   - 21/21 条消息均满足 `mid = Number(id.slice(-3))`
+ *
+ * ⇒ 这里把列表 id 归一化成数字 mid 再请求。
+ * ⚠️ 传完整 id 不会报错（被 catch 吞掉），只是**单条已读永远不生效**。
+ */
 export function readMessage(id: string) {
-  return post(`/user/messages/${encodeURIComponent(id)}/read`);
+  const mid = messageIdToMid(id);
+  return post(`/user/messages/${encodeURIComponent(mid)}/read`);
+}
+
+/**
+ * 消息列表 id → 后端 `{mid}`（数字自增 id）。
+ *
+ * 规则：`M19700101039` → `39`（取尾部数字）。
+ * ⚠️ 兼容已经是纯数字的 id（原样透传）。
+ */
+export function messageIdToMid(id: string): string {
+  if (!id) return '';
+  const digits = id.replace(/\D/g, '');
+  if (!digits) return id;
+  /* 尾部 3 位（后端 id 形态：M + 日期 + 3 位序号） */
+  return digits.slice(-3).replace(/^0+(?=\d)/, '');
 }
 
 /* ------------------------------------------------------------------ *

@@ -372,7 +372,8 @@ export function MyOrdersScreen() {
             </Text>
           </View>
         ) : (
-          <View style={[st.fcard, { backgroundColor: colors.card, boxShadow: cardShadowCss(colors.isDark) }]}>            {list.map((o, idx) => {
+          <View style={[st.fcard, { backgroundColor: colors.card, boxShadow: cardShadowCss(colors.isDark) }]}>
+            {list.map((o, idx) => {
               /** ⚠️ 原型 `.frow:first-child{ border-top:0 }` */
               const first = idx === 0;
               const isBuy = o.side === 'buy';

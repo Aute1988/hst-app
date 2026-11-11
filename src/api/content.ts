@@ -8,6 +8,7 @@ import type {
   ApiChatResult,
   ApiDoc,
   ApiEarnings,
+  ApiEarningsPreview,
   ApiFaq,
   ApiFlash,
   ApiIpoList,
@@ -63,9 +64,19 @@ export async function fetchEarningsCalendar(): Promise<ApiEarnings[]> {
   return data?.list ?? [];
 }
 
-export async function fetchEarningsPreview(): Promise<ApiEarnings[]> {
-  const data = await get<ApiEarnings[]>('/news/earnings-preview');
-  return Array.isArray(data) ? data : [];
+/**
+ * 财报前瞻（`GET /news/earnings-preview`）。
+ *
+ * ⚠️ **后端接入（2026-11-12 实测）** —— 返回的是**单个对象**，不是数组：
+ * ```json
+ * { "code": "AAPL", "name": "苹果", "when": "11-12 盘后发布",
+ *   "rev": 8.2, "profit": 11.4, "preview": "…", "logoText": "AAPL" }
+ * ```
+ * ⇒ 旧代码按数组处理，永远拿不到数据（`Array.isArray(data)` 为 false）。
+ */
+export async function fetchEarningsPreview(): Promise<ApiEarningsPreview | null> {
+  const data = await get<ApiEarningsPreview>('/news/earnings-preview');
+  return data && typeof data === 'object' && !Array.isArray(data) ? data : null;
 }
 
 /* ------------------------------------------------------------------ *
