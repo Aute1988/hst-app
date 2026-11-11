@@ -130,6 +130,16 @@ jobs:
             echo "❌ APK 里没有 assets/index.android.bundle（JS 未打包进去）" >&2
             exit 1
           fi
+          # 3) ⚠️ **release 包必须允许明文 HTTP**（后端是 http://159.75.129.77:89）
+          #    Android API 28+ 默认禁用 cleartext ⇒ 不开这个开关，
+          #    release 包的所有后端请求都会失败（注册/登录/获取机构码全报「网络异常」）。
+          #    ⚠️ debug 变体模板自带这个属性，release 没有 ⇒ 必须显式检查。
+          if ! grep -q 'android:usesCleartextTraffic="true"' android/app/src/main/AndroidManifest.xml; then
+            echo "❌ android/app/src/main/AndroidManifest.xml 缺少 android:usesCleartextTraffic=\"true\"" >&2
+            echo "   ⇒ app.json 的 expo-build-properties 里加 android.usesCleartextTraffic: true" >&2
+            exit 1
+          fi
+          echo "   cleartext: android:usesCleartextTraffic=\"true\" ✓"
           echo "✅ APK 结构自检通过"
 
       - name: 上传 APK
