@@ -36,8 +36,22 @@ function request(url, { method = 'GET', headers = {}, body } = {}) {
   });
 }
 
+/** 带重试的请求（当前网络到 GitHub 偶发 ECONNRESET） */
+async function requestRetry(url, opts = {}, tries = 4) {
+  let last = null;
+  for (let i = 0; i < tries; i++) {
+    try {
+      return await request(url, opts);
+    } catch (e) {
+      last = e;
+      if (i < tries - 1) await new Promise((r) => setTimeout(r, 2500 * (i + 1)));
+    }
+  }
+  throw last;
+}
+
 async function api(endpoint, { method = 'GET', body, raw = false } = {}) {
-  const res = await request(`${API}${endpoint}`, {
+  const res = await requestRetry(`${API}${endpoint}`, {
     method,
     headers: {
       Authorization: `Bearer ${TOKEN}`,
