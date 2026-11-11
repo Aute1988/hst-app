@@ -120,6 +120,12 @@ for (const e of changed) {
 }
 process.stdout.write('\n');
 
+/* ---------- 3.5 无变更则提前结束 ---------- */
+if (!changed.length) {
+  console.log('✅ 远端已与本地一致，无需推送（blob sha 全部相同）');
+  process.exit(0);
+}
+
 /* ---------- 4. 创建新树 ---------- */
 // ⚠️ GitHub tree API 坑位（已实测）：
 //   1) sha:null 用来「删除」会报 422 Must supply either tree.sha or tree.content
