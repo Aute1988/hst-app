@@ -35,7 +35,7 @@ import { cardShadowCss, glowShadowCss } from '../theme/shadows';
 import { Header, Block, SectionHeader, TabBar, EmptyState, HeaderIcon, MailButton, MoreButton } from '../components/ui';
 import { ScalePressable } from '../components/press';
 import { StockRow, Ticker, IndexCard } from '../components/market';
-import { TICKER_CODES, findQuote } from '../data/quotes';
+import { findQuote } from '../data/quotes';
 import { useAppStore } from '../store/useAppStore';
 import { useToast } from '../components/toast';
 import { useMarketClock } from '../hooks/useLiveQuotes';
@@ -271,18 +271,14 @@ export function WatchScreen() {
   /**
    * 跑马灯指数 —— **纯后端**（`GET /market/indices`）。
    *
-   * ⚠️ 之前是写死的原型 `TICKER_CODES`（不含后端的 `000300` / `HSI2611` / `YM`）。
+   * ⚠️ **2026-11-12：静态 `TICKER_CODES` 已删除** ——
+   *    顺序按后端返回顺序，不再有静态优先列表。
    */
   const { list: backendIdx } = useRemoteIndices();
   const tickerCodes = useMemo(() => {
-    const backend = backendIdx
+    return backendIdx
       .map((i) => i.code)
       .filter((c) => !!c);
-    if (!backend.length) return [];
-    const seen = new Set(backend);
-    const ordered = TICKER_CODES.filter((c) => seen.has(c));
-    const extra = backend.filter((c) => !TICKER_CODES.includes(c));
-    return [...ordered, ...extra];
   }, [backendIdx]);
 
   /** 指数概览分页 —— 按市场分组的后端指数清单 */

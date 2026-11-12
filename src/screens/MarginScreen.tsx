@@ -406,8 +406,20 @@ export function MarginScreen() {
    */
   const [repayVisible, setRepayVisible] = useState(false);
   const [repayAmount, setRepayAmount] = useState('');
-  /** 当前融资负债（演示常量，与原型一致） */
-  const MARGIN_DEBT = '82,300.00';
+  /**
+   * ⚠️ **2026-11-12：已删除写死的融资负债 `82,300.00`**。
+   *
+   * 之前是一个演示常量 ⇒ 页面上显示**根本不存在的 8 万多负债**。
+   * ⇒ 现在取后端 `GET /margin/account` 的 `totalBorrow`；
+   *    后端未返回时显示 `--`。
+   */
+  const marginDebtText =
+    marginAcc && typeof marginAcc.totalBorrow === 'number'
+      ? marginAcc.totalBorrow.toLocaleString('zh-CN', {
+          minimumFractionDigits: 2,
+          maximumFractionDigits: 2,
+        })
+      : '--';
 
   /**
    * ⚠️ **后端接入** —— 「买券还券」弹层状态。
@@ -900,7 +912,7 @@ export function MarginScreen() {
         visible={repayVisible}
         onClose={() => setRepayVisible(false)}
         title="直接还款"
-        subtitle={`当前融资负债 ${MARGIN_DEBT} CNY`}
+        subtitle={`当前融资负债 ${marginDebtText} CNY`}
       >
         <AmountInput
           value={repayAmount}

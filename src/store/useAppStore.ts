@@ -11,9 +11,6 @@ import { create } from 'zustand';
 import { persist, createJSONStorage } from 'zustand/middleware';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import type { MarketKey } from '../types/market';
-import { mockEnabled } from '../utils/mock';
-import { isAuditMode } from '../utils/audit';
-import { MOCK_ORDERS, MOCK_WITHDRAW_ORDERS, MOCK_DEPOSIT_ORDERS } from '../data/mockData';
 
 export interface UserState {
   logged: boolean;
@@ -211,27 +208,10 @@ export interface OrderItem {
  * ⚠️ 用户需求 7：**不再默认填写「张三」** —— 持卡人一律留空，由用户自己输入。
  *    （该常量目前无引用，`AccountCenterScreen` 用空数组兜底。）
  */
-export const DEFAULT_CARDS: BankCardItem[] = [
-  {
-    id: 'C1',
-    holder: '',
-    bank: '招商银行',
-    branch: '深圳分行 科技园支行',
-    cardNo: '6214 8300 1234 5678',
-    isDefault: true,
-  },
-];
+export const DEFAULT_CARDS: BankCardItem[] = [];
 
 /** 默认演示 USDT 地址 */
-export const DEFAULT_ADDRS: UsdtAddrItem[] = [
-  {
-    id: 'A1',
-    net: 'TRC20',
-    addr: 'TQn9Y2khEsLJW1ChVWFMSMeRDow5KcbLSE',
-    remark: '常用',
-    isDefault: true,
-  },
-];
+export const DEFAULT_ADDRS: UsdtAddrItem[] = [];
 
 /**
  * 默认订单列表 —— 用户需求 6：「我的订单」与资产页「当日订单」需要 mock 数据。
@@ -239,21 +219,9 @@ export const DEFAULT_ADDRS: UsdtAddrItem[] = [
  * ⚠️ 仅在 mock 开启时返回 mock 订单；审计模式（`?audit=1`）返回空数组，
  *    保持与原型 1:1（原型 `S.orders` 初始为空）。
  */
-export function defaultOrders(now = Date.now()): OrderItem[] {
-  if (!mockEnabled) return [];
-  return MOCK_ORDERS.map((o) => ({
-    id: o.id,
-    code: o.code,
-    name: o.name,
-    market: o.market as MarketKey,
-    side: o.side,
-    type: o.type,
-    price: o.price,
-    qty: o.qty,
-    amount: o.amount,
-    status: o.status,
-    createdAt: now - o.minutesAgo * 60_000,
-  }));
+export function defaultOrders(): OrderItem[] {
+  /** ⚠️ **纯后端** —— 订单只来自 `GET /trade/orders`，不预置任何演示订单 */
+  return [];
 }
 
 /**
@@ -261,26 +229,9 @@ export function defaultOrders(now = Date.now()): OrderItem[] {
  *
  * 三个状态：已取消 / 待审核 / 已到账
  */
-export function defaultWithdrawOrders(now = Date.now()): WithdrawOrderItem[] {
-  if (!mockEnabled) return [];
-  return MOCK_WITHDRAW_ORDERS.map((o) => ({
-    id: o.id,
-    currency: o.currency,
-    amount: o.amount,
-    fee: o.fee,
-    method: o.method,
-    network: o.network,
-    status: o.status,
-    createdAt: now - o.minutesAgo * 60_000,
-    /**
-     * ⚠️ 用户需求 2：已到账的提现单带「到账时间」
-     * —— 提现耗时 = 提交时间 + 到账耗时。
-     */
-    arrivedAt:
-      o.status === 'arrived' && o.arrivedAfterMinutes !== undefined
-        ? now - (o.minutesAgo - o.arrivedAfterMinutes) * 60_000
-        : undefined,
-  }));
+export function defaultWithdrawOrders(): WithdrawOrderItem[] {
+  /** ⚠️ **纯后端** —— 提现单只来自 `GET /fund/withdrawals` */
+  return [];
 }
 
 /**
@@ -288,22 +239,9 @@ export function defaultWithdrawOrders(now = Date.now()): WithdrawOrderItem[] {
  *
  * 两个状态：**审核中 / 已到账**
  */
-export function defaultDepositOrders(now = Date.now()): DepositOrderItem[] {
-  if (!mockEnabled) return [];
-  return MOCK_DEPOSIT_ORDERS.map((o) => ({
-    id: o.id,
-    currency: o.currency,
-    amount: o.amount,
-    fee: o.fee,
-    method: o.method,
-    network: o.network,
-    status: o.status,
-    createdAt: now - o.minutesAgo * 60_000,
-    arrivedAt:
-      o.status === 'arrived' && o.arrivedAfterMinutes !== undefined
-        ? now - (o.minutesAgo - o.arrivedAfterMinutes) * 60_000
-        : undefined,
-  }));
+export function defaultDepositOrders(): DepositOrderItem[] {
+  /** ⚠️ **纯后端** —— 充值单只来自 `GET /fund/deposits` */
+  return [];
 }
 
 export interface AppMessage {
@@ -322,46 +260,9 @@ export interface AppMessage {
  * 原型消息时间用相对偏移量（`Date.now()-36e5` 等），保证打开时显示
  * 「刚刚 / 1 小时前 / 昨天」这类合理时间戳。
  */
-export function defaultMessages(now = Date.now()): AppMessage[] {
-  /**
-   * ⚠️ **2026-11-12：生产环境不再预置原型演示消息**。
-   *
-   * 之前这里硬编码 4 条原型消息（开户进度提醒 / 行情权限升级 …）⇒
-   * 未登录时消息中心显示的是**编造的消息**。
-   * ⇒ 现在：只保留**后端**消息（`GET /user/messages`）；
-   *    审计模式（`?audit=1`）保留原型基线。
-   */
-  if (!isAuditMode()) return [];
-  return [
-    {
-      id: '1',
-      cat: 'trade',
-      title: '开户进度提醒',
-      body: '完成开户即可交易港美股，新人享 30 天免佣',
-      ts: now - 36e5,
-    },
-    {
-      id: '2',
-      cat: 'system',
-      title: '行情权限升级',
-      body: '港股 LV2 实时十档行情限时免费体验 7 天',
-      ts: now - 72e5,
-    },
-    {
-      id: '3',
-      cat: 'activity',
-      title: '新股认购季',
-      body: '本周 3 只港股新股招股中，0 手续费认购',
-      ts: now - 864e5,
-    },
-    {
-      id: '4',
-      cat: 'system',
-      title: '系统维护通知',
-      body: '10月27日 02:00-04:00 进行系统升级，期间暂停服务',
-      ts: now - 1728e5,
-    },
-  ];
+export function defaultMessages(): AppMessage[] {
+  /** ⚠️ **纯后端** —— 消息只来自 `GET /user/messages` */
+  return [];
 }
 
 export interface AppState {

@@ -22,7 +22,11 @@
         "ITSAppUsesNonExemptEncryption": false,
         "NSCameraUsageDescription": "拍摄转账凭证 / 身份证件照片，用于提交入金、开户等业务。",
         "NSPhotoLibraryUsageDescription": "从相册选择转账凭证 / 身份证件照片，用于提交入金、开户等业务。",
-        "NSPhotoLibraryAddUsageDescription": "将拍摄的凭证照片保存到相册，便于您留存。"
+        "NSPhotoLibraryAddUsageDescription": "将拍摄的凭证照片保存到相册，便于您留存。",
+        "NSAppTransportSecurity": {
+          "NSAllowsArbitraryLoads": true,
+          "NSAllowsLocalNetworking": true
+        }
       }
     },
     "android": {
@@ -44,6 +48,7 @@
     "plugins": [
       "expo-splash-screen",
       "expo-screen-orientation",
+      "./plugins/withAtts",
       [
         "expo-image-picker",
         {

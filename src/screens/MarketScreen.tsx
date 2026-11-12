@@ -39,7 +39,6 @@ import { ScalePressable } from '../components/press';
 import { IndexCard, StockRow, Ticker, DistributionChart, SectorRow, GridIcon } from '../components/market';
 import { ThinHScrollBar } from '../components/scrollbar';
 import { GradientText } from '../components/hero';
-import { TICKER_CODES } from '../data/quotes';
 import { useAppStore } from '../store/useAppStore';
 import { useMarketClock } from '../hooks/useLiveQuotes';
 import { useRemoteMarket, useRemoteIndices } from '../hooks/useRemoteData';
@@ -198,10 +197,10 @@ export function MarketScreen() {
   }, [backendIdx]);
 
   /**
-   * 跑马灯指数 —— 原型顺序：SH / SZ / CYB / KC50 / HSI / HSTECH / HSCEI / DJI / IXIC / SPX
+   * 跑马灯指数 —— **纯后端**。
    *
-   * ⚠️ **纯后端（2026-11-12）** —— 指数清单只来自 `GET /market/indices`。
-   *    后端没有的指数（如 `DJI`）**不再用静态补齐**（否则显示的是静态假价）。
+   * ⚠️ **2026-11-12：静态 `TICKER_CODES` 已删除** ——
+   *    指数清单只来自 `GET /market/indices`，顺序按后端返回顺序。
    */
   const tickerCodes = useMemo(() => {
     const backend = [
@@ -209,13 +208,7 @@ export function MarketScreen() {
       ...backendIdxByMkt.HK,
       ...backendIdxByMkt.US,
     ];
-    if (!backend.length) return [];
-    // 原型跑马灯固定顺序（去掉后端没有的，保留原型有的）
-    const seen = new Set(backend);
-    const ordered = TICKER_CODES.filter((c) => seen.has(c));
-    // 后端多出来的指数（000300 / HSI2611 / YM）追加在末尾
-    const extra = backend.filter((c) => !TICKER_CODES.includes(c));
-    return [...ordered, ...extra];
+    return backend;
   }, [backendIdxByMkt]);
 
   /** 指数卡列表（按市场分支）—— **纯后端** */

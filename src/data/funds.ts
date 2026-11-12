@@ -1,18 +1,10 @@
 /**
- * 资金 / 费率 / 订单 演示数据
+ * 资金 / 费率 —— **全部来自后端接口**。
  *
- * 与 `src/data/quotes.ts` 保持一致的口径：全部为演示数据，接入真实接口后整体替换。
+ * ⚠️ **2026-11-12：mock 已彻底删除** —— 本文件不再有任何写死的演示数据，
+ *    所有数值由 `src/api/remoteCache.ts` 在拉到后端数据后**原地写入**。
  */
 import type { MarketKey } from '../types/market';
-import { withMock } from '../utils/mock';
-import { isAuditMode } from '../utils/audit';
-import {
-  MOCK_ACTIVITIES,
-  MOCK_CUSTOMER_KB,
-  MOCK_FAQ_ENTRIES,
-  MOCK_HOLDINGS,
-  MOCK_FEE_SEED,
-} from './mockData';
 
 /* ------------------------------------------------------------------ *
  * 币种
@@ -21,12 +13,6 @@ import {
 export const CURRENCIES = ['CNY', 'HKD', 'USD'] as const;
 export type Currency = (typeof CURRENCIES)[number];
 
-/**
- * ⚠️ **审计模式**（`?audit=1`）—— 保留原型演示数据作为 1:1 比对基线。
- *
- * 正常运行时**一律以后端接口为准**（未登录 / 接口无数据 ⇒ 显示空状态）。
- */
-const AUDIT = isAuditMode();
 
 /** 币种与市场对应：CNY → A股，HKD → 港股，USD → 美股 */
 export const CURRENCY_MARKET: Record<Currency, MarketKey> = {
@@ -66,9 +52,7 @@ export const CURRENCY_MARKET: Record<Currency, MarketKey> = {
  *    未登录时后端 `/fund/wallet` 返回 401 ⇒ 页面上会显示**假的 2 万现金**。
  *    ⇒ 现在默认为 **0**（审计模式 `?audit=1` 保留原型基线）。
  */
-export const WALLET: Record<Currency, number> = AUDIT
-  ? { CNY: 20000, HKD: 25000, USD: 3000 }
-  : { CNY: 0, HKD: 0, USD: 0 };
+export const WALLET: Record<Currency, number> = { CNY: 0, HKD: 0, USD: 0 };
 
 /** 原型 `walCur()` —— USDT 复用 USD 钱包 */
 export const WALLET_CUR = (c: 'CNY' | 'HKD' | 'USD' | 'USDT'): Currency =>
@@ -110,16 +94,7 @@ export interface HoldingItem {
  *    未登录时后端 `/fund/positions` 返回 401 ⇒ 页面上显示的是**假的持仓组合**。
  *    ⇒ 现在默认为 **空数组**（审计模式 `?audit=1` 保留原型基线）。
  */
-export const HOLDINGS: HoldingItem[] = AUDIT
-  ? withMock(MOCK_HOLDINGS, [
-      { code: '600519', name: '贵州茅台', market: 'CN', qty: 10, cost: 1520 },
-      { code: '300750', name: '宁德时代', market: 'CN', qty: 100, cost: 352.8 },
-      { code: '00700', name: '腾讯控股', market: 'HK', qty: 200, cost: 520.4 },
-      { code: '01810', name: '小米集团-W', market: 'HK', qty: 2000, cost: 38.6 },
-      { code: 'NVDA', name: '英伟达', market: 'US', qty: 50, cost: 142.3 },
-      { code: 'TSLA', name: '特斯拉', market: 'US', qty: 20, cost: 398.5 },
-    ])
-  : [];
+export const HOLDINGS: HoldingItem[] = [];
 
 /**
  * 钱包总额（换算到目标币种）—— 原型 `walTotal()`
@@ -276,9 +251,14 @@ export type ExchangeCurrency = (typeof EXCHANGE_CURRENCIES)[number];
 export const SUB_ACCOUNTS = ['证券账户', '融资账户', '期权账户'] as const;
 export type SubAccount = (typeof SUB_ACCOUNTS)[number];
 
-/** 原型 `const ACC={证券账户:25000,融资账户:0,期权账户:0}` */
+/**
+ * ⚠️ **2026-11-12：已删除假的子账户余额**。
+ *
+ * 之前写死 `证券账户: 25000` ⇒ 未登录时页面上会显示**根本不存在的 2.5 万余额**。
+ * ⇒ 子账户余额应来自后端 `GET /fund/accounts`（若有）；未接入前一律为 0。
+ */
 export const SUB_ACCOUNT_BALANCE: Record<SubAccount, number> = {
-  证券账户: 25000,
+  证券账户: 0,
   融资账户: 0,
   期权账户: 0,
 };
@@ -497,14 +477,7 @@ export interface FeeSeedRow {
   day: number;
 }
 
-export const FEE_SEED: FeeSeedRow[] = withMock(MOCK_FEE_SEED, [
-  { id: 'demo0', t: '买入', name: '贵州茅台', code: '600519', p: 1450.2, n: 10, day: 3.2 },
-  { id: 'demo1', t: '卖出', name: '宁德时代', code: '300750', p: 395.4, n: 100, day: 2.1 },
-  { id: 'demo2', t: '买入', name: '腾讯控股', code: '00700', p: 598.5, n: 200, day: 2.6 },
-  { id: 'demo3', t: '卖出', name: '小米集团-W', code: '01810', p: 51.8, n: 1000, day: 1.4 },
-  { id: 'demo4', t: '买入', name: '英伟达', code: 'NVDA', p: 182.4, n: 50, day: 1.8 },
-  { id: 'demo5', t: '卖出', name: '特斯拉', code: 'TSLA', p: 452.1, n: 10, day: 0.7 },
-]);
+export const FEE_SEED: FeeSeedRow[] = [];
 
 /** 原型 `hms(ts)` —— `HH:mm:ss` */
 export function hms(ts: number): string {
@@ -535,70 +508,15 @@ export interface ActivityItem {
   joined: boolean;
 }
 
-export const ACTIVITIES: ActivityItem[] = withMock(MOCK_ACTIVITIES, [
-  {
-    id: 'a1',
-    title: '新人开户礼',
-    desc: '开户即领 30 天港美股免佣卡 + 港股 LV2 行情',
-    deadline: '长期有效',
-    colors: ['#FF8A3D', '#FF5A3C'],
-    joined: false,
-  },
-  {
-    id: 'a2',
-    title: '入金送股票',
-    desc: '首次入金满 1 万港元，送腾讯控股 1 股',
-    deadline: '11-30 截止',
-    colors: ['#C08A2A', '#F1D184'],
-    joined: false,
-  },
-  {
-    id: 'a3',
-    title: '新股打新季',
-    /**
-     * ⚠️ 金标页 `组件/功能页/67_活动中心.html` 写的是「**申购**港股新股 0 手续费」，
-     *    而 `index.html` 的 `ACTS` 写的是「认购港股新股 0 手续费，融资认购低息」。
-     *    审计以**金标页**为准（原型 `index.html` 里 `acRender` 被重复定义，
-     *    活动版与资产账户版互相覆盖，行为不可靠）。
-     */
-    desc: '申购港股新股 0 手续费',
-    deadline: '10-31 截止',
-    colors: ['#2F6BFF', '#36D1FF'],
-    joined: false,
-  },
-  {
-    id: 'a4',
-    title: '交易大赛',
-    desc: '收益排行前 100 名瓜分 10 万奖金池',
-    deadline: '11-15 截止',
-    colors: ['#6A4BFF', '#C38BFF'],
-    joined: false,
-  },
-]);
+export const ACTIVITIES: ActivityItem[] = [];
 
 /* ------------------------------------------------------------------ *
  * 在线客服：快捷问题与智能回复
  * ------------------------------------------------------------------ */
 
-export const QUICK_QUESTIONS = [
-  '如何开户',
-  '怎么入金',
-  '交易时间',
-  '手续费',
-  '新股申购',
-  '忘记密码',
-];
+export const QUICK_QUESTIONS: string[] = [];
 
-export const FAQ_ENTRIES: { q: string; a: string }[] = withMock(MOCK_FAQ_ENTRIES, [
-  { q: '如何开户？', a: '在「开户」页点击立即开户，按指引填写身份信息、上传证件并完成风险测评，最快 3 分钟提交。' },
-  { q: '入金需要多久到账？', a: '工作日银行转账通常 1~2 小时到账，非工作日顺延。' },
-  { q: '港股交易时间是什么？', a: '上午 9:30-12:00，下午 13:00-16:00，另有开市前竞价及收市竞价时段。' },
-  { q: '美股可以盘前盘后交易吗？', a: '支持，盘前 4:00-9:30、盘后 16:00-20:00（美东时间）。' },
-  { q: '手续费如何收取？', a: '港股佣金 0.03%（最低 3 港元），美股 0.0049 美元/股（最低 0.99 美元）。' },
-  { q: '如何认购新股？', a: '进入「市场 → 新股IPO」，选择可认购新股，输入手数并选择现金或融资认购。' },
-  { q: '什么是融资融券？', a: '以账户资产作担保向券商借入资金买入证券（融资）或借入证券卖出（融券），可放大收益也会放大风险。' },
-  { q: '忘记登录密码怎么办？', a: '在登录页点击忘记密码，通过手机验证码重置。' },
-]);
+export const FAQ_ENTRIES: { q: string; a: string }[] = [];
 
 /**
  * 智能客服回复（按关键字匹配）—— 严格对齐原型 `index.html:1916` 的 `KB`
@@ -618,45 +536,15 @@ export const FAQ_ENTRIES: { q: string; a: string }[] = withMock(MOCK_FAQ_ENTRIES
  * —— 即按 `开户 / 入金 / 时间 / 手续费 / 密码 / 新股` 的**包含关系**依次命中，
  * 第一个命中的键生效；未命中时返回兜底文案。
  */
-export const CUSTOMER_KB: { key: string; reply: string }[] = withMock(MOCK_CUSTOMER_KB, [
-  {
-    key: '开户',
-    reply:
-      '在「开户」页点击立即开户，准备好身份证，按指引填写信息、上传证件并完成风险测评，最快 3 分钟提交。',
-  },
-  {
-    key: '入金',
-    reply:
-      '可在「我的 → 资金存入」查看收款账户，支持港币、美元、人民币，工作日约 1~2 小时到账。',
-  },
-  {
-    key: '时间',
-    reply:
-      '港股 9:30-12:00、13:00-16:00；美股 21:30-04:00（夏令时提前 1 小时）；A股 9:30-11:30、13:00-15:00。',
-  },
-  {
-    key: '手续费',
-    reply:
-      '港股佣金 0.03%（最低 3 港元），美股 0.0049 美元/股（最低 0.99 美元），新开户享 30 天免佣。',
-  },
-  {
-    key: '密码',
-    reply: '可在登录页点击「忘记密码」，通过手机验证码重置。',
-  },
-  {
-    key: '新股',
-    reply: '进入「市场 → 新股IPO」选择可认购新股，支持现金和融资认购。',
-  },
-]);
+export const CUSTOMER_KB: { key: string; reply: string }[] = [];
 
-/** 原型 `chatSend` 未命中任何关键词时的兜底文案 */
-export const CUSTOMER_FALLBACK = '已记录您的问题，人工客服将在 3 分钟内接入，请稍候～';
-
-/** 智能客服回复（按关键字匹配） */
-export function botReply(question: string): string {
-  const kw = question.trim();
-  if (!kw) return '请输入您的问题，或点击下方快捷问题。';
-  const hit = CUSTOMER_KB.find((k) => kw.includes(k.key));
-  return hit ? hit.reply : CUSTOMER_FALLBACK;
-}
+/**
+ * ⚠️ **2026-11-12：已删除本地关键词匹配客服 `botReply()`**。
+ *
+ * 之前内置了一份「开户 / 入金 / 时间 / 手续费 / 密码 / 新股」的关键词表，
+ * ⇒ 用户问什么都能得到一段**本地编造的**回答，无法判断后端客服接口是否正常。
+ *
+ * ⇒ 现在智能客服**只走后端接口**（见 `CustomerServiceScreen`），
+ *    后端不可用时显示**明确的错误提示**，不冒充客服回答。
+ */
 

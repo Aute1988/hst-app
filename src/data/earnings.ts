@@ -1,11 +1,13 @@
 /**
- * 财报日历 / 财报前瞻数据
+ * 财报日历 / 财报前瞻 —— **全部来自后端接口**。
  *
  * 来源：原型 `组件/市场/13_港股·财报日历.html`、`组件/资讯/22_财报前瞻卡.html`
+ *
+ * ⚠️ **2026-11-12：mock 已彻底删除** —— 后端接口
+ *   `GET /news/earnings-preview` / `GET /news/earnings-calendar`
+ *   是唯一数据源；此处只保留**空占位**（供类型 / 引用兼容）。
  */
-import { 谷歌, 微软 } from '../icons/generated';
-import { withMock } from '../utils/mock';
-import { MOCK_EARNINGS_LIST } from './mockData';
+import type React from 'react';
 
 export interface EarningsItem {
   /** 代码 */
@@ -26,36 +28,17 @@ export interface EarningsItem {
   logoText?: string;
 }
 
-/** 财报前瞻（头部大卡） */
+/** 财报前瞻（头部大卡）—— ⚠️ 空占位，实际值来自后端 */
 export const EARNINGS_PREVIEW: EarningsItem = {
-  code: 'GOOGL',
-  name: '谷歌A',
-  when: '10-28 盘后发布',
-  rev: 24.92,
-  profit: 6.73,
-  preview: '华尔街预计谷歌Q3营收增逾20%！AI资本开支及回报成焦点？',
-  logo: 谷歌,
+  code: '',
+  name: '',
+  when: '',
+  rev: 0,
+  profit: 0,
+  preview: '',
+  logo: undefined,
+  logoText: '',
 };
 
-/** 财报日历列表 */
-export const EARNINGS_LIST: EarningsItem[] = withMock<EarningsItem>(
-  MOCK_EARNINGS_LIST as EarningsItem[],
-  [
-  EARNINGS_PREVIEW,
-  {
-    code: 'MSFT',
-    name: '微软',
-    when: '10-28 盘后发布',
-    rev: 16.8,
-    profit: 26.38,
-    logo: 微软,
-  },
-  {
-    code: 'KLAC',
-    name: '科磊',
-    when: '10-28 盘后发布',
-    rev: 25.81,
-    profit: 36.36,
-    logoText: 'KLA',
-  },
-]);
+/** 财报日历列表 —— ⚠️ 空占位，实际值来自后端 */
+export const EARNINGS_LIST: EarningsItem[] = [];

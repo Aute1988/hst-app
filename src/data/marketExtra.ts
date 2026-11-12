@@ -2,15 +2,6 @@
  * 资金流向 / 大宗交易 / 盘前盘后 / 两融 / 战略配售 演示数据
  */
 import type { MarketKey } from '../types/market';
-import { withMock } from '../utils/mock';
-import {
-  MOCK_BLOCK_TRADES,
-  MOCK_POST_MARKET,
-  MOCK_PRE_MARKET,
-  MOCK_MARGIN_TARGETS,
-  MOCK_SHORT_POOL,
-  MOCK_PLACEMENTS,
-} from './mockData';
 
 /* ------------------------------------------------------------------ *
  * 大盘资金流向
@@ -190,22 +181,7 @@ export interface BlockTradeItem {
   amount: number;
 }
 
-export const BLOCK_TRADES: BlockTradeItem[] = withMock(MOCK_BLOCK_TRADES, [
-  { code: '300750', buyer: '中信证券总部', price: 349.72, premium: -10.01, amount: 6.48 },
-  { code: '600519', buyer: '华泰证券上海', price: 1412.79, premium: -3.13, amount: 5.28 },
-  { code: '601318', buyer: '中信证券总部', price: 60.57, premium: 4.89, amount: 0.57 },
-  { code: '00700', buyer: '华泰证券上海', price: 608.19, premium: -0.65, amount: 1.33 },
-  { code: '09988', buyer: '机构专用', price: 161.33, premium: -4.22, amount: 6.86 },
-  { code: '03690', buyer: '机构专用', price: 107.11, premium: 4.11, amount: 7.18 },
-  { code: '01810', buyer: '国泰君安深圳', price: 53.94, premium: 3.08, amount: 2.27 },
-  { code: '09992', buyer: '机构专用', price: 258.83, premium: 4.0, amount: 3.28 },
-  { code: '00388', buyer: '机构专用', price: 395.62, premium: -7.28, amount: 2.02 },
-  { code: 'AAPL', buyer: '机构专用', price: 259.67, premium: -1.2, amount: 3.16 },
-  { code: 'NVDA', buyer: '中信证券总部', price: 195.47, premium: 4.94, amount: 1.32 },
-  { code: 'TSLA', buyer: '中信证券总部', price: 422.11, premium: -5.99, amount: 9.1 },
-  { code: 'MSFT', buyer: '国泰君安深圳', price: 520.4, premium: -0.03, amount: 8.5 },
-  { code: 'GOOGL', buyer: '机构专用', price: 274.06, premium: 5.44, amount: 8.74 },
-]);
+export const BLOCK_TRADES: BlockTradeItem[] = [];
 
 /* ------------------------------------------------------------------ *
  * 盘前盘后榜（美股）
@@ -221,21 +197,9 @@ export interface PrePostItem {
   closePrice: number;
 }
 
-export const PRE_MARKET: PrePostItem[] = withMock(MOCK_PRE_MARKET, [
-  { code: 'AAPL', prePrice: 265.9, prePct: 1.17, closePrice: 262.82 },
-  { code: 'TSLA', prePrice: 451.66, prePct: 0.6, closePrice: 448.98 },
-  { code: 'NVDA', prePrice: 186.94, prePct: 0.36, closePrice: 186.26 },
-  { code: 'MSFT', prePrice: 521.36, prePct: 0.16, closePrice: 520.54 },
-  { code: 'GOOGL', prePrice: 253.6, prePct: -2.43, closePrice: 259.92 },
-]);
+export const PRE_MARKET: PrePostItem[] = [];
 
-export const POST_MARKET: PrePostItem[] = withMock(MOCK_POST_MARKET, [
-  { code: 'AAPL', prePrice: 263.44, prePct: 0.24, closePrice: 262.82 },
-  { code: 'TSLA', prePrice: 444.2, prePct: -1.07, closePrice: 448.98 },
-  { code: 'NVDA', prePrice: 187.65, prePct: 0.75, closePrice: 186.26 },
-  { code: 'MSFT', prePrice: 519.88, prePct: -0.13, closePrice: 520.54 },
-  { code: 'GOOGL', prePrice: 261.04, prePct: 0.43, closePrice: 259.92 },
-]);
+export const POST_MARKET: PrePostItem[] = [];
 
 /* ------------------------------------------------------------------ *
  * 融资融券（仅 A股）
@@ -247,21 +211,10 @@ export interface MarginTarget {
   ratio: number;
 }
 
-export const MARGIN_TARGETS: MarginTarget[] = withMock(MOCK_MARGIN_TARGETS, [
-  { code: '300750', ratio: 60 },
-  { code: '600519', ratio: 60 },
-  { code: '601318', ratio: 30 },
-]);
+export const MARGIN_TARGETS: MarginTarget[] = [];
 
 /** 融券池（演示） */
-export const SHORT_POOL: { code: string; lendQty: number; fee: number }[] = withMock(
-  MOCK_SHORT_POOL,
-  [
-    { code: '600519', lendQty: 12000, fee: 0.32 },
-    { code: '601318', lendQty: 88000, fee: 0.18 },
-    { code: '300750', lendQty: 0, fee: 0 },
-  ],
-);
+export const SHORT_POOL: { code: string; lendQty: number; fee: number }[] = [];
 
 /** 两融规则说明 */
 export const MARGIN_RULES = [
@@ -294,49 +247,4 @@ export interface PlacementItem {
   subscribed: boolean;
 }
 
-export const PLACEMENTS: PlacementItem[] = withMock(MOCK_PLACEMENTS, [
-  {
-    code: '90001',
-    name: '星海智能 基石配售',
-    market: 'HK',
-    price: 32.8,
-    winRate: 12.5,
-    total: '5,000万股',
-    progress: 72,
-    deadline: '10-28',
-    subscribed: false,
-  },
-  {
-    code: '688921',
-    name: '芯源微电 战略配售',
-    market: 'CN',
-    price: 21.0,
-    winRate: 8.36,
-    total: '3,600万股',
-    progress: 45,
-    deadline: '10-30',
-    subscribed: false,
-  },
-  {
-    code: '90002',
-    name: '安和医疗 锚定配售',
-    market: 'HK',
-    price: 18.6,
-    winRate: 3.18,
-    total: '8,800万股',
-    progress: 91,
-    deadline: '10-29',
-    subscribed: false,
-  },
-  {
-    code: '301301',
-    name: '华东新材 定增配售',
-    market: 'CN',
-    price: 15.32,
-    winRate: 21.4,
-    total: '2.6亿股',
-    progress: 33,
-    deadline: '11-02',
-    subscribed: false,
-  },
-]);
+export const PLACEMENTS: PlacementItem[] = [];

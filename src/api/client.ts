@@ -378,10 +378,34 @@ export async function request<T>(
         }
       }
     }
-    const msg =
-      (e as Error)?.name === 'AbortError'
-        ? '请求超时，请稍后重试'
-        : '网络异常，请检查网络连接';
+    /**
+     * ⚠️ **连接层失败** —— 区分「超时」「明文被系统拦截」「连不上」。
+     *
+     * 联调阶段最常见的坑：
+     *   - **iOS**：`NSAllowsArbitraryLoads = false` ⇒ 系统直接拦掉明文 HTTP
+     *     ⇒ RN 侧只看到 `TypeError: Network request failed`，看不出原因；
+     *   - **Android**：`usesCleartextTraffic = false` ⇒ 同上。
+     *
+     * ⇒ 这里把原始错误**带进提示**，让联调能一眼定位。
+     */
+    const raw = (e as Error)?.message ?? '';
+    const isTimeout = (e as Error)?.name === 'AbortError';
+    /**
+     * ⚠️ **iOS ATS / Android 明文拦截** 的特征：
+     *   `TypeError: Network request failed`（RN fetch 的统一文案）
+     *   且**请求根本没到达服务器**（无 requestId）。
+     */
+    const blocked =
+      !isTimeout &&
+      /Network request failed|NetworkError|failed to fetch|Load failed/i.test(raw);
+
+    const msg = isTimeout
+      ? '请求超时，请稍后重试'
+      : blocked
+        ? '无法连接服务器（可能被系统拦截明文 HTTP，请检查网络或 ATS/cleartext 配置）'
+        : raw
+          ? `网络异常：${raw}`
+          : '网络异常，请检查网络连接';
     throw new ApiError(-1, msg);
   }
   clearTimeout(timer);

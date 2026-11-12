@@ -47,6 +47,7 @@ import { useAppStore } from '../store/useAppStore';
 import { fx, fmtMoney, fmtPercent } from '../utils/format';
 import { permOk, permDeniedText } from '../utils/tradePerm';
 import { useLiveQuote } from '../hooks/useLiveQuotes';
+import { useRemoteOrderBook } from '../hooks/useRemoteData';
 import { isAuditMode } from '../utils/audit';
 import * as api from '../api';
 import type { ApiOrderCalc, ApiTradeRule } from '../api/types';
@@ -257,24 +258,31 @@ export function TradeScreen() {
   const ccy = mk === 'CN' ? 'CNY' : mk === 'HK' ? 'HKD' : 'USD';
   const sideColor = side === 'buy' ? up : down;
 
-  /** 十档盘口（原型：买1 卖1 买2 卖2 …） */
+  /**
+   * 十档盘口 —— **纯后端**（`GET /market/orderbook/{code}`）。
+   *
+   * ⚠️ **2026-11-12：已删除伪造盘口** ——
+   *    之前用 `livePrice * (0.995 / 0.99 / …)` 与写死的量
+   *    （`[60, 92, 86, 44, 24]`）**凭空捏造**十档买卖盘，
+   *    页面上显示的是**根本不存在的挂单**。
+   * ⇒ 现在只显示后端返回的真实档位；后端没返回就**不显示盘口区块**。
+   */
+  const { bids: bookBids, asks: bookAsks } = useRemoteOrderBook(code);
   const book = useMemo(() => {
-    if (!q) return [];
-    const p = livePrice;
-    const bids = [0.995, 0.99, 0.985, 0.98, 0.975].map((r, i) => ({
+    const bids = bookBids.map((b, i) => ({
       label: `买${i + 1}`,
-      price: p * r,
-      vol: [60, 92, 86, 44, 24][i],
+      price: b.price,
+      vol: b.volume,
       dir: 'bid' as const,
     }));
-    const asks = [1, 1.005, 1.01, 1.015, 1.02].map((r, i) => ({
+    const asks = bookAsks.map((a, i) => ({
       label: `卖${i + 1}`,
-      price: p * r,
-      vol: [75, 25, 43, 85, 92][i],
+      price: a.price,
+      vol: a.volume,
       dir: 'ask' as const,
     }));
     return bids.flatMap((b, i) => [b, asks[i]]);
-  }, [q, livePrice]);
+  }, [bookBids, bookAsks]);
 
   /** 提交（原型 `tsSubmit`） */
   const submit = async () => {

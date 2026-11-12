@@ -103,7 +103,7 @@ import { useTheme } from '../theme/ThemeContext';
 import { cardShadowCss, glowShadowCss } from '../theme/shadows';
 import { NavBar, SecTitle } from '../components/ui';
 import { findQuote } from '../data/quotes';
-import { type Constituent } from '../data/indexConstituents';
+import { type Constituent } from '../api/market';
 import { useAppStore } from '../store/useAppStore';
 import { useWatchToggle } from '../hooks/useWatchToggle';
 import { fx, sign, fmtPercent, fmtVolume, fmtCompact } from '../utils/format';
@@ -945,8 +945,7 @@ export function DetailScreen() {
    */
   const [remoteConstituents, setRemoteConstituents] = useState<
     { name: string; code: string; p: number; c: number; w: number }[] | null
-  >(null);
-  useEffect(() => {
+  >(null);  useEffect(() => {
     if (isAuditMode()) return;
     if (!q?.idx) return;
     let alive = true;
@@ -965,9 +964,8 @@ export function DetailScreen() {
     };
   }, [code, q?.idx]);
 
-  /** 后端优先，回退静态 */
+  /** 指数成分股 —— **纯后端**（`GET /market/indices/{code}/constituents`） */
   const allConstituents = useMemo<Constituent[]>(
-    // ⚠️ 纯后端（2026-11-12）：不再回退静态 INDEX_CONSTITUENTS
     () => remoteConstituents ?? [],
     [remoteConstituents],
   );
