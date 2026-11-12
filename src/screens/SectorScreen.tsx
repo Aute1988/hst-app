@@ -42,7 +42,7 @@ import { NavBar } from '../components/ui';
 import { HeroCard } from '../components/hero';
 import { FCard } from '../components/forms';
 import { TblHead, TblRow, TblText, TblNum, TblBold } from '../components/table';
-import { SECTOR_DEFS, buildSectorDetail, type SectorDef } from '../data/features';
+import { type SectorDef } from '../data/features';
 import { fmtPercent } from '../utils/format';
 import { isAuditMode } from '../utils/audit';
 import * as api from '../api';
@@ -82,8 +82,11 @@ export function SectorScreen() {
     };
   }, []);
 
-  /** 后端有数据 ⇒ 用后端；否则用静态 */
-  const sectors = remoteSectors.length ? remoteSectors : SECTOR_DEFS;
+  /**
+   * ⚠️ **纯后端数据**（2026-11-12）—— 不再回退静态 `SECTOR_DEFS`。
+   * 后端 `/market/sectors` 实测返回 11 个真实板块。
+   */
+  const sectors = remoteSectors;
 
   if (open) {
     return <SectorDetail sector={open} onBack={() => setOpen(null)} />;
@@ -170,12 +173,15 @@ function SectorDetail({
     };
   }, [sector.name]);
 
-  /** 后端优先，回退静态 */
-  const fallback = buildSectorDetail(sector);
-  const upCount = detail?.up ?? fallback.up;
-  const downCount = detail?.down ?? fallback.down;
-  const inflow = detail?.inflow ?? fallback.inflow;
-  const stocks = detail?.stocks?.length ? detail.stocks : fallback.stocks;
+  /**
+   * ⚠️ **纯后端（2026-11-12）** —— 不再回退 `buildSectorDetail()`。
+   *
+   * 之前回退的是 `rng()` 伪随机生成的**假成分股 / 假上涨家数 / 假净流入**。
+   */
+  const upCount = detail?.up ?? 0;
+  const downCount = detail?.down ?? 0;
+  const inflow = detail?.inflow ?? '+0.0亿';
+  const stocks = detail?.stocks ?? [];
   const sectorChange = detail?.change ?? sector.change;
 
   /** 表格列（原型 `--cols: 1.6fr 1fr 1fr`） */

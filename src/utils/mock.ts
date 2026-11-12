@@ -27,7 +27,12 @@
  * ```
  */
 
-/** 读取 URL 上的 mock 开关（`?mock=0` 关闭，`?mock=1` 打开） */
+/**
+ * 读取 URL 上的 mock 开关（`?mock=0` 关闭，`?mock=1` 打开）
+ *
+ * ⚠️ **默认 `false`** —— mock 数据只在**显式**要求时才参与渲染
+ *    （见下方 `mockEnabled` 的说明）。
+ */
 function readMockFromUrl(): boolean {
   try {
     if (typeof location !== 'undefined') {
@@ -39,7 +44,7 @@ function readMockFromUrl(): boolean {
   } catch {
     /* 非 Web 环境 */
   }
-  return true;
+  return false;
 }
 
 /**
@@ -47,10 +52,26 @@ function readMockFromUrl(): boolean {
  *
  * ⚠️ 审计模式（`?audit=1`）下**强制关闭**，
  *    保证「原型 ↔ RN」比对始终以 1:1 基线为准。
+ *
+ * ⚠️ **2026-11-12 改为「默认关闭」**。
+ *
+ *    之前默认开启 ⇒ `src/data/mockData.ts` 里 12 只**后端不存在的假标的**
+ *    （工商银行 / 中信证券 / 格力电器 / 伊利股份 / 海康威视 / 中国中免 /
+ *      东方财富 / 中国移动 / 中国神华 / 安踏体育 / 小米集团-W / 比亚迪）
+ *    会泄漏到市场页 / 交易大厅 / 榜单 / 自选 / 我的资产 等 6 个页面，
+ *    用户看到的不是后端真实数据。
+ *
+ *    ⇒ 默认**关闭**（纯后端数据）；需要演示数据时显式加 `?mock=1`。
  */
 export const mockEnabled: boolean = (() => {
   try {
-    if (typeof location !== 'undefined' && /[?&]audit=1/.test(location.search)) return false;
+    if (typeof location !== 'undefined') {
+      /**
+       * ⚠️ 必须**先判 audit**：审计模式要「强制关闭」，
+       *    不能被 `?mock=1` 覆盖（否则审计基线失真）。
+       */
+      if (/[?&]audit=1/.test(location.search)) return false;
+    }
   } catch {
     /* 非 Web 环境 */
   }

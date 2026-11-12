@@ -19,9 +19,8 @@
  *   - 价格变化时 `useFlash` 播放 `.flash { animation: fl .6s }` 等价动画
  */
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
-import { QUOTES, findQuote, ALL_QUOTES } from '../data/quotes';
+import { QUOTES, findQuote } from '../data/quotes';
 import { direction } from '../utils/format';
-import { isAuditFrozen } from '../utils/audit';
 import type { Quote } from '../types/market';
 
 /** 实时价格表（覆盖静态 QUOTES.p） */
@@ -35,6 +34,114 @@ let timer: ReturnType<typeof setInterval> | null = null;
 
 /** 是否开启实时刷新（对应原型 `REFRESH` 偏好开关） */
 let refreshEnabled = true;
+
+/**
+ * ⚠️ **真实行情轮询器**（2026-11-12 新增）。
+ *
+ * ## 为什么需要
+ *
+ * 之前页面上的价格跳动是 `tick()` 里的 **`Math.random()` 假跳动** ——
+ * 用户看到的「实时价格」其实是**随机数**，不是后端数据。
+ *
+ * ⇒ 现在：由 `setRemoteQuoteFetcher()` 注入真实的后端行情拉取函数，
+ *    每 `REMOTE_POLL_MS`（8 秒）拉一次，写入 `prices` 并 `emit()`。
+ *
+ * ⚠️ **审计模式**下不轮询（见 `isAuditFrozen()`），
+ *    保持原型 1:1 比对基线。
+ */
+
+/** 注入的真实行情拉取函数（由 App 启动时设置） */
+type RemoteFetcher = (mkt: 'CN' | 'HK' | 'US') => Promise<
+  { code: string; p: number }[]
+>;
+
+let remoteFetcher: RemoteFetcher | null = null;
+/** 轮询的市场 */
+let pollMarket: 'CN' | 'HK' | 'US' = 'CN';
+/** 远程轮询定时器 */
+let remoteTimer: ReturnType<typeof setInterval> | null = null;
+/** 是否已标记「价格在等后端」 */
+let awaitingRemote = false;
+
+/**
+ * 注入真实行情拉取函数。
+ *
+ * @param fetcher 拉取函数；传 `null` 则退回本地随机跳动
+ * @param getMarket 取当前市场（用于只轮询可见市场）
+ */
+export function setRemoteQuoteFetcher(
+  fetcher: RemoteFetcher | null,
+  getMarket?: () => 'CN' | 'HK' | 'US',
+): void {
+  remoteFetcher = fetcher;
+  if (getMarket) {
+    pollMarket = getMarket();
+  }
+}
+
+/** 设置轮询的市场 */
+export function setPollMarket(mkt: 'CN' | 'HK' | 'US'): void {
+  pollMarket = mkt;
+}
+
+/** 远程轮询间隔（毫秒） */
+export const REMOTE_POLL_MS = 8000;
+
+/**
+ * 立即拉一次真实行情。
+ *
+ * ⚠️ 拉到后会把 `awaitingRemote` 置 `true` ⇒
+ *    本地 `tick()` **不再随机改动价格**（避免覆盖真实值）。
+ */
+export async function refreshRemoteQuotes(): Promise<void> {
+  if (!remoteFetcher) return;
+  try {
+    const list = await remoteFetcher(pollMarket);
+    if (!list?.length) return;
+    for (const q of list) {
+      if (!q?.code || !Number.isFinite(q.p)) continue;
+      prices[q.code] = q.p;
+    }
+    awaitingRemote = true;
+    emit();
+  } catch {
+    /* 网络失败：保留上一次的价格 */
+  }
+}
+
+/** 启动远程轮询 */
+export function startRemotePolling(): void {
+  if (remoteTimer) return;
+  void refreshRemoteQuotes();
+  remoteTimer = setInterval(() => {
+    void refreshRemoteQuotes();
+  }, REMOTE_POLL_MS);
+}
+
+/** 停止远程轮询 */
+export function stopRemotePolling(): void {
+  if (remoteTimer) clearInterval(remoteTimer);
+  remoteTimer = null;
+}
+
+/**
+ * 是否已经拿到过后端真实价格。
+ *
+ * ⚠️ 未拿到之前，本地 `tick()` 照常随机跳动（避免页面数字全 0）；
+ *    拿到之后**完全交给后端**。
+ */
+export function hasRemotePrices(): boolean {
+  return awaitingRemote;
+}
+
+/**
+ * 标记「已拿到后端真实价格」⇒ 本地随机跳动**停用**。
+ *
+ * ⚠️ 供 `src/api/remoteCache.ts` 的 `applyRemoteQuotes()` 调用。
+ */
+export function markRemotePricesReady(): void {
+  awaitingRemote = true;
+}
 
 function emit() {
   version += 1;
@@ -53,34 +160,49 @@ function getVersion() {
   return version;
 }
 
-/** 执行一次行情跳动 */
-function tick() {
-  if (!refreshEnabled) return;
-  /**
-   * ⚠️ 审计冻结开关 —— 见 `src/utils/audit.ts`。
-   *    审计时原型与 RN 两边都在随机跳动行情（`Math.random()`），
-   *    价格文本必然对不上，故审计期间统一冻结为静态价。
-   */
-  if (isAuditFrozen()) return;
+/**
+ * 写入单个标的的实时价格（并通知订阅者重渲染）。
+ *
+ * ⚠️ 供 `src/api/remoteCache.ts` 在写入静态行情表时同步调用 ——
+ *    否则页面显示的还是旧价格（价格表 `prices` 优先级高于静态表）。
+ */
+export function setLivePrice(code: string, p: number): void {
+  if (!code || !Number.isFinite(p)) return;
+  if (prices[code] === p) return;
+  prices[code] = p;
+  emit();
+}
+
+/**
+ * 批量写入实时价格。
+ */
+export function setLivePrices(map: Record<string, number>): void {
   let changed = false;
-  /**
-   * ⚠️ 遍历「主行情表 + 板块成分股表」：
-   *   行业板块详情页的成分股不在 `QUOTES` 里（见 `src/data/sectorStocks.ts`），
-   *   若不纳入 tick，其价格将永远静止。
-   */
-  Object.keys(ALL_QUOTES).forEach((code) => {
-    const x = ALL_QUOTES[code];
-    if (!x.live) return;
-    if (Math.random() < 0.45) return;
-    const base = prices[code] ?? x.p;
-    const vol = x.vol ?? 0.0006;
-    const next = Number((base * (1 + (Math.random() - 0.495) * vol)).toFixed(x.d));
-    if (next !== base) {
-      prices[code] = next;
-      changed = true;
-    }
-  });
+  for (const [code, p] of Object.entries(map)) {
+    if (!code || !Number.isFinite(p)) continue;
+    if (prices[code] === p) continue;
+    prices[code] = p;
+    changed = true;
+  }
   if (changed) emit();
+}
+
+/**
+ * 执行一次行情跳动。
+ *
+ * ⚠️ **2026-11-12：本地随机跳动已彻底移除**。
+ *
+ * 之前的实现用 `Math.random()` 改写价格 ⇒
+ * 页面上显示的「实时价格」是**随机数**（还会覆盖后端真实价）。
+ *
+ * ⇒ 现在：**价格只能来自后端**（8 秒轮询 `/market/quotes`）。
+ *    后端还没回来时显示静态基线价（原型基线），不再随机抖动。
+ *
+ * ⚠️ 保留本函数是为了兼容 `setInterval(tick, 1500)` 的调用点 ——
+ *    定时器还在跑（`ensureTimer`），但**不做任何事**。
+ */
+function tick() {
+  /* 行情刷新完全交给后端轮询 —— 此处不做任何本地改价 */
 }
 
 function ensureTimer() {
@@ -202,4 +324,27 @@ export function useLivePriceMap(codes: string[]): Record<string, number> {
     return map;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [codes, v])();
+}
+
+/**
+ * ⚠️ **行情版本号**（2026-11-12 新增）。
+ *
+ * ## 为什么需要
+ *
+ * `applyRemoteQuotes()`（`src/api/remoteCache.ts`）会**原地改写**
+ * `QUOTES` / `ALL_QUOTES`（后端真实价覆盖静态假价）。
+ *
+ * 但组件里的 `useMemo` 若只依赖 `[cur]` / `[keyword]` 等**不随行情变化**的量，
+ * ⇒ 后端数据到达后 **memo 不会重算** ⇒ 页面仍显示**静态假价**
+ * （实测「我的资产」页茅台显示 `1458.37`，而后端真实价是 `1439.00`）。
+ *
+ * ⇒ 把本 Hook 返回的版本号加进 `useMemo` 依赖数组即可。
+ *
+ * ```ts
+ * const v = useQuotesVersion();
+ * const rows = useMemo(() => ..., [cur, v]);
+ * ```
+ */
+export function useQuotesVersion(): number {
+  return useSyncExternalStore(subscribe, getVersion, getVersion);
 }

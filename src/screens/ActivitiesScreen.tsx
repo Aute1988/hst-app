@@ -15,7 +15,6 @@ import { FCard } from '../components/forms';
 import { ShiftPressable } from '../components/press';
 import { useToast } from '../components/toast';
 import { useAppStore } from '../store/useAppStore';
-import { ACTIVITIES } from '../data/funds';
 import { isAuditMode } from '../utils/audit';
 import * as api from '../api';
 import type { RootStackParamList } from '../navigation/routes';
@@ -31,14 +30,14 @@ export function ActivitiesScreen() {
   const logged = useAppStore((s) => s.user.logged);
   const pushMessage = useAppStore((s) => s.pushMessage);
 
-  const [joined, setJoined] = useState<Record<string, boolean>>(
-    Object.fromEntries(ACTIVITIES.map((a) => [a.id, a.joined])),
-  );
+  const [joined, setJoined] = useState<Record<string, boolean>>({});
 
   /**
    * ⚠️ **后端接入** —— 活动列表（`GET /activities`）。
    *
-   * ⚠️ 后端当前返回**空数组** ⇒ 回退到静态演示数据（保持原型视觉不变）。
+   * ⚠️ **2026-11-12：不再回退静态演示数据** ——
+   *    之前 `remoteActs` 为空时回退 `ACTIVITIES`（静态假活动）。
+   *    ⇒ 现在**只用后端数据**；后端为空 ⇒ 显示诚实空状态。
    * ⚠️ 审计模式跳过远端，避免污染静态基线。
    */
   const [remoteActs, setRemoteActs] = useState<api.ApiActivity[] | null>(null);
@@ -47,26 +46,26 @@ export function ActivitiesScreen() {
     let alive = true;
     api.content.fetchActivities().then(
       (list) => {
-        if (alive && list?.length) setRemoteActs(list);
+        if (alive) setRemoteActs(list ?? []);
       },
-      () => {},
+      () => {
+        if (alive) setRemoteActs([]);
+      },
     );
     return () => {
       alive = false;
     };
   }, []);
 
-  /** 有后端数据用后端，否则用静态 */
-  const acts = remoteActs?.length
-    ? remoteActs.map((a) => ({
-        id: String(a.id),
-        title: a.title,
-        desc: a.desc,
-        deadline: a.deadline,
-        colors: a.colors?.length ? a.colors : (['#4A7BC8', '#2D5BA8'] as string[]),
-        joined: a.joined,
-      }))
-    : ACTIVITIES;
+  /** ⚠️ 2026-11-12：只用后端活动（空 ⇒ 诚实空状态） */
+  const acts = (remoteActs ?? []).map((a) => ({
+    id: String(a.id),
+    title: a.title,
+    desc: a.desc,
+    deadline: a.deadline,
+    colors: a.colors?.length ? a.colors : (['#4A7BC8', '#2D5BA8'] as string[]),
+    joined: joined[String(a.id)] ?? a.joined,
+  }));
 
   /**
    * 原型 `acJoin`：需登录，已参与提示，参与成功推送消息。
@@ -119,8 +118,13 @@ export function ActivitiesScreen() {
         bounces={false}
         overScrollMode="never"
       >
+        {acts.length === 0 ? (
+          <View style={st.empty}>
+            <Text style={{ color: colors.t3, fontSize: 13 }}>暂无活动数据</Text>
+          </View>
+        ) : null}
         {acts.map((a) => {
-          const done = joined[a.id];
+          const done = a.joined;
           return (
             <FCard key={a.id}>
               <View style={st.banner}>
@@ -181,6 +185,8 @@ const st = StyleSheet.create({
   scroll: { flex: 1 },
   /** 内容容器撑满视口，避免底部出现无数据的空白 */
   scrollContent: { flexGrow: 1 },
+  /** ⚠️ 2026-11-12：后端无活动时的诚实空状态 */
+  empty: { flex: 1, alignItems: 'center', justifyContent: 'center', paddingVertical: 40 },
   /** 原型 `.act .bn { height:84px; padding:14px; color:#fff; display:flex; flex-direction:column; justify-content:center }` */
   banner: {
     height: 84,

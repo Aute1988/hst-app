@@ -32,8 +32,7 @@ import { useTheme } from '../theme/ThemeContext';
 import { NavBar } from '../components/ui';
 import { Note, FCard } from '../components/forms';
 import { TblHead, TblRow, TblText, TblNum, TblBold, TblSub } from '../components/table';
-import { STOCKS_BY_MKT, ALL_QUOTES } from '../data/quotes';
-import { buildAdrList } from '../data/features';
+import { ALL_QUOTES } from '../data/quotes';
 import { fmtPercent } from '../utils/format';
 import { isAuditMode } from '../utils/audit';
 import * as api from '../api';
@@ -70,21 +69,21 @@ export function AdrScreen() {
     };
   }, []);
 
-  /** ADR 换算价：港股价 × (1 ± 1.5% 随机隔夜波动)，种子 `adr` */
+  /**
+   * ADR 换算价 —— **纯后端**（`GET /market/adr`）。
+   *
+   * ⚠️ 之前回退 `buildAdrList()`（`rng('adr')` 伪随机生成的**假 ADR 溢价**）
+   * ⇒ 现在后端为空就展示空列表，不再造假数据。
+   */
   const rows = useMemo(() => {
-    /** 后端有数据 ⇒ 直接用 */
-    if (remote?.list?.length) {
-      return remote.list.map((r) => ({
-        code: r.code,
-        name: r.name,
-        hkPrice: r.hkPrice,
-        adrPrice: r.adrPrice,
-        premium: r.premium,
-      }));
-    }
-    const prices: Record<string, number> = {};
-    for (const c of STOCKS_BY_MKT.HK) prices[c] = ALL_QUOTES[c]?.p ?? 0;
-    return buildAdrList(STOCKS_BY_MKT.HK, prices);
+    if (!remote?.list?.length) return [];
+    return remote.list.map((r) => ({
+      code: r.code,
+      name: r.name,
+      hkPrice: r.hkPrice,
+      adrPrice: r.adrPrice,
+      premium: r.premium,
+    }));
   }, [remote]);
 
   /** 表格列（原型 `--cols: 1.5fr 1fr 1.1fr .9fr`） */

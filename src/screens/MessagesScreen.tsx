@@ -68,8 +68,11 @@ export function MessagesScreen() {
   /**
    * ⚠️ **后端接入** —— 消息列表（`GET /user/messages`）。
    *
-   * 后端实测返回 4 条真实消息（融资融券申请通知）。
-   * 远端为空 ⇒ 保留本地 mock 消息，保证演示有内容。
+   * ⚠️ **2026-11-12：远端为空也覆盖本地** ——
+   * 之前 `if (!list.length) return;` ⇒ 保留本地 mock 消息，
+   * 显示的是**编造的消息**。
+   * ⇒ 现在：后端返回什么就显示什么（空 ⇒ 空状态）。
+   * ⚠️ 未登录时后端返 401 ⇒ 忽略（保持空）。
    *
    * ⚠️ 审计模式跳过远端，避免污染静态基线。
    */
@@ -80,7 +83,6 @@ export function MessagesScreen() {
       (r) => {
         if (!alive) return;
         const list = r?.list ?? [];
-        if (!list.length) return;
         setMessages(
           list.map((m) => ({
             id: m.id,

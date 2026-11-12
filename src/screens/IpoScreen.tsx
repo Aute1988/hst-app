@@ -105,14 +105,11 @@ interface ProtoIpo {
   gain?: string;
 }
 
-const IPOS: ProtoIpo[] = [
-  { n: '星海智能', c: '02718', m: 'HK', p: '32.80', lot: 200, fee: '6,626.13', end: '10-29 12:00', list: '11-03', x: '—', st: '可认购' },
-  { n: '安和医疗', c: '02561', m: 'HK', p: '18.60', lot: 500, fee: '9,393.75', end: '10-30 12:00', list: '11-05', x: '—', st: '可认购' },
-  { n: 'Nova Robotics', c: 'NVRB', m: 'US', p: '21.00', lot: 1, fee: '21.00', end: '10-28 20:00', list: '10-29', x: '—', st: '可认购' },
-  { n: '云途科技', c: '02633', m: 'HK', p: '45.20', lot: 100, fee: '4,565.59', end: '—', list: '10-28', x: '1,286倍', st: '待上市' },
-  { n: '华芯半导体', c: '02497', m: 'HK', p: '12.40', lot: 1000, fee: '12,525.06', end: '—', list: '10-24', x: '3,452倍', st: '已上市', gain: '+86.29%' },
-  { n: '绿源新能', c: '02390', m: 'HK', p: '8.88', lot: 500, fee: '4,484.76', end: '—', list: '10-21', x: '52倍', st: '已上市', gain: '-12.50%' },
-];
+/**
+ * ⚠️ **2026-11-12：静态新股列表 `IPOS` 已移除** ——
+ * 之前后端 `/ipo/list` 为空时回退这份**假新股清单**。
+ * ⇒ 现在新股列表**只来自后端**。
+ */
 
 /** 原型 `ipoSub` 的认购方式选项 */
 const LOTS_OPTIONS = ['1', '2', '5', '10', '20'];
@@ -143,7 +140,10 @@ interface MyIpo {
   amt?: number;
 }
 
-const MY_IPOS: MyIpo[] = [];
+/**
+ * ⚠️ **2026-11-12：静态认购记录 `MY_IPOS` 已移除** ——
+ * 「我的新股」只显示后端 `GET /ipo/my` 的真实记录 + 本次会话新增。
+ */
 
 /**
  * 原型 `F.新股IPO` / `ipoMode(m,t)` —— **运行期有两个模式**：
@@ -254,7 +254,11 @@ export function IpoScreen() {
    * ⚠️ **后端接入** —— 后端新股 → 前端 `ProtoIpo` 形状映射。
    */
   const ipoList = useMemo<ProtoIpo[]>(() => {
-    if (!remoteIpos.length) return IPOS;
+    /**
+     * ⚠️ **2026-11-12：只用后端新股** ——
+     * 之前后端为空时回退静态 `IPOS`（假新股列表）。
+     */
+    if (!remoteIpos.length) return [];
     return remoteIpos.map((i) => ({
       n: i.name,
       c: i.code,
@@ -274,9 +278,9 @@ export function IpoScreen() {
    * ⚠️ **后端接入** —— 我的认购记录。
    *
    * ⚠️ 原本是模块级**可变**常量 `MY_IPOS`（认购动作直接 `push`），
-   *   这里改为组件级 state —— 远端有数据时用远端，否则用静态并支持本地追加。
+   *   这里改为组件级 state —— **只用后端 + 本地新增**（不再回退静态 `MY_IPOS`）。
    */
-  const [localMy, setLocalMy] = useState<MyIpo[]>(MY_IPOS);
+  const [localMy, setLocalMy] = useState<MyIpo[]>([]);
 
   /**
    * ⚠️ **后端接入** —— 「查询中签」（`GET /ipo/my`）。

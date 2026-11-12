@@ -17,7 +17,7 @@
  * - `setState` 一律放在 Promise 回调（`.then` / `.catch`）中；
  * - `loading` 初值为 `true`，请求结束后置 `false`。
  */
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import * as api from '../api';
 import { useAppStore } from '../store/useAppStore';
 import {
@@ -26,8 +26,17 @@ import {
   applyRemotePositions,
   applyRemoteWallet,
 } from '../api/remoteCache';
+import {
+  getBackendCodes,
+  getBackendStockCodes,
+  hasBackendCodes,
+  registerBackendCodes,
+  subscribeUniverse,
+  getUniverseVersion,
+} from '../data/backendUniverse';
+import { subscribeFunds, getFundsVersion } from '../data/funds';
 import { isAuditMode } from '../utils/audit';
-import type { MarketKey } from '../types/market';
+import type { MarketKey, Quote } from '../types/market';
 
 /**
  * ⚠️ **审计模式守卫** —— `?audit=1` 时不拉远程数据。
@@ -44,6 +53,27 @@ function errMsg(e: unknown): string {
 }
 
 /* ------------------------------------------------------------------ *
+ * 资金版本号
+ * ------------------------------------------------------------------ */
+
+/**
+ * ⚠️ **资金数据版本号**（2026-11-12）。
+ *
+ * `applyRemoteWallet()` / `applyRemotePositions()` / `applyRemoteRates()`
+ * 会**原地改写** `WALLET` / `HOLDINGS` / `FXR`，
+ * 但组件的 `useMemo` 若只依赖 `[cur]` 等不随资金变化的量，
+ * ⇒ 后端资金到达后 **memo 不重算** ⇒ 页面仍显示旧（空）数据。
+ *
+ * ```ts
+ * const v = useFundsVersion();
+ * const rows = useMemo(() => ..., [cur, v]);
+ * ```
+ */
+export function useFundsVersion(): number {
+  return useSyncExternalStore(subscribeFunds, getFundsVersion, getFundsVersion);
+}
+
+/* ------------------------------------------------------------------ *
  * 行情
  * ------------------------------------------------------------------ */
 
@@ -52,6 +82,13 @@ export interface RemoteMarketState {
   error: string | null;
   /** 已覆盖的标的数 */
   count: number;
+  /**
+   * ⚠️ **后端返回的行情列表**（2026-11-12 新增）。
+   *
+   * 用于让「交易大厅 / 榜单 / 选股器」等列表页的**标的清单**
+   * 直接来自后端，而不是静态表（静态表含 mock 假标的）。
+   */
+  list: Quote[];
   refresh: () => Promise<void>;
 }
 /**
@@ -63,23 +100,28 @@ export function useRemoteMarket(market?: MarketKey): RemoteMarketState {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [count, setCount] = useState(0);
+  const [list, setList] = useState<Quote[]>([]);
   const alive = useRef(true);
 
   /** 只负责请求，不 setState */
   const load = useCallback(
     () =>
       AUDIT
-        ? Promise.resolve(0)
-        : api.market.fetchQuotes(market).then((list) => applyRemoteQuotes(list ?? [])),
+        ? Promise.resolve({ count: 0, list: [] as Quote[] })
+        : api.market.fetchQuotes(market).then((l) => ({
+            count: applyRemoteQuotes(l ?? []),
+            list: l ?? [],
+          })),
     [market],
   );
 
   useEffect(() => {
     alive.current = true;
     load().then(
-      (n) => {
+      (r) => {
         if (!alive.current) return;
-        setCount(n);
+        setCount(r.count);
+        setList(r.list);
         setLoading(false);
       },
       (e) => {
@@ -98,8 +140,9 @@ export function useRemoteMarket(market?: MarketKey): RemoteMarketState {
     setLoading(true);
     setError(null);
     try {
-      const n = await load();
-      setCount(n);
+      const r = await load();
+      setCount(r.count);
+      setList(r.list);
     } catch (e) {
       setError(errMsg(e));
     } finally {
@@ -107,7 +150,7 @@ export function useRemoteMarket(market?: MarketKey): RemoteMarketState {
     }
   }, [load]);
 
-  return { loading, error, count, refresh };
+  return { loading, error, count, list, refresh };
 }
 
 /* ------------------------------------------------------------------ *
@@ -123,7 +166,12 @@ export interface RemoteIndex {
   d: number;
 }
 
-/** 拉取指数列表 */
+/**
+ * 拉取指数列表。
+ *
+ * ⚠️ **2026-11-12** —— 拉到后**同时登记进后端标的清单**，
+ *    让列表页（交易大厅 / 榜单 / 选股器）能识别出「哪些是后端真实有的标的」。
+ */
 export function useRemoteIndices(): {
   list: RemoteIndex[];
   loading: boolean;
@@ -144,6 +192,19 @@ export function useRemoteIndices(): {
       (r) => {
         if (!alive) return;
         setList(r ?? []);
+        /**
+         * ⚠️ **登记指数代码**（2026-11-12）。
+         *
+         * 后端 `/market/indices` 是**指数的权威清单**
+         * （`SH / SZ / CYB / KC50 / 000300 / HSI / HSTECH / HSCEI / HSI2611 / YM / IXIC / SPX`）。
+         *
+         * ⇒ 登记为**指数** ⇒ 不会混进「个股清单」
+         *   （选股器 / 搜索建议 / 榜单 / 两融 …）。
+         */
+        registerBackendCodes(
+          (r ?? []).map((i) => i.code),
+          true,
+        );
         setLoading(false);
       },
       (e) => {
@@ -158,6 +219,63 @@ export function useRemoteIndices(): {
   }, []);
 
   return { list, loading, error };
+}
+
+/* ------------------------------------------------------------------ *
+ * 标的清单（后端真实有的股票）
+ * ------------------------------------------------------------------ */
+
+/**
+ * 取后端返回过的**可交易股票**代码清单（不含指数）。
+ *
+ * ⚠️ **2026-11-12 新增** —— 用于替换「静态表 + mock 补充」的标的清单：
+ *   交易大厅 / 榜单 / 选股器 / 搜索建议 都改用本清单，
+ *   ⇒ 页面上出现的每一个标的都**确实来自后端**。
+ *
+ * @param mkt 市场；不传取全部
+ */
+export function useBackendCodes(mkt?: MarketKey): string[] {
+  const { list } = useRemoteMarket(mkt);
+  return useMemo(
+    () => (list ? getBackendCodes(mkt) : []),
+    [list, mkt],
+  );
+}
+
+/**
+ * 取后端返回过的**个股**代码清单（**必定排除指数**）。
+ *
+ * ⚠️ **2026-11-12** —— 这是「个股列表」类页面（选股器 / 搜索建议 /
+ *   榜单 / 两融 / 大宗交易 / ADR / 盘前盘后）的**唯一标的来源**。
+ *
+ *   之前这些页面用静态 `ALL_STOCK_CODES` ⇒ 会漏出后端没有的标的
+ *   （如 `09992` 泡泡玛特 / `601899` 紫金矿业 / `600900` 长江电力 /
+ *   `TSLA` 特斯拉 / `AMD` 超威 …）⇒ 页面上出现的是**假标的 + 静态假价**。
+ *
+ * ⚠️ 后端清单**未就绪**时返回 `[]`（调用方决定是否回退静态表）。
+ *
+ * @param mkt 市场；不传取全部
+ */
+export function useBackendStockCodes(mkt?: MarketKey): string[] {
+  /** 订阅后端清单变化（后端拉到数据 ⇒ 触发重渲染） */
+  const version = useSyncExternalStore(
+    subscribeUniverse,
+    getUniverseVersion,
+    getUniverseVersion,
+  );
+  return useMemo(() => getBackendStockCodes(mkt), [mkt, version]);
+}
+
+/**
+ * 后端标的清单是否已就绪。
+ */
+export function useHasBackendCodes(): boolean {
+  useSyncExternalStore(
+    subscribeUniverse,
+    getUniverseVersion,
+    getUniverseVersion,
+  );
+  return hasBackendCodes();
 }
 
 /* ------------------------------------------------------------------ *
@@ -257,9 +375,15 @@ export function useRemoteOrders(): {
     ]);
     const store = useAppStore.getState();
     const list = orders?.list ?? [];
-    if (list.length) store.setOrders(list as never);
+    /**
+     * ⚠️ **2026-11-12：后端为空也清空本地** ——
+     * 之前 `if (list.length)` ⇒ 用户实际没有委托时，
+     * 页面上仍显示本地演示委托（`MOCK_ORDERS`）。
+     * ⇒ 现在以**后端为准**：空就是空。
+     */
+    store.setOrders(list as never);
     const w = withdrawals?.items ?? [];
-    if (w.length) store.setWithdrawOrders(w as never);
+    store.setWithdrawOrders(w as never);
   }, []);
 
   useEffect(() => {
@@ -313,7 +437,11 @@ export function useRemoteWatchlist(): {
   const load = useCallback(async () => {
     if (AUDIT) return;
     const list = await api.user.fetchWatchlist();
-    if (list?.length) useAppStore.getState().setWatchlist(list.map((w) => w.code));
+    /**
+     * ⚠️ **2026-11-12：后端为空也清空本地** ——
+     * 否则用户实际没有自选时，页面上仍显示本地演示自选。
+     */
+    useAppStore.getState().setWatchlist((list ?? []).map((w) => w.code));
   }, []);
 
   useEffect(() => {

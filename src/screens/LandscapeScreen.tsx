@@ -53,9 +53,9 @@ import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import * as ScreenOrientation from 'expo-screen-orientation';
 import { useTheme } from '../theme/ThemeContext';
 import { ScalePressable } from '../components/press';
-import { ALL_STOCK_CODES, findQuote } from '../data/quotes';
+import { findQuote } from '../data/quotes';
 import { useAppStore } from '../store/useAppStore';
-import { useRemoteKline } from '../hooks/useRemoteData';
+import { useRemoteKline, useBackendStockCodes } from '../hooks/useRemoteData';
 import { fx } from '../utils/format';
 import type { RootStackParamList } from '../navigation/routes';
 
@@ -71,39 +71,6 @@ const PAD_R = 56;
 const PAD_B = 26;
 /** 顶部留白（px） */
 const PAD_T = 10;
-
-/**
- * 伪随机 K 线序列（与 `DetailScreen` 的 `seriesFor` 同构）
- *
- * ⚠️ **仅在后端 K 线不可用时兜底** —— 正常路径走 `useRemoteKline`。
- * ⚠️ 不含 `v`（成交量）⇒ 成交量柱回退到原型算法。
- */
-function seriesFor(code: string, n: number, base: number, prev: number) {
-  let seed = [...code].reduce((a, c) => a + c.charCodeAt(0), 0) + n;
-  const rnd = () => {
-    seed = (seed * 9301 + 49297) % 233280;
-    return seed / 233280;
-  };
-  const vol = base * 0.018;
-  const arr: { o: number; h: number; l: number; c: number; v?: number }[] = [];
-  let v = base * (0.85 + rnd() * 0.2);
-  for (let i = 0; i < n; i += 1) {
-    const o = v;
-    v = v + (rnd() - 0.48) * vol;
-    const hi = Math.max(o, v) + rnd() * vol * 0.6;
-    const lo = Math.min(o, v) - rnd() * vol * 0.6;
-    arr.push({ o, c: v, h: hi, l: lo });
-  }
-  const diff = base - arr[n - 1].c;
-  arr.forEach((a, i) => {
-    const f = diff * (i / (n - 1));
-    a.o += f;
-    a.c += f;
-    a.h += f;
-    a.l += f;
-  });
-  return arr;
-}
 
 /* ------------------------------------------------------------------ *
  * 底部时间 / 日期轴标签
@@ -185,23 +152,18 @@ function KLineChart({
   width: number;
 }) {
   const { colors, up, down } = useTheme();
-  const q = findQuote(code);
 
   const n = period === '日K' ? 60 : period === '周K' ? 52 : period === '月K' ? 36 : 48;
   /**
-   * ⚠️ **后端 K 线接入** —— 优先用真实 K 线（`GET /market/kline`），
-   * 没有数据时才回退到原型生成的随机序列。
-   *
-   * ⚠️ 之前横屏页**只用随机序列** ⇒ 与个股详情页（已接后端）**口径不一致**。
+   * ⚠️ **后端 K 线接入** —— 只用真实 K 线（`GET /market/kline`），
+   * 没有数据就显示诚实空状态。
    */
-  const { series: remoteSeries } = useRemoteKline(code, period);
-  const s = useMemo(
-    () =>
-      remoteSeries?.length
-        ? remoteSeries
-        : seriesFor(code, n, q?.p ?? 1, q?.prev ?? 1),
-    [remoteSeries, code, n, q?.p, q?.prev],
-  );
+  const { series: remoteSeries, loading } = useRemoteKline(code, period);
+  /**
+   * ⚠️ **2026-11-12：只用后端真实 K 线** ——
+   * 之前回退到 `seriesFor()`（LCG 伪随机）⇒ 横屏页显示的是**假 K 线**。
+   */
+  const s = useMemo(() => remoteSeries ?? [], [remoteSeries]);
 
   /** 绘图区尺寸（像素） */
   const plotW = Math.max(20, width - PAD_R);
@@ -210,13 +172,13 @@ function KLineChart({
   const volBandH = Math.round(plotH * 0.2);
   const priceH = plotH - volBandH;
 
-  const vals = s.flatMap((a) => [a.h, a.l]);
-  const mx = Math.max(...vals);
-  const mn = Math.min(...vals);
+  const vals = s.length ? s.flatMap((a) => [a.h, a.l]) : [0, 0];
+  const mx = s.length ? Math.max(...vals) : 0;
+  const mn = s.length ? Math.min(...vals) : 0;
   const rng = mx - mn || 1;
   const Y = (v: number) => PAD_T + ((mx - v) / rng) * priceH;
 
-  const bw = plotW / s.length;
+  const bw = plotW / Math.max(1, s.length);
 
   /**
    * K 线实体 —— ⚠️ 用户需求（本轮）：**全部实心**
@@ -269,19 +231,15 @@ function KLineChart({
   /**
    * 成交量柱（在价格区下方独立条带内）
    *
-   * ⚠️ **后端 K 线接入** —— 有真实成交量（`v`）时用真实的；
-   *   回退到随机序列时用原型算法（`0.2 + |sin(i*1.7+len)|*0.8`）。
+   * ⚠️ **2026-11-12：只用后端真实成交量** ——
+   *   之前没有真实 `v` 时回退到 `0.2 + |sin(i*1.7+len)|*0.8`（编造）。
+   *   ⇒ 现在后端没给成交量就不画柱（诚实）。
    */
   const hasRealVol = s.some((a) => typeof a.v === 'number' && a.v > 0);
-  const maxVol = hasRealVol
-    ? Math.max(...s.map((a) => a.v ?? 0), 1)
-    : Math.max(
-        ...s.map((a, i) => 0.2 + Math.abs(Math.sin(i * 1.7 + code.length)) * 0.8),
-      );
+  const maxVol = hasRealVol ? Math.max(...s.map((a) => a.v ?? 0), 1) : 1;
   const volBars = s.map((a, i) => {
-    const c = hasRealVol
-      ? (a.v ?? 0)
-      : 0.2 + Math.abs(Math.sin(i * 1.7 + code.length)) * 0.8;
+    if (!hasRealVol) return null;
+    const c = a.v ?? 0;
     const w = Math.max(0.8, bw * 0.45);
     const h = (c / maxVol) * volBandH * 0.9;
     const c2 = a.c >= a.o ? up : down;
@@ -353,24 +311,32 @@ function KLineChart({
      * 原生 `<Text>` 走 DOM 文本渲染路径 ⇒ 始终锐利。
      */
     <View style={{ width, height }}>
-      <Svg width={width} height={height} viewBox={`0 0 ${width} ${height}`}>
-        {/* 网格线 */}
-        {gridY.map((gy) => (
-          <Line key={gy} x1={0} x2={plotW} y1={gy} y2={gy} stroke={colors.line} strokeWidth={1} />
-        ))}
-        {/* 成交量区上沿 */}
-        <Line
-          x1={0}
-          x2={plotW}
-          y1={PAD_T + priceH}
-          y2={PAD_T + priceH}
-          stroke={colors.line}
-          strokeWidth={1}
-        />
-        {candles}
-        {maLines}
-        {volBars}
-      </Svg>
+      {s.length ? (
+        <Svg width={width} height={height} viewBox={`0 0 ${width} ${height}`}>
+          {/* 网格线 */}
+          {gridY.map((gy) => (
+            <Line key={gy} x1={0} x2={plotW} y1={gy} y2={gy} stroke={colors.line} strokeWidth={1} />
+          ))}
+          {/* 成交量区上沿 */}
+          <Line
+            x1={0}
+            x2={plotW}
+            y1={PAD_T + priceH}
+            y2={PAD_T + priceH}
+            stroke={colors.line}
+            strokeWidth={1}
+          />
+          {candles}
+          {maLines}
+          {volBars}
+        </Svg>
+      ) : (
+        <View style={st.emptyWrap}>
+          <Text style={{ color: colors.t3, fontSize: 13 }}>
+            {loading ? '行情加载中…' : '后端暂未提供该周期 K 线数据'}
+          </Text>
+        </View>
+      )}
 
       {/* ---------------- 右侧价格轴（原生 Text） ---------------- */}
       {axisLabels.map((l) => (
@@ -447,13 +413,19 @@ export function LandscapeScreen() {
   const kScrollRef = useRef<ScrollViewInstance | null>(null);
 
   /**
-   * 股票列表：优先自选，为空时回退到全部非指数股票
+   * 股票列表：优先自选，为空时回退到**后端返回的全部个股**
    * （与原型 `F.横屏行情` 的 `S.watch.length ? S.watch : STK` 一致）。
+   *
+   * ⚠️ **后端接入（2026-11-12）** —— 之前用静态 `ALL_STOCK_CODES`
+   * ⇒ 会列出后端没有的标的（`09992` 泡泡玛特 / `TSLA` 特斯拉 …）。
    */
+  const backendCodes = useBackendStockCodes();
   const codes = useMemo(() => {
     const list = watchlist.filter((c) => findQuote(c));
-    return list.length ? list : ALL_STOCK_CODES;
-  }, [watchlist]);
+    if (list.length) return list;
+    /** ⚠️ **纯后端（2026-11-12）** —— 不再回退静态 `ALL_STOCK_CODES` */
+    return backendCodes;
+  }, [watchlist, backendCodes]);
 
   const current = codes[Math.min(index, Math.max(0, codes.length - 1))];
   const q = current ? findQuote(current) : undefined;
@@ -804,6 +776,8 @@ export function LandscapeScreen() {
 
 const st = StyleSheet.create({
   root: { flex: 1 },
+  /** ⚠️ 2026-11-12：后端无 K 线时的诚实空状态 */
+  emptyWrap: { flex: 1, alignItems: 'center', justifyContent: 'center' },
 
   /**
    * Web 端横屏旋转外层 —— **裁切框**，尺寸 = 视口宽高。

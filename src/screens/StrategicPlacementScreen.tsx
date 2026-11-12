@@ -77,13 +77,6 @@ interface ProtoPlace {
   on?: boolean;
 }
 
-const PLACE: ProtoPlace[] = [
-  { n: '星海智能 基石配售', m: 'HK', p: '32.80', lock: '12.50%', min: '5,000万股', pr: 0.72, end: '10-28' },
-  { n: 'Nova Robotics 战略投资', m: 'US', p: '21.00', lock: '8.36%', min: '1,200万股', pr: 0.45, end: '10-27' },
-  { n: '安和医疗 锚定配售', m: 'HK', p: '18.60', lock: '3.18%', min: '8,800万股', pr: 0.91, end: '10-29' },
-  { n: '华东新材 定增配售', m: 'CN', p: '15.32', lock: '21.40%', min: '2.6亿股', pr: 0.33, end: '11-02' },
-];
-
 /** 原型 `.mk` 的市场徽标配色（`index.html` L116-117） */
 const MK_COLOR: Record<ProtoPlace['m'], string> = {
   HK: '#E5484D',
@@ -103,7 +96,10 @@ export function StrategicPlacementScreen() {
   /**
    * ⚠️ **后端接入** —— 战略配售列表（`GET /config/placements`）。
    *
-   * 后端实测当前**返回空数组** ⇒ 保留静态 `PLACE`，后端有数据自动生效。
+   * 后端实测返回 4 条真实配售（星海智能 / 云图数据 / …）。
+   *
+   * ⚠️ **2026-11-12：纯后端** —— 后端为空时**不再回退原型写死的 `PLACE`**
+   *    （那 4 条是原型演示数据：中签率 12.50% / 进度 72% 全是假的）。
    *
    * ⚠️ 审计模式跳过远端，避免污染静态基线。
    */
@@ -123,10 +119,10 @@ export function StrategicPlacementScreen() {
   }, []);
 
   /**
-   * ⚠️ **后端接入** —— 配售列表（后端优先，回退静态）。
+   * ⚠️ **纯后端（2026-11-12）** —— 配售列表只用后端，不再回退静态 `PLACE`。
    */
   const places = useMemo<ProtoPlace[]>(() => {
-    if (!remotePlaces.length) return PLACE;
+    if (!remotePlaces.length) return [];
     return remotePlaces.map((p) => ({
       n: p.name,
       m: p.market === 'HK' ? 'HK' : p.market === 'US' ? 'US' : 'CN',
@@ -206,6 +202,12 @@ export function StrategicPlacementScreen() {
          *   `<div class="fnote">战略配售仅面向专业投资者（PI），认购前需完成资质认证，锁定期内不可卖出</div>`
          *   已整段移除（页面直接从卡片列表开始）。
          */}
+
+        {places.length === 0 ? (
+          <View style={st.empty}>
+            <Text style={{ color: colors.t3, fontSize: 13 * fontScale }}>后端暂未提供配售项目</Text>
+          </View>
+        ) : null}
 
         {places.map((x, i) => {
           const active = on.has(i) || x.on === true;
@@ -294,6 +296,9 @@ export function StrategicPlacementScreen() {
 const st = StyleSheet.create({
   root: { flex: 1 },
   scroll: { flex: 1 },
+
+  /** ⚠️ 2026-11-12：后端无配售数据时的诚实空状态 */
+  empty: { alignItems: 'center', paddingVertical: 40 },
 
   /* ---------------- `.ih` ---------------- */
   /** `.ih{display:flex;align-items:center;gap:6px}` */

@@ -29,7 +29,6 @@ import { NavBar } from '../components/ui';
 import { Note, FCard } from '../components/forms';
 import { TblHead, TblRow, TblText, TblNum, TblBold } from '../components/table';
 import { useToast } from '../components/toast';
-import { OTC_LIST } from '../data/features';
 import { fmtPercent } from '../utils/format';
 import { isAuditMode } from '../utils/audit';
 import * as api from '../api';
@@ -67,8 +66,11 @@ export function OtcScreen() {
     };
   }, []);
 
-  /** 后端优先，回退静态 */
-  const rows = remote.length ? remote : OTC_LIST;
+  /**
+   * ⚠️ **纯后端数据**（2026-11-12）—— 不再回退静态 `OTC_LIST`。
+   * 后端 `/market/otc` 实测返回 1 条真实数据。
+   */
+  const rows = remote;
 
   /** 表格列（原型 `--cols: 1fr 1.3fr 1fr 1fr`） */
   const COLS = [

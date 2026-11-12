@@ -12,7 +12,7 @@
  *   `.flt span` 筛选芯片按压缩放       → usePressScale
  *   `.headline li` 头条点击            → 跳转文章详情
  */
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { View, Text, ScrollView, StyleSheet, Animated, Pressable } from 'react-native';
 import { LinearGradient } from 'expo-linear-gradient';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -26,14 +26,10 @@ import { useToast } from '../components/toast';
 import { usePulse, usePodcastProgress, useSlideInTop } from '../hooks/useAnimations';
 import { useRemoteNews } from '../hooks/useRemoteData';
 import { ScalePressable } from '../components/press';
-import { EARNINGS_PREVIEW, EARNINGS_LIST } from '../data/earnings';
 import {
   FLASH_FILTERS,
-  FLASH_ITEMS,
   LIVE_FILTERS,
-  LIVE_POOL,
   MT_COLOR,
-  initLiveItems,
   liveMatch,
   type LiveFilter,
   type LiveItem,
@@ -57,13 +53,33 @@ type Nav = NativeStackNavigationProp<RootStackParamList>;
 const CHANNELS = ['要闻', '财报站', '美股', '港股', '新股'];
 /** ⚠️ **后端接入** —— 7×24 市场标签合法值 */
 const LIVE_MKT_TAGS = ['A股', '港股', '美股', '宏观'] as const;
-/** 市场头条 */
-const HEADLINES = [
-  '周末读物 | AI时代，104岁的可口可乐，股价为何创新高？',
-  'ETF周报 | 三倍做空金矿股ETF飙涨28%！Coreweave债券沦为垃圾债，CORD周内劲升24%',
-  '港股周报 | 宁德时代急泻两成！市值蒸发超1万亿元；段永平"放话"继续加仓泡泡玛特',
-];
 
+/**
+ * ⚠️ **后端接入** —— 把财报日历的 `rev`（字符串 `"+8.2%"`）转成数字。
+ *
+ * 后端 `/news/earnings-calendar` 的 `rev` 是**字符串**（`"+8.2%"`），
+ * 而财报卡要 `toFixed(2)` ⇒ 必须先转数字。
+ */
+function parseRev(v: string | number | undefined): number {
+  if (typeof v === 'number') return Number.isFinite(v) ? v : 0;
+  const n = Number(String(v ?? '').replace(/[^0-9.-]/g, ''));
+  return Number.isFinite(n) ? n : 0;
+}
+
+/**
+ * 财报列表行（后端 / 静态两种来源的统一结构）。
+ *
+ * ⚠️ 静态项带 `logo`（图标组件），后端项只有 `logoText`（代码文本）。
+ */
+type EarningsRow = {
+  code: string;
+  name: string;
+  when: string;
+  rev: number;
+  profit: number;
+  logoText?: string;
+  logo?: React.ComponentType<{ size?: number; color?: string }>;
+};
 /** 新闻条目数据（对应原型 `NEWS` 结构） */
 export type NewsItemData = {
   title: string;
@@ -79,134 +95,12 @@ export type NewsItemData = {
   id?: string;
 };
 
-/** 新闻列表 */
-const NEWS: NewsItemData[] = [
-  {
-    title: '关税博弈VS选战诉求：特朗普将"官宣"大众赴美建厂，为中期选举造势',
-    tag: '特朗普媒体科技集团',
-    time: '今天 10:00',
-    thumb: '政经',
-    bg: ['#6FB6F2', '#2D73C7'],
-  },
-  {
-    title: '冲突升级！胡塞武装对沙特发起多次袭击 目标直指能源设施和港口',
-    tag: '南方沙特',
-    time: '今天 09:04',
-    thumb: '中东',
-    bg: ['#7d8a6a', '#c26a2a'],
-  },
-  {
-    title: '法国暂逃穆迪"降级关" 财政整顿仍面临政治阻力',
-    tag: '穆迪',
-    time: '今天 07:00',
-    thumb: '欧洲',
-    bg: ['#9fb3c8', '#55606e'],
-  },
-  {
-    title: '环球下周看点：AI巨头财报密集揭晓 美联储议息或为利率定调',
-    tag: '标普500指数',
-    time: '今天 05:51',
-    thumb: '美联储',
-    bg: ['#3a3f4a', '#7b828f'],
-  },
-];
-
 /**
- * 美股频道 —— 严格对齐原型 `NEWS.美股`
- * （原型 6 条：存储 / 医药 / 要闻 4 条）
+ * ⚠️ **2026-11-12：静态新闻全部下线** ——
+ *   原型里的 `NEWS` / `NEWS_US` / `NEWS_HK` / `NEWS_IPO` 均为**写死的演示文案**，
+ *   后端 `GET /news/list?channel=…` 已覆盖「要闻 / 美股 / 港股 / 新股」四个频道。
+ *   ⇒ 频道列表一律走 `useRemoteNews(channel)`，后端为空时显示空状态，不再回填假新闻。
  */
-const NEWS_US: NewsItemData[] = [
-  {
-    title: '市场过度恐慌？野村：存储短缺将延续至2028年，AI资本开支仍在加速',
-    tag: 'TR韩国',
-    time: '今天 15:03',
-    thumb: 'SAMSUNG',
-    bg: ['#0B1E5B', '#1C3EA6'],
-    down: true,
-  },
-  {
-    title: '安进(AMGN.US)与阿斯利康(AZN.US)联合疗法延长小细胞肺癌患者生存期',
-    tag: '安进',
-    time: '今天 10:46',
-    thumb: '医药',
-    bg: ['#FF8A1E', '#E8501A'],
-  },
-  ...NEWS,
-  {
-    title: '冲突升级！胡塞武装对沙特发起多次袭击 目标直指能源设施和港口',
-    tag: '南方沙特',
-    time: '今天 09:04',
-    thumb: '中东',
-    bg: ['#7d8a6a', '#c26a2a'],
-    down: true,
-  },
-];
-
-/** 港股频道 —— 严格对齐原型 `NEWS.港股` */
-const NEWS_HK: NewsItemData[] = [
-  {
-    title: '华盛早报｜标普重磅调整！将影响3750亿美元资金；SK海力士再创新高',
-    tag: '标普500指数',
-    time: '9分钟前',
-    thumb: '华盛早报',
-    bg: ['#F0313A', '#C8161F'],
-    top: '置顶 · 独家',
-  },
-  {
-    title: '港股早知道｜多家公司发布盈喜！紫金矿业Q3净利润同比增长超50%',
-    tag: '荣昌生物',
-    time: '50分钟前',
-    thumb: '港股早知道',
-    bg: ['#BFE3FA', '#7EC3F2'],
-    top: '置顶',
-  },
-  {
-    title: '智通港股通持股解析|10月26日',
-    tag: '易方达亚洲精选信息',
-    time: '12分钟前',
-    thumb: '港股通持股解析',
-    bg: ['#0F2A63', '#1E4B9A'],
-  },
-  {
-    title: '中聚投资(01959)存仓市值总计1.93亿港元 公司股东将4850万股转仓',
-    tag: '中聚投资',
-    time: '21分钟前',
-    thumb: '持仓',
-    bg: ['#C9B79C', '#7a6a55'],
-  },
-  {
-    title: '万维智能科技(00209)存仓市值总计2852.16万港元 股东将2900万股转仓',
-    tag: '万维智能科技',
-    time: '22分钟前',
-    thumb: '市值',
-    bg: ['#c9d7e4', '#6f8aa8'],
-  },
-  {
-    title: 'ALCO HOLDINGS(00328)转仓市值总计1200.38万港元 占比12.6%',
-    tag: 'ALCO HOLDINGS',
-    time: '26分钟前',
-    thumb: '存仓',
-    bg: ['#B8A15A', '#5a4a2a'],
-  },
-];
-
-/** 新股频道 —— 严格对齐原型 `NEWS.新股` */
-const NEWS_IPO: NewsItemData[] = [
-  {
-    title: '本周港股IPO前瞻：3只新股招股，最高超购逾2000倍',
-    tag: '香港交易所',
-    time: '1小时前',
-    thumb: '新股',
-    bg: ['#7A5CF5', '#4B2FC9'],
-  },
-  {
-    title: '美股IPO周报：AI芯片设计公司登陆纳斯达克 首日大涨68%',
-    tag: '纳斯达克指数',
-    time: '3小时前',
-    thumb: '新股',
-    bg: ['#7A5CF5', '#4B2FC9'],
-  },
-];
 
 /**
  * 新闻条目 —— 对应原型 `.nitem`
@@ -277,6 +171,11 @@ function NewsList({
   const { colors } = useTheme();
   return (
     <View style={[st.newsList, { backgroundColor: colors.card }]}>
+      {items.length === 0 ? (
+        <View style={st.newsEmpty}>
+          <Text style={[st.newsEmptyText, { color: colors.t3 }]}>暂无该频道资讯</Text>
+        </View>
+      ) : null}
       {items.map((n, i) => (
         <View key={`${n.title}-${i}`}>
           {/* 原型 `.nitem+.nitem:before` —— 相邻条目之间的内缩分隔线 */}
@@ -452,8 +351,6 @@ export function NewsScreen() {
   const [liveFilter, setLiveFilter] = useState<LiveFilter>('全部');
   /** 快讯筛选 */
   const [flashFilter, setFlashFilter] = useState<string>('所有');
-  /** 7×24 快讯列表 */
-  const [liveItems, setLiveItems] = useState<LiveItem[]>(() => initLiveItems());
   /** 最新一条的 id（用于 `.new` 动画） */
   const [newId, setNewId] = useState<number | null>(null);
   /** 财报提醒开关 */
@@ -467,9 +364,96 @@ export function NewsScreen() {
   const [remindId, setRemindId] = useState<string | null>(null);
   /** ⚠️ **后端接入** —— 提交中 */
   const [remindBusy, setRemindBusy] = useState(false);
-  /** 头部公司 Logo 组件 */
-  const PreviewLogo = EARNINGS_PREVIEW.logo;
+  /**
+   * ⚠️ **后端接入（2026-11-12）** —— 财报前瞻 / 财报日历改用后端数据。
+   *
+   * 之前用静态 `src/data/earnings.ts`（GOOGL 谷歌A / 10-28 盘后 …），
+   * 与后端 `GET /news/earnings-preview`（AAPL 苹果 / 11-12 盘后）**完全不符**。
+   *
+   * 后端结构：
+   *   `/news/earnings-preview`  → `{code,name,when,rev,profit,preview,logoText}`
+   *   `/news/earnings-calendar` → `{list:[{dayOffset,date,name,code,slot,eps,rev}]}`
+   *
+   * ⚠️ 后端不可用 ⇒ 回退静态（不至于空白）。
+   */
+  const [remotePreview, setRemotePreview] = useState<{
+    code: string;
+    name: string;
+    when: string;
+    rev: number;
+    profit: number;
+    preview: string;
+    logoText: string;
+  } | null>(null);
+  const [remoteEarnings, setRemoteEarnings] = useState<
+    EarningsRow[]
+  >([]);
 
+  useEffect(() => {
+    if (isAuditMode()) return;
+    let alive = true;
+    api.content.fetchEarningsPreview().then(
+      (r) => {
+        if (!alive) return;
+        if (r) {
+          setRemotePreview({
+            code: r.code,
+            name: r.name,
+            when: r.when,
+            rev: Number(r.rev) || 0,
+            profit: Number(r.profit) || 0,
+            preview: r.preview ?? '',
+            logoText: r.logoText ?? r.code,
+          });
+        }
+      },
+      () => {},
+    );
+    api.content.fetchEarningsCalendar().then(
+      (r) => {
+        if (!alive) return;
+        const list = (r ?? []).map((e) => ({
+          code: e.code,
+          name: e.name,
+          when: `${e.date?.slice(5) ?? ''} ${e.slot ?? ''}`.trim(),
+          rev: parseRev(e.rev),
+          profit: parseRev(e.rev),
+          logoText: e.code,
+        }));
+        if (list.length) setRemoteEarnings(list);
+      },
+      () => {},
+    );
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  /**
+   * ⚠️ **2026-11-12：只用后端财报前瞻** ——
+   * 之前后端没返回时回退静态 `EARNINGS_PREVIEW`（假前瞻：GOOGL / 微软）。
+   * ⇒ 现在后端没有 ⇒ 整个「财报前瞻」区块不渲染（诚实空状态）。
+   */
+  const preview = useMemo(() => {
+    if (!remotePreview) return null;
+    return {
+      code: remotePreview.code,
+      name: remotePreview.name,
+      when: remotePreview.when,
+      rev: remotePreview.rev,
+      profit: remotePreview.profit,
+      preview: remotePreview.preview,
+      logoText: remotePreview.logoText,
+    };
+  }, [remotePreview]);
+
+  /** 实际展示用的财报列表 —— ⚠️ 2026-11-12：只用后端，不再回退静态 `EARNINGS_LIST` */
+  const earningsList = useMemo(() => remoteEarnings, [remoteEarnings]);
+
+  /**
+   * ⚠️ 2026-11-12：财报前瞻头部**不再用静态 Logo 组件**（原型的「谷歌A」图标）。
+   * 后端返回的标的（AAPL / 微软 …）各不相同 ⇒ 一律用 `logoText`（代码文本）。
+   */
   /** 呼吸圆点（`.lv-on i`） */
   const pulse = usePulse(1200);
 
@@ -478,8 +462,6 @@ export function NewsScreen() {
     (title: string, id?: string) => navigation.navigate('Article', { title, id }),
     [navigation],
   );
-
-  const liveIdx = useRef(10);
 
   /**
    * ⚠️ **后端接入（1111 新增）** —— 读取已设置的财报提醒。
@@ -494,7 +476,7 @@ export function NewsScreen() {
       .fetchEarningsReminders()
       .then((list) => {
         if (!alive) return;
-        const hit = (list ?? []).find((r) => r.code === EARNINGS_PREVIEW.code);
+        const hit = (list ?? []).find((r) => r.code === preview?.code);
         if (hit) {
           setRemindId(hit.id);
           setReminder(!!hit.enabled);
@@ -504,7 +486,7 @@ export function NewsScreen() {
     return () => {
       alive = false;
     };
-  }, []);
+  }, [preview?.code]);
 
   /**
    * 切换财报提醒 —— ⚠️ **后端接入（1111 新增）**。
@@ -516,6 +498,7 @@ export function NewsScreen() {
    */
   const toggleReminder = async () => {
     if (remindBusy) return;
+    if (!preview) return;
     setRemindBusy(true);
     try {
       if (remindId) {
@@ -524,7 +507,7 @@ export function NewsScreen() {
         setReminder(false);
         showToast('已取消提醒');
       } else {
-        const r = await api.user.addEarningsReminder(EARNINGS_PREVIEW.code, '', 30);
+        const r = await api.user.addEarningsReminder(preview.code, '', 30);
         const id = r?.remind?.id;
         if (id) setRemindId(id);
         setReminder(true);
@@ -543,18 +526,27 @@ export function NewsScreen() {
    *
    * 后端结构：`{m, imp, t, rel[], ts}`（`m` 是市场标签）。
    *
-   * ⚠️ 后端实测当前返回**空数组** ⇒ 回退原型静态 `LIVE_POOL`。
+   * ⚠️ **2026-11-12** —— 改为**每 8 秒轮询后端**（见下方 effect），
+   *    不再用本地 `LIVE_POOL` 假快讯池。
    */
   const [remoteLive, setRemoteLive] = useState<LiveItem[]>([]);
+  /**
+   * ⚠️ **后端接入（2026-11-12）** —— 7×24 快讯改为**每 8 秒轮询后端**。
+   *
+   * 之前是本地 `LIVE_POOL`（静态假快讯池）每 8 秒推一条 ⇒
+   * 页面显示的是**编造的行情快讯**，不是后端真实数据。
+   *
+   * ⇒ 现在：定时 `GET /news/live?filter=全部`，用后端返回覆盖列表。
+   */
   useEffect(() => {
     if (isAuditMode()) return;
     let alive = true;
-    api.content
-      .fetchLiveNews('全部')
-      .then((r) => {
-        if (!alive) return;
-        setRemoteLive(
-          (r ?? []).map((x) => ({
+    const pull = () => {
+      api.content
+        .fetchLiveNews('全部')
+        .then((r) => {
+          if (!alive) return;
+          const list = (r ?? []).map((x) => ({
             m: ((LIVE_MKT_TAGS as readonly string[]).includes(x.m)
               ? x.m
               : '宏观') as LiveItem['m'],
@@ -562,12 +554,18 @@ export function NewsScreen() {
             t: x.t ?? '',
             rel: x.rel,
             ts: x.ts ?? Date.now(),
-          })),
-        );
-      })
-      .catch(() => {});
+          }));
+          if (!list.length) return;
+          setRemoteLive(list);
+          setNewId(list[0]?.ts ?? null);
+        })
+        .catch(() => {});
+    };
+    pull();
+    const id = setInterval(pull, 8000);
     return () => {
       alive = false;
+      clearInterval(id);
     };
   }, []);
 
@@ -635,27 +633,14 @@ export function NewsScreen() {
     };
   }, []);
 
-  /** 原型 `setInterval(livePush, 8000)` —— 每 8 秒推送一条新快讯 */
-  useEffect(() => {
-    const id = setInterval(() => {
-      const pool = LIVE_POOL;
-      const src = pool[liveIdx.current % pool.length];
-      liveIdx.current += 1;
-      const item: LiveItem = { ...src, ts: Date.now() };
-      setLiveItems((prev) => [item, ...prev].slice(0, 60));
-      setNewId(item.ts);
-    }, 8000);
-    return () => clearInterval(id);
-  }, []);
-
-  /** 7×24 列表 —— 后端优先，回退原型静态（本地推送） */
+  /** 7×24 列表 —— 纯后端数据 */
   const filteredLive = useMemo(() => {
-    const src = remoteLive.length ? remoteLive : liveItems;
-    return src.filter((x) => liveMatch(x, liveFilter));
-  }, [liveItems, remoteLive, liveFilter]);
+    return remoteLive.filter((x) => liveMatch(x, liveFilter));
+  }, [remoteLive, liveFilter]);
 
   /** 快讯 —— 后端优先，回退原型静态 */
-  const flashSource = remoteFlash.length ? remoteFlash : FLASH_ITEMS;
+  // ⚠️ 纯后端（2026-11-12）：不再回退静态 FLASH_ITEMS
+  const flashSource = remoteFlash;
   const filteredFlash = useMemo(
     () => flashSource.filter((f) => flashFilter === '所有' || f.m === flashFilter),
     [flashSource, flashFilter],
@@ -730,7 +715,7 @@ export function NewsScreen() {
                 市场<Text style={{ color: colors.ac }}>头</Text>条
               </Text>
               {/* 头条 —— 后端优先，回退原型静态 */}
-              {(remoteHeadlines.length ? remoteHeadlines.map((h) => h.title) : HEADLINES).map(
+              {remoteHeadlines.map((h) => h.title).map(
                 (h, i) => (
                   <ScalePressable
                     key={i}
@@ -755,15 +740,16 @@ export function NewsScreen() {
             </View>
 
             {/* 新闻列表 —— 原型 `.nitem`（同一白底通栏，无卡片框） */}
-            <NewsList items={remoteNews.length ? remoteNews : NEWS} onOpen={openArticle} />
+            {/* ⚠️ 纯后端（2026-11-12）：不再回退静态 NEWS */}
+            <NewsList items={remoteNews} onOpen={openArticle} />
           </View>
         )}
 
         {/* ---------------- 美股频道 ---------------- */}
-        {channel === '美股' && <NewsList items={NEWS_US} onOpen={openArticle} />}
+        {channel === '美股' && <NewsList items={remoteNews} onOpen={openArticle} />}
 
         {/* ---------------- 港股频道 ---------------- */}
-        {channel === '港股' && <NewsList items={NEWS_HK} onOpen={openArticle} />}
+        {channel === '港股' && <NewsList items={remoteNews} onOpen={openArticle} />}
 
         {/* ---------------- 7×24 ---------------- */}
         {channel === '7×24' && (
@@ -943,23 +929,26 @@ export function NewsScreen() {
               </LinearGradient>
             </Pressable>
 
-            <NewsList items={NEWS_IPO} onOpen={openArticle} />
+            {/* ⚠️ 2026-11-12：只用后端新股新闻（不再用静态 `NEWS_IPO`） */}
+            <NewsList items={remoteNews} onOpen={openArticle} />
           </>
         )}
 
         {/* ---------------- 财报站 ---------------- */}
-        {channel === '财报站' && (
+        {channel === '财报站' && preview ? (
           <View style={[st.erp, { backgroundColor: colors.card, boxShadow: cardShadowCss(colors.isDark) }]}>
             <View style={st.erpHead}>
               <View style={[st.erpLogo, { backgroundColor: colors.card, borderColor: colors.line }]}>
-                {PreviewLogo ? <PreviewLogo size={22} color={colors.t1} /> : null}
+                <Text style={{ color: colors.t1, fontWeight: '700', fontSize: 11 }}>
+                  {preview.logoText}
+                </Text>
               </View>
               <View style={{ flex: 1 }}>
                 <Text style={[st.erpName, { color: colors.t1, fontSize: FONT_SIZE.title * fontScale }]}>
-                  {EARNINGS_PREVIEW.name}
+                  {preview.name}
                 </Text>
                 <Text style={{ color: colors.t2, fontSize: FONT_SIZE.caption * fontScale }}>
-                  {EARNINGS_PREVIEW.when}
+                  {preview.when}
                 </Text>
               </View>
               <ScalePressable
@@ -989,24 +978,24 @@ export function NewsScreen() {
               <Text style={{ color: colors.t2, fontSize: 13.5 * fontScale }}>
                 预估营收{' '}
                 <Text style={{ color: up, fontWeight: '600' }}>
-                  +{EARNINGS_PREVIEW.rev.toFixed(2)}%⬆
+                  +{preview.rev.toFixed(2)}%⬆
                 </Text>
               </Text>
               <Text style={{ color: colors.t2, fontSize: 13.5 * fontScale }}>
                 预估净利润{' '}
                 <Text style={{ color: up, fontWeight: '600' }}>
-                  +{EARNINGS_PREVIEW.profit.toFixed(2)}%⬆
+                  +{preview.profit.toFixed(2)}%⬆
                 </Text>
               </Text>
             </View>
 
             <Text style={[st.erpPreview, { color: colors.t1, fontSize: 13.5 * fontScale }]}>
               <Text style={{ color: colors.ac, fontWeight: '700' }}>前瞻 </Text>
-              {EARNINGS_PREVIEW.preview}
+              {preview.preview}
             </Text>
 
             <View style={[st.erpMore, { borderTopColor: colors.line }]}>
-              {EARNINGS_LIST.slice(1).map((e) => (
+              {earningsList.slice(1).map((e) => (
                 <ScalePressable
                   key={e.code}
                   onPress={() => navigation.navigate('Detail', { code: e.code })}
@@ -1015,7 +1004,7 @@ export function NewsScreen() {
                   style={st.erpMoreRow}
                 >
                   <View style={st.earnLogo}>
-                    {e.logo ? (
+                    {'logo' in e && e.logo ? (
                       <e.logo size={26} color={colors.t1} />
                     ) : (
                       <Text style={{ color: colors.t1, fontWeight: '700', fontSize: 10 }}>
@@ -1041,7 +1030,7 @@ export function NewsScreen() {
               ))}
             </View>
           </View>
-        )}
+        ) : null}
 
       </ScrollView>
     </View>
@@ -1088,6 +1077,9 @@ const st = StyleSheet.create({
     height: 1,
     backgroundColor: 'rgba(120,135,165,0.12)',
   },
+  /** ⚠️ 2026-11-12：后端频道为空时的诚实空状态 */
+  newsEmpty: { paddingVertical: 40, alignItems: 'center', justifyContent: 'center' },
+  newsEmptyText: { fontSize: 13 },
   newsText: { flex: 1, justifyContent: 'space-between' },
   newsTitle: { lineHeight: 22.5, fontWeight: '500' },
   newsMeta: { flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 8 },

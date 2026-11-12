@@ -40,7 +40,7 @@ import { cardShadowCss, glowShadowCss, shadowCss, sh1Layers } from '../theme/sha
 import { NavBar } from '../components/ui';
 import { ScalePressable, ShiftPressable } from '../components/press';
 import { useToast } from '../components/toast';
-import { EARNINGS_CAL, type EarningsCalItem } from '../data/features';
+import { type EarningsCalItem } from '../data/features';
 import { isAuditMode } from '../utils/audit';
 import * as api from '../api';
 import type { ApiEarnings } from '../api/types';
@@ -94,7 +94,7 @@ export function EarningsCalendarScreen() {
 
   /** 后端数据 → 前端 `EarningsCalItem`（`slot` 归一为「盘前 / 盘后」） */
   const calendar = useMemo<EarningsCalItem[]>(() => {
-    if (!remoteCal.length) return EARNINGS_CAL;
+    // ⚠️ 纯后端（2026-11-12）：不再回退静态 EARNINGS_CAL
     return remoteCal.map((e) => ({
       dayOffset: e.dayOffset ?? 0,
       name: e.name,

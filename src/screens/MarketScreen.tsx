@@ -39,16 +39,15 @@ import { ScalePressable } from '../components/press';
 import { IndexCard, StockRow, Ticker, DistributionChart, SectorRow, GridIcon } from '../components/market';
 import { ThinHScrollBar } from '../components/scrollbar';
 import { GradientText } from '../components/hero';
-import { MK_IDX, TICKER_CODES, DISTRIBUTION, HOT_STOCKS } from '../data/quotes';
-import { EARNINGS_LIST } from '../data/earnings';
-import { SECTOR_DEFS } from '../data/features';
+import { TICKER_CODES } from '../data/quotes';
 import { useAppStore } from '../store/useAppStore';
 import { useMarketClock } from '../hooks/useLiveQuotes';
-import { useRemoteMarket } from '../hooks/useRemoteData';
+import { useRemoteMarket, useRemoteIndices } from '../hooks/useRemoteData';
 import { useAccountGuard } from '../hooks/useAccountGuard';
 import { useWatchToggle } from '../hooks/useWatchToggle';
 import { isAuditMode } from '../utils/audit';
 import * as api from '../api';
+import type { ApiEarnings } from '../api/types';
 import {
   Palette,
   Search,
@@ -91,13 +90,15 @@ const MK_NAME: Record<MarketKey, string> = { CN: 'A股', HK: '港股', US: '美�
  *   `<div>可暗盘<b class="num">0</b></div><div>今日上市<b class="num">0</b></div></div>`
  *
  * ⚠️ 第 1 项是「可**申**购」，不是「可认购」。
+ *
+ * ⚠️ **2026-11-12：值改为后端 `/ipo/list` 的 `stats`**（原来写死 `0/2/0/0`）。
+ *    后端 `stats` 键为 `可认购 / 待上市 / 已上市`，与原型四项**不是一一对应**：
+ *      可申购 ← 可认购
+ *      公布中签 ← 后端未提供 ⇒ `--`
+ *      可暗盘   ← 后端未提供 ⇒ `--`
+ *      今日上市 ← 后端未提供 ⇒ `--`（`已上市` 是累计值，口径不同，不挪用）
  */
-const IPO_STATS = [
-  { label: '可申购', value: '0' },
-  { label: '公布中签', value: '2' },
-  { label: '可暗盘', value: '0' },
-  { label: '今日上市', value: '0' },
-];
+const IPO_STAT_LABELS = ['可申购', '公布中签', '可暗盘', '今日上市'] as const;
 
 /**
  * 各市场功能宫格 —— 严格对齐 `20261102.html`（新原型）的静态快照：
@@ -132,12 +133,6 @@ const GRIDS: Record<MarketKey, { label: string; icon: React.ComponentType<any> }
   ],
 };
 
-/** 港股指数卡顺序（原型 `head('HK',['HSI','HSIF','HSTECH','HSCEI'])`） */
-const HK_IDX = ['HSI', 'HSIF', 'HSTECH', 'HSCEI'];
-
-/** 热门港股 —— 用户要求显示 10 只 */
-const HOT_HK = HOT_STOCKS.HK;
-
 export function MarketScreen() {
   const navigation = useNavigation<Nav>();
   const insets = useSafeAreaInsets();
@@ -167,7 +162,7 @@ export function MarketScreen() {
    * 数据写入静态行情表（`src/api/remoteCache.ts`），
    * 页面里原有的 `QUOTES[code]` / `findQuote(code)` **零改动**即拿到真实数据。
    */
-  const { refresh: refreshQuotes } = useRemoteMarket(mkt);
+  const { refresh: refreshQuotes, list: backendQuotes } = useRemoteMarket(mkt);
 
   /** 行情状态说明（对应原型 `mktStatus`） */
   const MKT_STATUS: Record<MarketKey, string> = {
@@ -177,13 +172,54 @@ export function MarketScreen() {
   };
 
   /**
-   * 跑马灯指数 —— 严格对齐原型 `index.html:2104` `tickerHtml()`：
-   * SH / SZ / CYB / KC50 / HSI / HSTECH / HSCEI / DJI / IXIC / SPX
+   * ⚠️ **后端指数清单** —— `GET /market/indices`。
+   *
+   * 后端实测返回 12 个指数：
+   *   CN: SH / SZ / CYB / KC50 / 000300
+   *   HK: HSI / HSTECH / HSCEI / HSI2611
+   *   US: YM / IXIC / SPX
+   *
+   * ⇒ 指数卡与跑马灯**都以后端清单为准**，
+   *   不再用 `MK_IDX` / `TICKER_CODES` 写死的原型列表
+   *   （原型列表缺 `000300` / `HSI2611` / `YM`，与后端不一致）。
+   *
+   * ⚠️ **2026-11-12：纯后端** —— 后端不可用时展示空列表，
+   *    不再回退静态指数清单（否则会显示后端根本没有的指数 + 静态假价）。
    */
-  const tickerCodes = useMemo(() => TICKER_CODES, []);
+  const { list: backendIdx } = useRemoteIndices();
 
-  /** 指数卡列表（按市场分支） */
-  const idxCodes = mkt === 'HK' ? HK_IDX : MK_IDX[mkt];
+  /** 后端指数按市场分组（后端有值时优先） */
+  const backendIdxByMkt = useMemo(() => {
+    const g: Record<MarketKey, string[]> = { CN: [], HK: [], US: [] };
+    backendIdx.forEach((i) => {
+      if (i.mkt && g[i.mkt]) g[i.mkt].push(i.code);
+    });
+    return g;
+  }, [backendIdx]);
+
+  /**
+   * 跑马灯指数 —— 原型顺序：SH / SZ / CYB / KC50 / HSI / HSTECH / HSCEI / DJI / IXIC / SPX
+   *
+   * ⚠️ **纯后端（2026-11-12）** —— 指数清单只来自 `GET /market/indices`。
+   *    后端没有的指数（如 `DJI`）**不再用静态补齐**（否则显示的是静态假价）。
+   */
+  const tickerCodes = useMemo(() => {
+    const backend = [
+      ...backendIdxByMkt.CN,
+      ...backendIdxByMkt.HK,
+      ...backendIdxByMkt.US,
+    ];
+    if (!backend.length) return [];
+    // 原型跑马灯固定顺序（去掉后端没有的，保留原型有的）
+    const seen = new Set(backend);
+    const ordered = TICKER_CODES.filter((c) => seen.has(c));
+    // 后端多出来的指数（000300 / HSI2611 / YM）追加在末尾
+    const extra = backend.filter((c) => !TICKER_CODES.includes(c));
+    return [...ordered, ...extra];
+  }, [backendIdxByMkt]);
+
+  /** 指数卡列表（按市场分支）—— **纯后端** */
+  const idxCodes = useMemo(() => backendIdxByMkt[mkt], [backendIdxByMkt, mkt]);
 
   /**
    * ⚠️ **后端接入** —— 市场涨跌分布（`GET /market/distribution?market=`）。
@@ -209,14 +245,55 @@ export function MarketScreen() {
     };
   }, [mkt]);
 
-  /** 涨跌分布数据（后端优先，回退静态） */
-  const distItems = remoteDist.length ? remoteDist : DISTRIBUTION[mkt];
+  /**
+   * ⚠️ **纯后端数据**（2026-11-12）—— 不再回退静态 `DISTRIBUTION[mkt]`。
+   * 后端 `/market/distribution` 实测返回 11 档真实分布。
+   */
+  const distItems = remoteDist;
+
+  /**
+   * ⚠️ **IPO 统计 —— 后端真实数据**（2026-11-12）。
+   *
+   * 之前是写死的常量 `[{可申购:0},{公布中签:2},{可暗盘:0},{今日上市:0}]`。
+   * ⇒ 现在从 `GET /ipo/list` 的 `stats` 取「可认购」；
+   *    后端没提供的三项（公布中签 / 可暗盘 / 今日上市）显示 `--`。
+   */
+  const [ipoStats, setIpoStats] = useState<Record<string, number> | null>(null);
+  useEffect(() => {
+    if (isAuditMode()) return;
+    let alive = true;
+    api.content.fetchIpoList().then(
+      (r) => {
+        if (alive) setIpoStats(r?.stats ?? null);
+      },
+      () => {
+        if (alive) setIpoStats(null);
+      },
+    );
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  /** 四项统计（值来自后端；缺失 ⇒ `--`） */
+  const IPO_STATS = useMemo(
+    () =>
+      IPO_STAT_LABELS.map((label) => {
+        if (!ipoStats) return { label, value: '--' };
+        if (label === '可申购') {
+          const v = ipoStats['可认购'];
+          return { label, value: typeof v === 'number' ? String(v) : '--' };
+        }
+        /** 后端未提供这三项 ⇒ 诚实显示 `--` */
+        return { label, value: '--' };
+      }),
+    [ipoStats],
+  );
 
   /**
    * ⚠️ **后端接入** —— 行业板块（`GET /market/sectors`）。
    *
    * 后端实测返回 11 个真实板块（白酒 / 新能源 / 汽车 …）。
-   * 后端为空 ⇒ 回退静态 `SECTOR_DEFS`。
    */
   const [remoteSectors, setRemoteSectors] = useState<
     { name: string; change: number; leader: string }[]
@@ -235,8 +312,32 @@ export function MarketScreen() {
     };
   }, []);
 
-  /** 行业板块数据（后端优先，回退静态） */
-  const sectorItems = remoteSectors.length ? remoteSectors : SECTOR_DEFS;
+  /**
+   * ⚠️ **后端接入（2026-11-12）** —— 财报预告（`GET /news/earnings-calendar`）。
+   *
+   * 市场页底部的「财报日历」小卡之前用静态 `EARNINGS_LIST`（假数据），
+   * 现在一律用后端返回（实测 6 条真实财报）。
+   */
+  const [remoteEarnings, setRemoteEarnings] = useState<ApiEarnings[]>([]);
+  useEffect(() => {
+    if (isAuditMode()) return;
+    let alive = true;
+    api.content.fetchEarningsCalendar().then(
+      (r) => {
+        if (alive) setRemoteEarnings(r ?? []);
+      },
+      () => {},
+    );
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  /**
+   * ⚠️ **纯后端数据**（2026-11-12）—— 不再回退静态 `SECTOR_DEFS`。
+   * 后端 `/market/sectors` 实测返回 11 个真实板块。
+   */
+  const sectorItems = remoteSectors;
 
   /**
    * 港股 IPO 卡的文字色 —— 原型 `.ipo .kv div{ color:#333 }`，
@@ -442,9 +543,23 @@ export function MarketScreen() {
     [guardAccount, guardLogin, navigation],
   );
 
-  /** 热门股票（按市场分支） */
-  const hotCodes =
-    mkt === 'HK' ? HOT_HK : mkt === 'US' ? HOT_STOCKS.US : HOT_STOCKS.CN;
+  /**
+   * ⚠️ **热门股票 —— 纯后端**（2026-11-12）。
+   *
+   * 之前用静态 `HOT_STOCKS`（含 mock 假标的）⇒ 热门列表会出现
+   * 后端根本没有的「工商银行 / 中国移动 / 安踏体育 …」。
+   *
+   * ⇒ 现在：从**当前市场的后端行情**里取前 N 只（按后端返回顺序），
+   *    并**剔除指数**（指数在上面的指数卡区已经展示）。
+   *
+   * 后端未就绪 ⇒ 空列表（不再用静态假标的兜底）。
+   */
+  const hotCodes = useMemo(() => {
+    const fromBackend = backendQuotes
+      .filter((q) => q.mkt === mkt && !q.idx)
+      .map((q) => q.code);
+    return fromBackend.slice(0, 10);
+  }, [backendQuotes, mkt]);
 
   /** 热门列表标题 */
   const hotTitle = mkt === 'HK' ? '热门港股' : mkt === 'US' ? '热门美股' : '热门A股';
@@ -488,15 +603,17 @@ export function MarketScreen() {
       />
       <View style={st.earnings}>
         {/**
-         * 原型 `index.html` `earnHtml()` —— **只显示 2 项**（谷歌A / 微软）：
-         *   `<div onclick="openDetail('GOOGL')">…谷歌A…</div>`
-         *   `<div onclick="openDetail('MSFT')">…微软…</div>`
-         * 科磊（KLAC）只在「资讯 · 财报前瞻」大卡中出现，不在市场页日历里。
+         * ⚠️ **后端接入（2026-11-12）** —— 财报预告改为**后端数据**。
+         *
+         * 之前用静态 `EARNINGS_LIST`（谷歌A / 微软 / 科磊）⇒ 市场页显示的是**假财报**。
+         * ⇒ 现在用 `GET /news/earnings-calendar` 的前 2 条。
+         *
+         * ⚠️ 后端结构：`{dayOffset, date, name, code, slot, eps, rev}`。
          */}
-        {EARNINGS_LIST.slice(0, 2).map((e, i) => (
+        {remoteEarnings.slice(0, 2).map((e, i) => (
           <ScalePressable
-            key={e.code}
-            onPress={() => openDetail(e.code)}
+            key={e.code || `${e.name}-${i}`}
+            onPress={() => e.code && openDetail(e.code)}
             scale={0.98}
             duration={120}
             style={[
@@ -509,26 +626,24 @@ export function MarketScreen() {
           >
             <View style={st.earnCo}>
               <View style={st.earnLogo}>
-                {e.logo ? (
-                  <e.logo size={26} color={colors.t1} />
-                ) : (
-                  <Text style={{ color: colors.t1, fontWeight: '700', fontSize: 11 }}>
-                    {e.logoText}
-                  </Text>
-                )}
+                <Text style={{ color: colors.t1, fontWeight: '700', fontSize: 11 }}>
+                  {(e.code || e.name).slice(0, 4)}
+                </Text>
               </View>
               <View>
                 <Text style={[st.earnName, { color: colors.t1, fontSize: 13.5 * fontScale }]}>
                   {e.name}
                 </Text>
                 <Text style={{ color: colors.t3, fontSize: 12 * fontScale, marginTop: 2 }}>
-                  {e.when.replace('发布', '')}
+                  {(e.slot ?? '').replace('发布', '')}
                 </Text>
               </View>
             </View>
             <Text style={{ color: colors.t2, fontSize: 12 * fontScale }}>
               预估营收{' '}
-              <Text style={{ color: up, fontWeight: '600' }}>+{e.rev.toFixed(2)}%⬆</Text>
+              <Text style={{ color: up, fontWeight: '600' }}>
+                {e.rev ? String(e.rev) : '—'}
+              </Text>
             </Text>
           </ScalePressable>
         ))}

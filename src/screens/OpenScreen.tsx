@@ -32,13 +32,19 @@ import {
   Mail,
 } from '../icons/generated';
 import { useAppStore } from '../store/useAppStore';
-import { hms } from '../data/funds';
+import {
+  hms,
+  HOLDINGS,
+  WALLET,
+} from '../data/funds';
+import { findQuote } from '../data/quotes';
+import { useRemoteFunds, useFundsVersion } from '../hooks/useRemoteData';
 import { FEATURE_ROUTES } from '../navigation/featureRoutes';
 import { useAccountGuard } from '../hooks/useAccountGuard';
 import { useTradePermGuard } from '../hooks/useTradePermGuard';
 import { useChevron, useCollapse } from '../hooks/useAnimations';
 import { ScalePressable } from '../components/press';
-import { useLiveQuote } from '../hooks/useLiveQuotes';
+import { useLiveQuote, useQuotesVersion } from '../hooks/useLiveQuotes';
 import type { RootStackParamList } from '../navigation/routes';
 import { TABBAR_CONTENT_PADDING } from '../navigation/RootNavigator';
 
@@ -47,49 +53,26 @@ type Nav = NativeStackNavigationProp<RootStackParamList>;
 const CURRENCIES = ['CNY', 'HKD', 'USD'] as const;
 type Cur = (typeof CURRENCIES)[number];
 
-/** 各币种资产数据（演示） */
-const BALANCE: Record<
-  Cur,
-  {
-    total: number;
-    marketValue: number;
-    profit: number;
-    today: number;
-    available: number;
-    withdrawable: number;
-    fee: number;
-  }
-> = {
-  CNY: {
-    total: 73444.7,
-    marketValue: 53444.7,
-    profit: 2964.7,
-    today: 1113.7,
-    available: 20000.0,
-    withdrawable: 20000.0,
-    fee: 0,
-  },
-  HKD: {
-    total: 252098.0,
-    marketValue: 227098.0,
-    profit: 45818.0,
-    today: 4898.0,
-    available: 25000.0,
-    withdrawable: 25000.0,
-    fee: 0,
-  },
-  USD: {
-    total: 21292.6,
-    marketValue: 18292.6,
-    profit: 3207.6,
-    today: 20.1,
-    available: 3000.0,
-    withdrawable: 3000.0,
-    fee: 0,
-  },
-};
+/**
+ * ⚠️ **2026-11-12：资产页全部改为后端实时计算** ——
+ *
+ * 之前这里写死了 3 组**演示数据**：
+ *   - `BALANCE`（总资产 73444.7 / 252098.0 / 21292.6 …）
+ *   - `HOLDINGS`（茅台 1458.37 / 特斯拉 448.98 …）
+ *   - `MKTS`（各市场汇总）
+ * ⇒ 未登录、接口失败时页面上显示的仍是**假的资产组合**。
+ *
+ * ⇒ 现在：
+ *   - 持仓 → `src/data/funds.ts` 的 `HOLDINGS`（由 `/fund/positions` 写入）
+ *   - 现价 → `ALL_QUOTES`（由 `/market/quotes` 写入）
+ *   - 现金 → `WALLET`（由 `/fund/wallet` 写入）
+ *   - 全部为 0 / 空时显示「暂无持仓 / 暂无资产」等**诚实空状态**。
+ */
 
-/** 持仓演示数据（与原型一致） */
+/** 市场 → 该市场计价币种 */
+const CUR_MKT: Record<'CN' | 'HK' | 'US', Cur> = { CN: 'CNY', HK: 'HKD', US: 'USD' };
+
+/** 持仓（由后端写入，页面上实时计算市值 / 盈亏） */
 interface Holding {
   code: string;
   name: string;
@@ -97,23 +80,31 @@ interface Holding {
   cur: Cur;
   qty: number;
   cost: number;
+  /** 现价（后端行情） */
   price: number;
-  /** 当日盈亏 */
-  dayPnl: number;
-  dayPct: number;
+  /** 昨收（后端行情） */
+  prev: number;
 }
 
-const HOLDINGS: Holding[] = [
-  { code: '600519', name: '贵州茅台', mkt: 'CN', cur: 'CNY', qty: 10, cost: 1520, price: 1458.37, dayPnl: 126.7, dayPct: 0.88 },
-  { code: '300750', name: '宁德时代', mkt: 'CN', cur: 'CNY', qty: 100, cost: 352.8, price: 388.61, dayPnl: 987.0, dayPct: 2.61 },
-  { code: '00700', name: '腾讯控股', mkt: 'HK', cur: 'HKD', qty: 200, cost: 520.4, price: 612.19, dayPnl: 1638.0, dayPct: 1.36 },
-  { code: '01810', name: '小米集团-W', mkt: 'HK', cur: 'HKD', qty: 2000, cost: 38.6, price: 52.33, dayPnl: 3260.0, dayPct: 3.21 },
-  { code: 'NVDA', name: '英伟达', mkt: 'US', cur: 'USD', qty: 50, cost: 142.3, price: 186.26, dayPnl: -107.5, dayPct: -1.14 },
-  { code: 'TSLA', name: '特斯拉', mkt: 'US', cur: 'USD', qty: 20, cost: 398.5, price: 448.98, dayPnl: 127.6, dayPct: 1.44 },
-];
+/** 各币种资产数据 —— **由后端持仓 + 行情 + 钱包实时算出** */
+interface Balance {
+  total: number;
+  marketValue: number;
+  profit: number;
+  today: number;
+  available: number;
+  withdrawable: number;
+  fee: number;
+  /** ⚠️ 该币种**没有任何后端数据**（未登录 / 接口 401 / 空） */
+  empty: boolean;
+}
 
-/** 市场分组定义 */
-const MKTS: {
+const CUR_LABEL: Record<Cur, string> = { CNY: 'CNY', HKD: 'HKD', USD: 'USD' };
+
+/**
+ * 市场分组 —— **由后端持仓实时汇总**（不再写死）。
+ */
+interface MarketGroup {
   key: Cur;
   mkt: 'CN' | 'HK' | 'US';
   label: string;
@@ -122,13 +113,9 @@ const MKTS: {
   marketValue: number;
   profit: number;
   today: number;
-}[] = [
-  { key: 'CNY', mkt: 'CN', label: 'A股', Flag: 中国, total: 73444.7, marketValue: 53444.7, profit: 2964.7, today: 1113.7 },
-  { key: 'HKD', mkt: 'HK', label: '港股', Flag: 香港, total: 252098.0, marketValue: 227098.0, profit: 45818.0, today: 4898.0 },
-  { key: 'USD', mkt: 'US', label: '美股', Flag: 美国, total: 21292.6, marketValue: 18292.6, profit: 3207.6, today: 20.1 },
-];
-
-const CUR_LABEL: Record<Cur, string> = { CNY: 'CNY', HKD: 'HKD', USD: 'USD' };
+  /** ⚠️ 该市场**没有任何后端数据**（未登录 / 接口 401 / 空） */
+  empty: boolean;
+}
 
 /**
  * 需要**已开户**才能进入的快捷入口 —— 对应原型 `needAcct()`。
@@ -142,6 +129,17 @@ function num(v: number, digits = 2): string {
     minimumFractionDigits: digits,
     maximumFractionDigits: digits,
   });
+}
+
+/**
+ * ⚠️ **2026-11-12：诚实空状态**
+ *
+ * 未登录 / 接口 401 / 接口空数据时，页面上原本显示的是写死的演示资产。
+ * ⇒ 现在没有真实数据时统一显示 `--`（而不是 `0.00`，
+ *    避免用户误以为「资产真的归零」）。
+ */
+function dashIf(v: number, empty: boolean, digits = 2): string {
+  return empty ? '--' : num(v, digits);
 }
 
 /**
@@ -173,7 +171,14 @@ function HoldingRow({ h }: { h: Holding }) {
   /** 现价：实时价优先 */
   const price = live.raw?.code ? live.p || h.price : h.price;
   const mv = price * h.qty;
-  const c = h.dayPnl >= 0 ? up : down;
+  /**
+   * ⚠️ **2026-11-12：当日盈亏由后端行情实时算**
+   * （昨收 `prev` 来自 `/market/quotes`）⇒ 不再使用写死的演示盈亏。
+   */
+  const prev = live.raw?.code ? live.prev : h.prev;
+  const dayPnl = (price - prev) * h.qty;
+  const dayPct = prev ? ((price - prev) / prev) * 100 : 0;
+  const c = dayPnl >= 0 ? up : down;
 
   return (
     /**
@@ -201,12 +206,12 @@ function HoldingRow({ h }: { h: Holding }) {
       </View>
       <View style={st.hmTCell3}>
         <Text style={[st.hmTValue, { color: c }]}>
-          {h.dayPnl >= 0 ? '+' : ''}
-          {num(h.dayPnl)}
+          {dayPnl >= 0 ? '+' : ''}
+          {num(dayPnl)}
         </Text>
         <Text style={[st.hmTSub, { color: c }]}>
-          {h.dayPct >= 0 ? '+' : ''}
-          {num(h.dayPct)}%
+          {dayPct >= 0 ? '+' : ''}
+          {num(dayPct)}%
         </Text>
       </View>
     </Pressable>
@@ -272,7 +277,7 @@ function MarketSection({
   sortAsc,
   onSort,
 }: {
-  m: (typeof MKTS)[number];
+  m: MarketGroup;
   list: Holding[];
   open: boolean;
   onToggle: () => void;
@@ -299,7 +304,7 @@ function MarketSection({
       <ScalePressable onPress={onToggle} scale={0.99} duration={120} style={st.hmH}>
         <m.Flag size={18} />
         <Text style={[st.hmTitle, { color: colors.t1, fontSize: 16 * fontScale }]}>
-          {m.label} <Text style={st.hmNum}>{num(m.total)}</Text>
+          {m.label} <Text style={st.hmNum}>{m.empty ? '--' : num(m.total)}</Text>
         </Text>
         <Text style={st.hmCur}>{m.key}</Text>
         <Animated.Text style={[st.hmArrow, { color: '#A3ABBA' }, arrow]}>
@@ -320,15 +325,21 @@ function MarketSection({
           <View style={st.hmS}>
             <View style={st.hmSItem}>
               <Text style={st.hmSLabel}>持仓市值</Text>
-              <Text style={[st.hmSValue, { color: colors.t1 }]}>{num(m.marketValue)}</Text>
+              <Text style={[st.hmSValue, { color: colors.t1 }]}>
+                {m.empty ? '--' : num(m.marketValue)}
+              </Text>
             </View>
             <View style={[st.hmSItem, { alignItems: 'center' }]}>
               <Text style={st.hmSLabel}>持仓盈亏</Text>
-              <Text style={[st.hmSValue, { color: up }]}>+{num(m.profit)}</Text>
+              <Text style={[st.hmSValue, { color: up }]}>
+                {m.empty ? '--' : `${m.profit >= 0 ? '+' : ''}${num(m.profit)}`}
+              </Text>
             </View>
             <View style={[st.hmSItem, { alignItems: 'flex-end' }]}>
               <Text style={st.hmSLabel}>当日盈亏</Text>
-              <Text style={[st.hmSValue, { color: up }]}>+{num(m.today)}</Text>
+              <Text style={[st.hmSValue, { color: up }]}>
+                {m.empty ? '--' : `${m.today >= 0 ? '+' : ''}${num(m.today)}`}
+              </Text>
             </View>
           </View>
 
@@ -349,10 +360,16 @@ function MarketSection({
             </ScalePressable>
           </View>
 
-          {/* 持仓行 */}
-          {list.map((h) => (
-            <HoldingRow key={h.code} h={h} />
-          ))}
+          {/* 持仓行 —— 无后端数据时显示诚实空状态 */}
+          {list.length === 0 ? (
+            <View style={st.hmEmpty}>
+              <Text style={[st.hmEmptyText, { color: colors.t3 }]}>
+                {m.empty ? '暂无持仓' : '暂无持仓数据'}
+              </Text>
+            </View>
+          ) : (
+            list.map((h) => <HoldingRow key={h.code} h={h} />)
+          )}
         </View>
       </Animated.View>
     </View>
@@ -378,7 +395,72 @@ export function OpenScreen() {
   const guardAccount = useAccountGuard('account');
   const guardLogin = useAccountGuard('login');
 
-  const bal = BALANCE[cur];
+  /**
+   * ⚠️ **后端接入** —— 拉取真实钱包 / 持仓 / 汇率。
+   *
+   * 数据写入 `src/data/funds.ts` 的 `WALLET` / `HOLDINGS`，
+   * 下面直接读取即拿到真实数据。
+   */
+  useRemoteFunds();
+  /** ⚠️ **资金版本号** —— 资金到位后触发重算 */
+  const fundsVersion = useFundsVersion();
+  /** ⚠️ **行情版本号** —— 后端真实价到位后触发重算 */
+  const quotesVersion = useQuotesVersion();
+
+  /**
+   * 持仓（由 `/fund/positions` 写入 `HOLDINGS`）→ 补上行情（`ALL_QUOTES`）。
+   *
+   * ⚠️ `ALL_QUOTES` 被后端行情**原地覆盖** ⇒ 必须依赖 `quotesVersion` 才会重算。
+   */
+  const holdings: Holding[] = useMemo(() => {
+    return HOLDINGS.map((h) => {
+      const q = findQuote(h.code);
+      const mkt = h.market;
+      return {
+        code: h.code,
+        name: q?.name ?? h.name,
+        mkt,
+        cur: CUR_MKT[mkt],
+        qty: h.qty,
+        cost: h.cost,
+        price: q?.p ?? 0,
+        prev: q?.prev ?? q?.p ?? 0,
+      };
+    });
+  }, [fundsVersion, quotesVersion]);
+
+  /**
+   * 各币种资产汇总 —— **由持仓 + 行情 + 钱包实时计算**（不再写死）。
+   *
+   * 口径（与原型 `asTab` 一致）：
+   *   - 市值 / 盈亏 / 当日盈亏：按持仓所属市场的币种原币计算后求和
+   *   - 可用 / 可取 = 该币种钱包余额
+   *   - 总资产 = 市值 + 可用
+   */
+  const balances = useMemo<Record<Cur, Balance>>(() => {
+    const out = {} as Record<Cur, Balance>;
+    for (const c of CURRENCIES) {
+      const rows = holdings.filter((h) => h.cur === c);
+      const marketValue = rows.reduce((s, h) => s + h.price * h.qty, 0);
+      const profit = rows.reduce((s, h) => s + (h.price - h.cost) * h.qty, 0);
+      const today = rows.reduce((s, h) => s + (h.price - h.prev) * h.qty, 0);
+      const cash = WALLET[c] ?? 0;
+      out[c] = {
+        total: marketValue + cash,
+        marketValue,
+        profit,
+        today,
+        available: cash,
+        withdrawable: cash,
+        fee: 0,
+        /** 无持仓且钱包无余额 ⇒ 无后端数据 */
+        empty: rows.length === 0 && cash === 0,
+      };
+    }
+    return out;
+  }, [holdings, fundsVersion]);
+
+  const bal = balances[cur];
 
   /**
    * 当日订单（用户需求 6）—— 只取**今天**的委托。
@@ -395,11 +477,40 @@ export function OpenScreen() {
   /** 按市场分组持仓 */
   const grouped = useMemo(() => {
     const map: Record<string, Holding[]> = { CN: [], HK: [], US: [] };
-    HOLDINGS.forEach((h) => {
+    holdings.forEach((h) => {
       map[h.mkt].push(h);
     });
     return map;
-  }, []);
+  }, [holdings]);
+
+  /**
+   * 各市场分组汇总 —— **由持仓实时算**（不再写死 `MKTS`）。
+   */
+  const mkts = useMemo<MarketGroup[]>(() => {
+    const defs: {
+      key: Cur;
+      mkt: 'CN' | 'HK' | 'US';
+      label: string;
+      Flag: React.ComponentType<{ size?: number }>;
+    }[] = [
+      { key: 'CNY', mkt: 'CN', label: 'A股', Flag: 中国 },
+      { key: 'HKD', mkt: 'HK', label: '港股', Flag: 香港 },
+      { key: 'USD', mkt: 'US', label: '美股', Flag: 美国 },
+    ];
+    return defs.map((d) => {
+      const b = balances[d.key];
+      const rows = holdings.filter((h) => h.mkt === d.mkt);
+      return {
+        ...d,
+        total: b.marketValue + (WALLET[d.key] ?? 0),
+        marketValue: b.marketValue,
+        profit: b.profit,
+        today: b.today,
+        /** 该市场无持仓且钱包无余额 */
+        empty: rows.length === 0 && (WALLET[d.key] ?? 0) === 0,
+      };
+    });
+  }, [balances, fundsVersion]);
 
   /** 排序（由 MarketSection 内部维护排序状态，这里按当前排序返回） */
   const sortHoldings = (list: Holding[]) => {
@@ -414,8 +525,8 @@ export function OpenScreen() {
         va = a.price;
         vb = b.price;
       } else {
-        va = a.dayPnl;
-        vb = b.dayPnl;
+        va = (a.price - a.prev) * a.qty;
+        vb = (b.price - b.prev) * b.qty;
       }
       return sortAsc ? va - vb : vb - va;
     });
@@ -619,7 +730,7 @@ export function OpenScreen() {
                 },
               ]}
             >
-              {num(bal.total)}
+              {dashIf(bal.total, bal.empty)}
             </Text>
 
             <View style={st.heroRow3}>
@@ -644,7 +755,7 @@ export function OpenScreen() {
                     },
                   ]}
                 >
-                  {num(bal.marketValue)}
+                  {dashIf(bal.marketValue, bal.empty)}
                 </Text>
               </View>
               <View style={st.heroRow3Item}>
@@ -688,8 +799,9 @@ export function OpenScreen() {
                     },
                   ]}
                 >
-                  {bal.profit >= 0 ? '+' : ''}
-                  {num(bal.profit)}
+                  {bal.empty
+                    ? '--'
+                    : `${bal.profit >= 0 ? '+' : ''}${num(bal.profit)}`}
                 </Text>
               </View>
               <View style={[st.heroRow3Item, { alignItems: 'flex-end' }]}>
@@ -718,8 +830,7 @@ export function OpenScreen() {
                     },
                   ]}
                 >
-                  {bal.today >= 0 ? '+' : ''}
-                  {num(bal.today)}
+                  {bal.empty ? '--' : `${bal.today >= 0 ? '+' : ''}${num(bal.today)}`}
                 </Text>
               </View>
             </View>
@@ -754,7 +865,7 @@ export function OpenScreen() {
                     },
                   ]}
                 >
-                  {num(bal.available)}
+                  {dashIf(bal.available, bal.empty)}
                 </Text>
               </View>
               <View style={st.heroRow3Item}>
@@ -778,7 +889,7 @@ export function OpenScreen() {
                     },
                   ]}
                 >
-                  {num(bal.withdrawable)}
+                  {dashIf(bal.withdrawable, bal.empty)}
                 </Text>
               </View>
               <ScalePressable
@@ -1026,7 +1137,7 @@ export function OpenScreen() {
                 </View>
               )
             ) : (
-              MKTS.map((m) => (
+              mkts.map((m) => (
                 <MarketSection
                   key={m.mkt}
                   m={m}
@@ -1158,6 +1269,15 @@ const st = StyleSheet.create({
   hmArrow: { marginLeft: 'auto', fontSize: 18 },
   hmDrop: { overflow: 'hidden' },
   hmDropInner: {},
+
+  /** ⚠️ 2026-11-12：无后端持仓时的空状态 */
+  hmEmpty: {
+    paddingVertical: 18,
+    alignItems: 'center',
+  },
+  hmEmptyText: {
+    fontSize: 13,
+  },
 
   hmS: {
     flexDirection: 'row',

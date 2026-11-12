@@ -60,7 +60,6 @@ import { useToast } from '../components/toast';
 import { TblHead, TblRow, TblText, TblNum, TblBold, TblSub } from '../components/table';
 import { ALL_QUOTES } from '../data/quotes';
 import {
-  buildWrList,
   WR_TYPES,
   WR_UNDERLYINGS,
   type WrType,
@@ -110,12 +109,11 @@ export function WarrantCenterScreen() {
   const [qty, setQty] = useState('10000');
 
   const basePrice = ALL_QUOTES[underlying]?.p ?? 0;
-
   /**
    * ⚠️ **后端接入** —— 轮证列表（`GET /market/warrants`）。
    *
    * 后端实测返回真实轮证（恒生摩通牛A 61234，收回价 21500，到期 2026-11-28）。
-   * 后端为空 ⇒ 回退原型静态 `buildWrList`。
+   * 后端为空 ⇒ 展示空列表（不再造假数据）。
    *
    * ⚠️ 审计模式跳过远端，避免污染静态基线。
    */
@@ -134,13 +132,12 @@ export function WarrantCenterScreen() {
     };
   }, [type, underlying]);
 
-  const list = useMemo<WrRow[]>(
-    () =>
-      remote.length
-        ? remote
-        : buildWrList(type, underlying, basePrice),
-    [basePrice, remote, type, underlying],
-  );
+  /**
+   * ⚠️ **纯后端（2026-11-12）** —— 不再回退 `buildWrList()`。
+   *
+   * 之前回退的是 `rng()` 伪随机生成的**假轮证**（价格 / 杠杆 / 收回价）。
+   */
+  const list = useMemo<WrRow[]>(() => remote, [remote]);
 
   /** 收回价 / 行使价列名 */
   const strikeLabel = /牛|熊/.test(type) ? '收回价' : '行使价';

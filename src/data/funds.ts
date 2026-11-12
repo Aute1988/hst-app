@@ -5,10 +5,10 @@
  */
 import type { MarketKey } from '../types/market';
 import { withMock } from '../utils/mock';
+import { isAuditMode } from '../utils/audit';
 import {
   MOCK_ACTIVITIES,
   MOCK_CUSTOMER_KB,
-  MOCK_DEPOSIT_CHANNELS,
   MOCK_FAQ_ENTRIES,
   MOCK_HOLDINGS,
   MOCK_FEE_SEED,
@@ -20,6 +20,13 @@ import {
 
 export const CURRENCIES = ['CNY', 'HKD', 'USD'] as const;
 export type Currency = (typeof CURRENCIES)[number];
+
+/**
+ * ⚠️ **审计模式**（`?audit=1`）—— 保留原型演示数据作为 1:1 比对基线。
+ *
+ * 正常运行时**一律以后端接口为准**（未登录 / 接口无数据 ⇒ 显示空状态）。
+ */
+const AUDIT = isAuditMode();
 
 /** 币种与市场对应：CNY → A股，HKD → 港股，USD → 美股 */
 export const CURRENCY_MARKET: Record<Currency, MarketKey> = {
@@ -54,13 +61,14 @@ export const CURRENCY_MARKET: Record<Currency, MarketKey> = {
  *    由 `src/api/remoteCache.ts` 在拉取后端数据后**原地覆盖**，
  *    ⇒ 页面里原有的 `WALLET` / `HOLDINGS` 读取**零改动**即拿到真实数据。
  *
- * 默认值仍为原型演示值（后端未登录 / 未拉取时兜底）。
+ * ⚠️ **2026-11-12：默认不再伪造余额** ——
+ *    之前默认值是原型演示值 `{CNY:20000, HKD:25000, USD:3000}`，
+ *    未登录时后端 `/fund/wallet` 返回 401 ⇒ 页面上会显示**假的 2 万现金**。
+ *    ⇒ 现在默认为 **0**（审计模式 `?audit=1` 保留原型基线）。
  */
-export const WALLET: Record<Currency, number> = {
-  CNY: 20000,
-  HKD: 25000,
-  USD: 3000,
-};
+export const WALLET: Record<Currency, number> = AUDIT
+  ? { CNY: 20000, HKD: 25000, USD: 3000 }
+  : { CNY: 0, HKD: 0, USD: 0 };
 
 /** 原型 `walCur()` —— USDT 复用 USD 钱包 */
 export const WALLET_CUR = (c: 'CNY' | 'HKD' | 'USD' | 'USDT'): Currency =>
@@ -97,16 +105,21 @@ export interface HoldingItem {
  * 由 `src/api/remoteCache.ts` 在拉取 `GET /fund/positions` 后**原地覆盖**，
  * ⇒ 页面里原有的 `HOLDINGS` 读取**零改动**即拿到真实数据。
  *
- * 默认值为原型演示数据（后端未登录 / 未拉取时兜底）。
+ * ⚠️ **2026-11-12：默认不再伪造持仓** ——
+ *    之前默认值是 6 只原型演示持仓（茅台 / 宁德 / 腾讯 / 小米 / 英伟达 / 特斯拉），
+ *    未登录时后端 `/fund/positions` 返回 401 ⇒ 页面上显示的是**假的持仓组合**。
+ *    ⇒ 现在默认为 **空数组**（审计模式 `?audit=1` 保留原型基线）。
  */
-export const HOLDINGS: HoldingItem[] = withMock(MOCK_HOLDINGS, [
-  { code: '600519', name: '贵州茅台', market: 'CN', qty: 10, cost: 1520 },
-  { code: '300750', name: '宁德时代', market: 'CN', qty: 100, cost: 352.8 },
-  { code: '00700', name: '腾讯控股', market: 'HK', qty: 200, cost: 520.4 },
-  { code: '01810', name: '小米集团-W', market: 'HK', qty: 2000, cost: 38.6 },
-  { code: 'NVDA', name: '英伟达', market: 'US', qty: 50, cost: 142.3 },
-  { code: 'TSLA', name: '特斯拉', market: 'US', qty: 20, cost: 398.5 },
-]);
+export const HOLDINGS: HoldingItem[] = AUDIT
+  ? withMock(MOCK_HOLDINGS, [
+      { code: '600519', name: '贵州茅台', market: 'CN', qty: 10, cost: 1520 },
+      { code: '300750', name: '宁德时代', market: 'CN', qty: 100, cost: 352.8 },
+      { code: '00700', name: '腾讯控股', market: 'HK', qty: 200, cost: 520.4 },
+      { code: '01810', name: '小米集团-W', market: 'HK', qty: 2000, cost: 38.6 },
+      { code: 'NVDA', name: '英伟达', market: 'US', qty: 50, cost: 142.3 },
+      { code: 'TSLA', name: '特斯拉', market: 'US', qty: 20, cost: 398.5 },
+    ])
+  : [];
 
 /**
  * 钱包总额（换算到目标币种）—— 原型 `walTotal()`
@@ -136,6 +149,42 @@ export function holdingRate(mkt: MarketKey, cur: Currency): number {
 }
 
 /* ------------------------------------------------------------------ *
+ * 资金版本号（响应式）
+ * ------------------------------------------------------------------ */
+
+/**
+ * ⚠️ **资金数据版本号**（2026-11-12）。
+ *
+ * `applyRemoteWallet()` / `applyRemotePositions()` / `applyRemoteRates()`
+ * 会**原地改写** `WALLET` / `HOLDINGS` / `FXR`，
+ * 但组件的 `useMemo` 若只依赖 `[cur]` 等不随资金变化的量，
+ * ⇒ 后端资金到达后 **memo 不重算** ⇒ 页面仍显示旧（空）数据。
+ *
+ * ⇒ 把本 Hook 的版本号加进 `useMemo` 依赖数组即可。
+ */
+let fundsVersion = 0;
+const fundsListeners = new Set<() => void>();
+
+/** 资金数据变更时递增版本号并通知订阅者 */
+export function bumpFundsVersion(): void {
+  fundsVersion += 1;
+  fundsListeners.forEach((l) => l());
+}
+
+/** 订阅资金数据变化 */
+export function subscribeFunds(cb: () => void): () => void {
+  fundsListeners.add(cb);
+  return () => {
+    fundsListeners.delete(cb);
+  };
+}
+
+/** 读取当前资金数据版本号 */
+export function getFundsVersion(): number {
+  return fundsVersion;
+}
+
+/* ------------------------------------------------------------------ *
  * 收款通道（银行）
  * ------------------------------------------------------------------ */
 
@@ -152,57 +201,13 @@ export interface DepositChannel {
 }
 
 /**
- * 收款通道 —— **严格照搬原型写死值**。
+ * ⚠️ **2026-11-12：已删除静态收款通道 `DEPOSIT_CHANNELS`**。
  *
- * 原型 `index.html` 的 `DP_BANK` / `DP_ACC` / `DP_SW`：
- *   `DP_BANK={通道一:'中银香港',通道二:'汇丰银行',通道三:'招商永隆',通道四:'渣打银行'}`
- *   `DP_ACC ={通道一:'012-875-0',通道二:'004-512-3',通道三:'020-118-6',通道四:'003-447-2'}`
- *   `DP_SW  ={通道一:'BKCHHKHH',通道二:'HSBCHKHH',通道三:'WIHBHKHH',通道四:'SCBLHKHH'}`
+ * 原型写死的 4 个通道（中银香港 / 汇丰 / 招商永隆 / 渣打）含**虚构的银行账号前缀**
+ * ⇒ 用户照着转账会把钱打进**不存在的账户** ⇒ **严重资金风险**。
  *
- * 原型 `组件/功能页/61_资金存入.html` 的 `#dpB` 是**固定 4 个通道**（与币种无关）：
- *   `<span class="chip on" data-v="通道一">通道一</span> … 通道四`
- *
- * 完整账号 = `DP_ACC[通道]` + `-` + 机构码后 4 位 + `88`
- * （原型：`${DP_ACC[onv('dpB')]||'012-875-0'}-${(S.org||'0000').slice(-4)}88`）
+ * ⇒ 现在**只认后端** `GET /fund/deposit-channels` 下发的通道与账号。
  */
-export const DEPOSIT_CHANNELS: DepositChannel[] = withMock(MOCK_DEPOSIT_CHANNELS, [
-  {
-    id: 'ch1',
-    label: '通道一',
-    bank: '中银香港',
-    accountName: 'Huasheng Securities Ltd.',
-    accountPrefix: '012-875-0',
-    swift: 'BKCHHKHH',
-    arrival: '工作日约 1~2 小时',
-  },
-  {
-    id: 'ch2',
-    label: '通道二',
-    bank: '汇丰银行',
-    accountName: 'Huasheng Securities Ltd.',
-    accountPrefix: '004-512-3',
-    swift: 'HSBCHKHH',
-    arrival: '工作日约 1~2 小时',
-  },
-  {
-    id: 'ch3',
-    label: '通道三',
-    bank: '招商永隆',
-    accountName: 'Huasheng Securities Ltd.',
-    accountPrefix: '020-118-6',
-    swift: 'WIHBHKHH',
-    arrival: '工作日约 1~2 小时',
-  },
-  {
-    id: 'ch4',
-    label: '通道四',
-    bank: '渣打银行',
-    accountName: 'Huasheng Securities Ltd.',
-    accountPrefix: '003-447-2',
-    swift: 'SCBLHKHH',
-    arrival: '工作日约 1~2 小时',
-  },
-]);
 
 /* ------------------------------------------------------------------ *
  * USDT 充值
@@ -211,18 +216,12 @@ export const DEPOSIT_CHANNELS: DepositChannel[] = withMock(MOCK_DEPOSIT_CHANNELS
 export const USDT_NETWORKS = ['TRC20', 'ERC20'] as const;
 export type UsdtNetwork = (typeof USDT_NETWORKS)[number];
 
-export const USDT_DEPOSIT_INFO: Record<UsdtNetwork, { address: string; min: number; arrival: string }> = {
-  TRC20: {
-    address: 'TQn9Y2khEsLJW1ChVWFMSMeRDow5KcbLSE',
-    min: 10,
-    arrival: '约 5~15 分钟到账',
-  },
-  ERC20: {
-    address: '0x8Ba1f109551bD432803012645Ac136ddd64DBA72',
-    min: 10,
-    arrival: '约 15~30 分钟到账',
-  },
-};
+/**
+ * ⚠️ **2026-11-12：已删除静态 USDT 充值地址 `USDT_DEPOSIT_INFO`**。
+ *
+ * 原型地址是**占位地址** ⇒ 用户打过去会**永久丢失 USDT**。
+ * ⇒ 现在**只认后端** `GET /fund/usdt-deposit-config` 下发的地址。
+ */
 
 /** USDT 提现手续费 */
 export const USDT_WITHDRAW_FEE: Record<UsdtNetwork, number> = {

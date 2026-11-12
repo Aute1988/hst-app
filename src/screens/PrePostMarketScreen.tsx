@@ -32,8 +32,8 @@ import { useTheme } from '../theme/ThemeContext';
 import { NavBar } from '../components/ui';
 import { SegRow, FCard } from '../components/forms';
 import { TblHead, TblRow, TblText, TblNum, TblBold, TblSub } from '../components/table';
-import { STOCKS_BY_MKT, ALL_QUOTES } from '../data/quotes';
-import { buildPrePost } from '../data/features';
+import { ALL_QUOTES } from '../data/quotes';
+import { useQuotesVersion } from '../hooks/useLiveQuotes';
 import { fmtPercent } from '../utils/format';
 import { isAuditMode } from '../utils/audit';
 import * as api from '../api';
@@ -82,21 +82,25 @@ export function PrePostMarketScreen() {
     };
   }, [tab]);
 
+  /**
+   * 盘前 / 盘后行情 —— **纯后端**（`GET /market/pre-post?session=`）。
+   *
+   * ⚠️ 之前回退 `buildPrePost()`（`rng()` 伪随机生成的**假盘前价**）
+   * ⇒ 现在后端为空就展示空列表，不再造假数据。
+   */
+  /** ⚠️ **行情版本号** —— 后端真实价原地覆盖静态表 ⇒ memo 需依赖它 */
+  const quotesVersion = useQuotesVersion();
+
   const rows = useMemo(() => {
-    /** 后端有数据 ⇒ 直接用（`prePrice` / `prePct` / `closePrice`） */
-    if (remote?.list?.length) {
-      return remote.list.map((r) => ({
-        code: r.code,
-        name: r.name,
-        price: r.prePrice,
-        change: r.prePct,
-        closePrice: r.closePrice,
-      }));
-    }
-    const prices: Record<string, number> = {};
-    for (const c of STOCKS_BY_MKT.US) prices[c] = ALL_QUOTES[c]?.p ?? 0;
-    return buildPrePost(tab, STOCKS_BY_MKT.US, prices);
-  }, [tab, remote]);
+    if (!remote?.list?.length) return [];
+    return remote.list.map((r) => ({
+      code: r.code,
+      name: r.name,
+      price: r.prePrice,
+      change: r.prePct,
+      closePrice: r.closePrice,
+    }));
+  }, [tab, remote, quotesVersion]);
 
   /** 表格列（原型 `--cols: 1.5fr 1fr 1fr 1fr`，第 2 列标题随 Tab 变化） */
   const COLS = [

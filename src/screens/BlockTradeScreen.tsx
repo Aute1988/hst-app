@@ -52,10 +52,9 @@ import { useTheme } from '../theme/ThemeContext';
 import { NavBar } from '../components/ui';
 import { SegRow, FCard } from '../components/forms';
 import { HeroCard } from '../components/hero';
-import { TblHead, TblRow, TblCell, TblText, TblNum, TblBold, TblSub } from '../components/table';
-import { NUM_TEXT_STYLE } from '../theme/tokens';
-import { rng } from '../utils/rng';
-import { ALL_QUOTES, ALL_STOCK_CODES } from '../data/quotes';
+import { TblHead, TblRow, TblText, TblNum, TblBold, TblSub } from '../components/table';
+import { ALL_QUOTES } from '../data/quotes';
+import { useQuotesVersion } from '../hooks/useLiveQuotes';
 import { fx } from '../utils/format';
 import { isAuditMode } from '../utils/audit';
 import * as api from '../api';
@@ -72,9 +71,6 @@ const FILTERS: { label: string; value: Filter }[] = [
   { label: '折价', value: '折价' },
 ];
 
-/** 买方营业部池（对应原型内联数组） */
-const BUYERS = ['机构专用', '中信证券总部', '华泰证券上海', '国泰君安深圳'];
-
 interface BlockTradeRow {
   code: string;
   /** 溢价率（%） */
@@ -90,23 +86,11 @@ interface BlockTradeRow {
 }
 
 /**
- * 生成大宗交易列表 —— 与原型 `bkTab` 的数据生成逻辑逐行对应。
+ * ⚠️ **后端接入（2026-11-12）** —— 大宗交易**纯后端**，不再生成模拟数据。
  *
- * ⚠️ 关键：PRNG 的调用顺序必须完全一致
- *    （每个 stock 依次取 `pr` → `amt` → `buy`）。
+ * 之前用 `buildBlockTrades()`（`rng('bk')` 伪随机）生成**假成交**，
+ * 现在后端 `GET /market/block-trades` 已返回真实成交记录。
  */
-function buildBlockTrades(): BlockTradeRow[] {
-  const r = rng('bk');
-  return ALL_STOCK_CODES.map((k) => {
-    const pr = (r() - 0.65) * 16;
-    const amt = (r() * 9 + 0.3).toFixed(2);
-    const buy = BUYERS[Math.floor(r() * 4)];
-    return { code: k, pr, amt, buy };
-  });
-}
-
-/** 一次性生成（原型每次切 Tab 都重新 `rng('bk')`，结果一致 —— 种子固定） */
-const ALL_ROWS = buildBlockTrades();
 
 export function BlockTradeScreen() {
   const navigation = useNavigation<Nav>();
@@ -145,9 +129,17 @@ export function BlockTradeScreen() {
    */
   const toYi = (yuan: number): string => (yuan / 1e8).toFixed(2);
 
-  /** 后端优先，回退静态 */
+  /**
+   * ⚠️ **纯后端（2026-11-12）** —— 不再回退原型静态 `ALL_ROWS`。
+   *
+   * 之前回退 `buildBlockTrades()`（`rng()` 伪随机生成的**假大宗交易**）
+   * ⇒ 后端返回空时页面显示的是**随机成交记录**。
+   */
+  /** ⚠️ **行情版本号** —— 后端真实价原地覆盖静态表 ⇒ memo 需依赖它 */
+  const quotesVersion = useQuotesVersion();
+
   const baseRows = useMemo<BlockTradeRow[]>(() => {
-    if (!remote.length) return ALL_ROWS;
+    if (!remote.length) return [];
     return remote.map((t) => ({
       code: t.code,
       pr: t.premium,
@@ -156,7 +148,7 @@ export function BlockTradeScreen() {
       price: t.price,
       name: t.name,
     }));
-  }, [remote]);
+  }, [remote, quotesVersion]);
 
   const list = useMemo(() => {
     if (filter === '溢价') return baseRows.filter((x) => x.pr > 0);
@@ -167,15 +159,15 @@ export function BlockTradeScreen() {
   /**
    * ⚠️ **后端接入** —— 顶部汇总（成交额 / 笔数 / 溢价成交占比 / 机构专用笔数）。
    *
-   * 后端有数据 ⇒ 用真实统计；否则用原型演示常量。
+   * 后端有数据 ⇒ 用真实统计；否则显示 0（不再用原型演示常量）。
    */
   const hero = useMemo(() => {
     if (!remote.length) {
       return {
-        amount: '48.62',
-        count: '126',
-        premiumRate: '18.3%',
-        instCount: '42笔',
+        amount: '0.00',
+        count: '0',
+        premiumRate: '0.0%',
+        instCount: '0笔',
       };
     }
     const total = remote.reduce((a, t) => a + (t.amount ?? 0), 0);

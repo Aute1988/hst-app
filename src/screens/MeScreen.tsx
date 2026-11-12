@@ -107,47 +107,18 @@ const ACCOUNT_REQUIRED_GRID = new Set([
 const NO_GUARD_GRID = new Set(['在线客服']);
 
 /**
- * 运营轮播卡片（原型 `.car-it` 渐变背景 / `CAR` 数组）
+ * ⚠️ **2026-11-12：静态运营轮播 `CAROUSELS` 已移除** ——
+ * 轮播内容全部来自后端 `GET /content/banners?position=mine`
+ * （实测返回「融资利率 / 策略精选 …」等真实运营位）。
  *
- * ⚠️ 用户需求 3：
+ * ⚠️ 之前写死的「开户即领 30 天免佣卡 / 首次入金送腾讯 1 股 / 瓜分 10 万奖金池」
+ *    都是**演示文案**，不是真实活动。
+ *
+ * ⚠️ 轮播卡片约定（用户需求 3）：
  *   1. 轮播**不可点击** —— 不传 `onPress` 即可。
  *   2. **后台可自行上传图片** —— 每一项可加 `image: 'https://…/banner.jpg'`，
  *      配置后该卡片用图片铺底（图片上叠半透明遮罩保证文字可读）。
  */
-const CAROUSELS: Omit<CarouselItem, 'onPress'>[] = [
-  {
-    tag: '新人专享',
-    ico: '0佣',
-    title: '开户即领 30 天免佣卡',
-    desc: '港美股交易 0 佣金 + 港股 LV2 行情',
-    go: '立即开户',
-    bg: ['#FF8A3D', '#FF5A3C'],
-  },
-  {
-    tag: '入金有礼',
-    ico: 'HK$',
-    title: '首次入金送腾讯 1 股',
-    desc: '入金满 1 万港元即可领取',
-    go: '去入金',
-    bg: ['#9C6B1E', '#E0B45A'],
-  },
-  {
-    tag: '新股申购季',
-    ico: 'IPO',
-    title: '港股打新 0 手续费',
-    desc: '本周 3 只新股招股中',
-    go: '去认购',
-    bg: ['#1F4FD8', '#36B4FF'],
-  },
-  {
-    tag: '交易大赛',
-    ico: 'TOP',
-    title: '瓜分 10 万奖金池',
-    desc: '交易收益排行前 100 名有奖',
-    go: '去参赛',
-    bg: ['#0A8F86', '#3EDCC8'],
-  },
-];
 
 export function MeScreen() {
   const navigation = useNavigation<Nav>();
@@ -184,7 +155,9 @@ export function MeScreen() {
    *
    * ⚠️ 之前轮播内容是**前端写死的** `CAROUSELS`（4 张卡片）
    *   ⇒ 运营换活动必须发版。
-   * ⚠️ 后端实测当前返回**空数组** ⇒ 后端无数据时保留静态兜底。
+   *
+   * ⚠️ **2026-11-12：纯后端** —— 后端实测返回真实运营位（融资利率 / 策略精选 …），
+   *    后端为空时**不再回填写死的演示轮播**（「开户即领 30 天免佣卡」是假活动）。
    */
   const [remoteBanners, setRemoteBanners] = useState<api.ApiBanner[]>([]);
 
@@ -205,7 +178,7 @@ export function MeScreen() {
   }, []);
 
   /**
-   * ⚠️ **后端接入** —— 轮播数据源（后端优先）。
+   * ⚠️ **纯后端（2026-11-12）** —— 轮播只用后端运营位，不再回退静态 `CAROUSELS`。
    *
    * ⚠️ 只取 `enabled` 的项，并按 `order` 升序。
    */
@@ -213,7 +186,6 @@ export function MeScreen() {
     const enabled = remoteBanners
       .filter((b) => b.enabled !== false)
       .sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
-    if (!enabled.length) return CAROUSELS;
     return enabled.map((b) => ({
       tag: b.tag ?? '',
       ico: b.ico ?? '',

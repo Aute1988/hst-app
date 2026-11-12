@@ -17,8 +17,6 @@ import { PrimaryButton } from '../components/hero';
 import { UploadBox } from '../components/uploadBox';
 import { useToast } from '../components/toast';
 import {
-  DEPOSIT_CHANNELS,
-  USDT_DEPOSIT_INFO,
   USDT_NETWORKS,
   type DepositChannel,
   type UsdtNetwork,
@@ -53,7 +51,8 @@ export function DepositScreen() {
   const addDepositOrder = useAppStore((s) => s.addDepositOrder);
 
   const [cur, setCur] = useState<DepositCur>('HKD');
-  const [channelId, setChannelId] = useState(DEPOSIT_CHANNELS[0].id);
+  /** ⚠️ **2026-11-12：纯后端** —— 通道 id 由后端返回，初始留空 */
+  const [channelId, setChannelId] = useState('');
   const [net, setNet] = useState<UsdtNetwork>('TRC20');
   const [amount, setAmount] = useState('');
   /** ⚠️ **后端接入** —— 提交中 */
@@ -123,19 +122,20 @@ export function DepositScreen() {
    *   `<span class="chip on" data-v="通道一">通道一</span> … 通道四`
    * （规范 12.1：每币种均需 4 条通道）
    *
-   * ⚠️ 后端有数据时用后端，否则用静态 4 通道。
+   * ⚠️ **2026-11-12：纯后端** —— 后端 `GET /fund/deposit-channels` 没数据时
+   *    **不再回退静态 4 通道**（静态通道里是**原型虚构的银行账号**，
+   *    用户照着转账会把钱打进不存在的账户 ⇒ 严重资金风险）。
+   * ⇒ 后端为空 ⇒ 显示「暂无可用收款通道」，不展示任何账号。
    */
-  const channels: DepositChannel[] = remoteChannels.length
-    ? remoteChannels.map((c) => ({
-        id: c.id,
-        label: c.label,
-        bank: c.bank,
-        accountName: c.accountName,
-        accountPrefix: c.accountPrefix || c.accountNo,
-        swift: c.swift,
-        arrival: c.arrival,
-      }))
-    : DEPOSIT_CHANNELS;
+  const channels: DepositChannel[] = remoteChannels.map((c) => ({
+    id: c.id,
+    label: c.label,
+    bank: c.bank,
+    accountName: c.accountName,
+    accountPrefix: c.accountPrefix || c.accountNo,
+    swift: c.swift,
+    arrival: c.arrival,
+  }));
 
   const channel = useMemo(
     () => channels.find((c) => c.id === channelId) ?? channels[0],
@@ -143,19 +143,31 @@ export function DepositScreen() {
   );
 
   /**
-   * USDT 充值信息 —— 后端配置优先（地址 / 最小额），否则用静态表。
+   * USDT 充值信息 —— **纯后端**（`GET /fund/usdt-deposit-config`）。
+   *
+   * ⚠️ **2026-11-12：不再回退静态钱包地址** ——
+   *    静态地址是原型的**占位地址**，用户往里打 USDT 会**永久丢失**。
+   * ⇒ 后端没返回地址 ⇒ 显示「暂无可用充值地址」，不展示任何地址。
    */
   const usdtInfo = useMemo(() => {
-    const base = USDT_DEPOSIT_INFO[net];
-    if (!usdtCfg) return base;
+    if (!usdtCfg) return { address: '', min: 0, arrival: '' };
     /** ⚠️ 后端只返回单个网络 ⇒ 网络不匹配时不采用后端地址 */
     const sameNet = usdtCfg.network === net;
     return {
-      address: sameNet && usdtCfg.depositAddress ? usdtCfg.depositAddress : base.address,
-      min: usdtCfg.minAmount ?? base.min,
-      arrival: base.arrival,
+      address: sameNet && usdtCfg.depositAddress ? usdtCfg.depositAddress : '',
+      min: usdtCfg.minAmount ?? 0,
+      arrival: usdtCfg.notice ?? '',
     };
   }, [net, usdtCfg]);
+
+  /**
+   * ⚠️ **充值网络列表** —— 后端只下发**当前可用**的一个网络
+   *    ⇒ 有后端配置时只显示这一个；后端没给时列出全部网络（地址为空，提交按钮禁用）。
+   */
+  const networks = useMemo<UsdtNetwork[]>(() => {
+    const n = usdtCfg?.network;
+    return n ? [n] : [...USDT_NETWORKS];
+  }, [usdtCfg]);
 
   const amountNum = Number(amount.replace(/,/g, '')) || 0;
   const minAmount = isUsdt ? usdtInfo.min : 0;
@@ -204,6 +216,8 @@ export function DepositScreen() {
         amount: amountNum,
         method: isUsdt ? 'usdt' : 'bank',
         network: isUsdt ? net : undefined,
+        /** ⚠️ **2026-11-12**：银行转账时带上后端返回的通道 id */
+        channelId: isUsdt ? undefined : channel?.id,
         voucherImageId: up.fileId,
       });
       /**
@@ -295,25 +309,31 @@ export function DepositScreen() {
           {!isUsdt && (
             <View style={st.section}>
               <FieldLabel>收款账户</FieldLabel>
-              <View style={st.chipRow}>
-                {channels.map((c) => (
-                  <Chip
-                    key={c.id}
-                    label={c.label}
-                    active={c.id === channel?.id}
-                    onPress={() => setChannelId(c.id)}
-                  />
-                ))}
-              </View>
+              {channels.length === 0 ? (
+                <Text style={{ color: colors.t3, fontSize: FONT_SIZE.caption * fontScale }}>
+                  暂无可用收款通道，请稍后重试或联系客服
+                </Text>
+              ) : (
+                <View style={st.chipRow}>
+                  {channels.map((c) => (
+                    <Chip
+                      key={c.id}
+                      label={c.label}
+                      active={c.id === channel?.id}
+                      onPress={() => setChannelId(c.id)}
+                    />
+                  ))}
+                </View>
+              )}
             </View>
           )}
 
-          {/* USDT 充值网络 */}
+          {/* USDT 充值网络 —— **纯后端**（后端 `/fund/usdt-deposit-config` 只下发一个网络） */}
           {isUsdt && (
             <View style={st.section}>
               <FieldLabel>充值网络</FieldLabel>
               <View style={st.chipRow}>
-                {USDT_NETWORKS.map((n) => (
+                {networks.map((n) => (
                   <Chip
                     key={n}
                     label={n}
@@ -354,10 +374,14 @@ export function DepositScreen() {
               <KeyValueRow label="充值网络" value={net} />
               <KeyValueRow
                 label="充值地址"
-                value={<Text style={[st.mono, { color: colors.t1 }]}>{usdtInfo.address}</Text>}
+                value={
+                  <Text style={[st.mono, { color: usdtInfo.address ? colors.t1 : colors.t3 }]}>
+                    {usdtInfo.address || '暂无可用充值地址'}
+                  </Text>
+                }
               />
-              <KeyValueRow label="最小充值" value={`${minAmount} USDT`} />
-              <KeyValueRow label="到账时间" value={usdtInfo.arrival} />
+              <KeyValueRow label="最小充值" value={minAmount ? `${minAmount} USDT` : '--'} />
+              <KeyValueRow label="到账时间" value={usdtInfo.arrival || '--'} />
             </>
           ) : channel ? (
             <>
@@ -426,7 +450,17 @@ export function DepositScreen() {
         <PrimaryButton
           label={submitting ? '提交中…' : '提交转入通知'}
           onPress={submit}
-          disabled={amountNum <= 0 || belowMin || submitting}
+          /**
+           * ⚠️ **2026-11-12** —— 银行转账必须先有后端下发的收款通道
+           * （通道 id 缺失时提交必然被后端拒绝 ⇒ 直接禁用并给出提示）。
+           */
+          disabled={
+            amountNum <= 0 ||
+            belowMin ||
+            submitting ||
+            (!isUsdt && !channel) ||
+            (isUsdt && !usdtInfo.address)
+          }
         />
 
         {amountNum > 0 && !belowMin && (

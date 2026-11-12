@@ -103,12 +103,13 @@ import { useTheme } from '../theme/ThemeContext';
 import { cardShadowCss, glowShadowCss } from '../theme/shadows';
 import { NavBar, SecTitle } from '../components/ui';
 import { findQuote } from '../data/quotes';
-import { INDEX_CONSTITUENTS, type Constituent } from '../data/indexConstituents';
+import { type Constituent } from '../data/indexConstituents';
 import { useAppStore } from '../store/useAppStore';
 import { useWatchToggle } from '../hooks/useWatchToggle';
-import { fx, sign, fmtPercent } from '../utils/format';
+import { fx, sign, fmtPercent, fmtVolume, fmtCompact } from '../utils/format';
 import { useLiveQuote, useMarketClock } from '../hooks/useLiveQuotes';
 import { useRemoteKline, useRemoteOrderBook } from '../hooks/useRemoteData';
+import { applyRemoteQuotes } from '../api/remoteCache';
 import { useFlash } from '../hooks/useAnimations';
 import { useAccountGuard } from '../hooks/useAccountGuard';
 import { useTradePermGuard } from '../hooks/useTradePermGuard';
@@ -118,6 +119,7 @@ import { ScalePressable } from '../components/press';
 import { useToast } from '../components/toast';
 import { Search } from '../icons/generated';
 import type { RootStackParamList } from '../navigation/routes';
+import type { ApiFundFlow } from '../api/types';
 
 type Nav = NativeStackNavigationProp<RootStackParamList>;
 type Rt = RouteProp<RootStackParamList, 'Detail'>;
@@ -141,36 +143,6 @@ function num(v: unknown): number {
 }
 
 /* ------------------------------------------------------------------ *
- * 原型 `seriesFor(k,n,kline)`（index.html L1478-1484）1:1 移植
- * ------------------------------------------------------------------ */
-function seriesFor(code: string, n: number, kline: boolean, base: number, prev: number) {
-  let seed = [...code].reduce((a, c) => a + c.charCodeAt(0), 0) + (kline ? 7 : 0) + n;
-  const rnd = () => {
-    seed = (seed * 9301 + 49297) % 233280;
-    return seed / 233280;
-  };
-  const vol = base * (kline ? 0.018 : 0.0025);
-  const arr: { o: number; h: number; l: number; c: number }[] = [];
-  let v = kline ? base * (0.85 + rnd() * 0.2) : prev;
-  for (let i = 0; i < n; i += 1) {
-    const o = v;
-    v = v + (rnd() - 0.48) * vol;
-    const hi = Math.max(o, v) + rnd() * vol * 0.6;
-    const lo = Math.min(o, v) - rnd() * vol * 0.6;
-    arr.push({ o, c: v, h: hi, l: lo });
-  }
-  const diff = base - arr[n - 1].c;
-  arr.forEach((a, i) => {
-    const f = diff * (i / (n - 1));
-    a.o += f;
-    a.c += f;
-    a.h += f;
-    a.l += f;
-  });
-  return arr;
-}
-
-/* ------------------------------------------------------------------ *
  * 图表 —— 对应原型 `chartSvg(k)`（index.html L1490-1508）
  *   W=360 H=240 P=6，网格线 y = 6 / 53 / 100 / 147 / 194
  *   最高/最低价标签、成交量柱、渐变面积、昨收虚线、末端脉冲圆点
@@ -183,14 +155,19 @@ const CP = 6;
 const GRID_Y = [6, 53, 100, 147, 194];
 
 function DetailChart({ code, period }: { code: string; period: string }) {
-  const { up, down } = useTheme();
+  const { up, down, colors } = useTheme();
   const q = findQuote(code);
   const live = useLiveQuote(code);
 
   /**
-   * ⚠️ **后端 K 线接入** —— 有真实数据用真实的，没有则回退到原型生成的序列。
+   * ⚠️ **后端 K 线接入**（2026-11-12）。
+   *
+   * 之前这里在**后端没有 K 线时**回退到 `seriesFor()` —— 那是用
+   * LCG 伪随机数**编造**的一条价格曲线 ⇒ 页面上显示的是假行情。
+   *
+   * ⇒ 现在：**只有后端有真实 K 线才画图**；没有就显示诚实空状态。
    */
-  const { series: remoteSeries } = useRemoteKline(code, period);
+  const { series: remoteSeries, loading } = useRemoteKline(code, period);
 
   /**
    * 分时：末端脉冲圆点（原型的 `<animate attributeName="r" values="3;6;3" dur="1.5s">`）。
@@ -223,13 +200,29 @@ function DetailChart({ code, period }: { code: string; period: string }) {
 
   const base = live.p;
   const prev = q.prev;
-  const n = kline ? 48 : 120;
+  /** ⚠️ **只用后端真实 K 线 —— 没有就不画**（后端没数据时显示诚实空状态）。 */
+  const s = remoteSeries ?? [];
+
   /**
-   * ⚠️ **优先用后端真实 K 线**，后端没数据时才用原型生成的随机序列。
+   * 后端无 K 线 => 诚实空状态（2026-11-12）。
+   *
+   * 之前是 `seriesFor(code, n, kline, base, prev)` —— LCG 伪随机**编造**的曲线。
+   * => 现在直接提示「后端暂未提供该周期 K 线数据」。
    */
-  const s = remoteSeries?.length
-    ? remoteSeries
-    : seriesFor(code, n, kline, base, prev);
+  if (!s.length) {
+    return (
+      <View
+        style={[
+          st.chartEmpty,
+          { backgroundColor: colors.card, borderColor: colors.cardBorder },
+        ]}
+      >
+          <Text style={[st.chartEmptyText, { color: colors.t3 }]}>
+          {loading ? '行情加载中…' : '后端暂未提供该周期 K 线数据'}
+        </Text>
+      </View>
+    );
+  }
 
   /**
    * ⚠️ **纵轴范围必须剔除「无效价位」** —— 否则会算出 60 万像素级的畸形 SVG。
@@ -253,7 +246,7 @@ function DetailChart({ code, period }: { code: string; period: string }) {
     /** 有效 high/low：任一为 0（后端未提供）⇒ 用 o/c 兜底 */
     const hi = h > 0 ? h : Math.max(o, c);
     const lo = l > 0 ? l : Math.min(o, c);
-    return { o, h: hi, l: lo, c };
+    return { o, h: hi, l: lo, c, v: num(a.v) };
   });
   /**
    * 纵轴取值范围 —— K 线用 `h/l`，分时用 `c`。
@@ -270,11 +263,15 @@ function DetailChart({ code, period }: { code: string; period: string }) {
   const Y = (v: number) => CP + ((mx - v) / rng) * (CH - 40 - CP * 2);
   const col = base >= prev ? up : down;
 
-  /* 成交量柱：原型 `c=.2+|sin(i*1.7+k.length)|*.8`，高度 `c*30`，底边 H-2 */
+  /* 成交量柱：⚠️ 2026-11-12 改用后端真实成交量（`v`），不再用 `Math.sin()` 编造 */
+  const maxV = Math.max(...norm.map((a) => a.v), 0);
   const volBars = norm.map((a, i) => {
-    const c = 0.2 + Math.abs(Math.sin(i * 1.7 + code.length)) * 0.8;
+    /** 真实成交量归一化到 0.2~1；后端未提供成交量（v=0）⇒ 不画柱（诚实） */
+    const hasV = maxV > 0 && a.v > 0;
+    const c = hasV ? 0.2 + (a.v / maxV) * 0.8 : 0;
     const w = Math.max(0.8, (CW / norm.length) * 0.45);
     const c2 = a.c >= a.o ? up : down;
+    if (!hasV) return null;
     return (
       <Rect
         key={`v${i}`}
@@ -392,12 +389,10 @@ function DetailChart({ code, period }: { code: string; period: string }) {
  * ------------------------------------------------------------------ */
 function OrderBook({ code }: { code: string }) {
   const { colors, up, down, fontScale } = useTheme();
-  const live = useLiveQuote(code);
   const q = findQuote(code);
-  /** ⚠️ **后端盘口接入** —— 有真实五档用真实的，否则回退到原型生成的档位 */
+  /** ⚠️ **后端盘口接入** —— 没有真实五档就显示空状态（不再编造档位） */
   const { bids, asks } = useRemoteOrderBook(code);
   if (!q) return null;
-  const p = live.p;
 
   /**
    * 真实档位按「买1..买5 / 卖1..卖5」对齐。
@@ -406,15 +401,18 @@ function OrderBook({ code }: { code: string }) {
   const hasReal = bids.length > 0 || asks.length > 0;
 
   const rows = [1, 2, 3, 4, 5].map((i) => {
-    const t = p * 0.0005 * i;
     const b = bids[i - 1];
     const a = asks[i - 1];
     return {
       i,
-      bidPrice: b ? fx(b.price, q.d) : fx(p - t, q.d),
-      bidVol: b ? `${b.volume}k` : `${(Math.abs(Math.sin(i * p)) * 90 + 5) | 0}k`,
-      askPrice: a ? fx(a.price, q.d) : fx(p + t, q.d),
-      askVol: a ? `${a.volume}k` : `${(Math.abs(Math.cos(i * p)) * 90 + 5) | 0}k`,
+      /**
+       * ⚠️ 2026-11-12：后端没有该档位时显示 `--`，
+       * 不再用 `Math.sin()/Math.cos()` 编造挂单量。
+       */
+      bidPrice: b ? fx(b.price, q.d) : '--',
+      bidVol: b ? `${b.volume}k` : '--',
+      askPrice: a ? fx(a.price, q.d) : '--',
+      askVol: a ? `${a.volume}k` : '--',
     };
   });
 
@@ -439,8 +437,14 @@ function OrderBook({ code }: { code: string }) {
           </View>
         ))}
       </View>
-      {/* ⚠️ 真实盘口无数据时提示（后端 `order-book` 当前恒返回空） */}
-      {!hasReal ? null : null}
+      {/* ⚠️ 2026-11-12：后端无五档数据 ⇒ 明确提示，不再显示编造的档位 */}
+      {!hasReal ? (
+        <View style={st.obEmptyWrap}>
+          <Text style={[st.obEmptyText, { color: colors.t3 }]}>
+            后端暂未提供该标的五档盘口数据
+          </Text>
+        </View>
+      ) : null}
     </View>
   );
 }
@@ -450,20 +454,11 @@ function OrderBook({ code }: { code: string }) {
  * ------------------------------------------------------------------ */
 
 /**
- * 确定性随机数 —— **1:1 移植原型 `20261102.html` L1986**：
- *   `function rng(seed){let s=0;for(const c of String(seed))s=(s*31+c.charCodeAt(0))%2147483647;
- *                        s=s||7;return()=>(s=s*16807%2147483647)/2147483647}`
- * ⚠️ 必须与原型**逐位一致**，否则资金流向的每个数值都会与原型对不上。
+ * ⚠️ **2026-11-12：确定性随机数 `rng()` 已彻底移除**。
+ *
+ * 之前用它伪造个股资金流向（分档流入/流出、近 5 日主力、主动买卖、买卖占比）。
+ * ⇒ 现在全部改为后端真实数据 / 诚实空状态。
  */
-function rng(seed: string): () => number {
-  let s = 0;
-  for (const c of String(seed)) s = (s * 31 + c.charCodeAt(0)) % 2147483647;
-  s = s || 7;
-  return () => {
-    s = (s * 16807) % 2147483647;
-    return s / 2147483647;
-  };
-}
 
 /** 金额格式化：亿 / 万 */
 function flowAmt(v: number): string {
@@ -471,94 +466,144 @@ function flowAmt(v: number): string {
   return `${v < 0 ? '-' : ''}${a >= 1e8 ? `${(a / 1e8).toFixed(2)}亿` : `${(a / 1e4).toFixed(2)}万`}`;
 }
 
-/** 与白色混合（近似 `color-mix(in srgb, c 55%, #fff)`） */
-function mixTint(color: string, ratio: number): string {
-  const hex = color.replace('#', '');
-  if (hex.length !== 6) return color;
-  const r = Math.round(parseInt(hex.slice(0, 2), 16) * ratio + 255 * (1 - ratio));
-  const g = Math.round(parseInt(hex.slice(2, 4), 16) * ratio + 255 * (1 - ratio));
-  const b = Math.round(parseInt(hex.slice(4, 6), 16) * ratio + 255 * (1 - ratio));
-  return `rgb(${r}, ${g}, ${b})`;
-}
-
 const FLOW_PERIODS = ['今日', '5日', '20日'] as const;
 type FlowPeriod = (typeof FLOW_PERIODS)[number];
 
 /**
- * 饼图几何 —— 严格对齐原型 `20261102.html` L993-994：
- *   `.sf-pie{width:118px;height:118px;border-radius:50%}`
- *   `.sf-pie>div{width:76px;height:76px;border-radius:50%;background:var(--card,#fff)}`
- * ⇒ 圆盘直径 118 → 外半径 59；内圈直径 76 → 内半径 38；
- *    环宽 = (118-76)/2 = **21px**；环中心半径 = (59+38)/2 = **48.5**。
+ * ⚠️ **2026-11-12：后端「资金流向」只有市场级，没有个股级**
+ *
+ * 后端实测（`GET /market/fund-flow?market=CN`）：
+ *   `{ name:'A股', cur:'亿元', net:-35.88, inflow:1136.51, outflow:1172.4,
+ *      extra:[{label:'北向资金',value:53.94},{label:'融资余额变动',value:22.82}],
+ *      distribution:[{label:'超大单',value:-32.61},{label:'大单',value:31.42},
+ *                    {label:'中单',value:-14.91},{label:'小单',value:20.81}],
+ *      sectors:[{name:'半导体',value:44.34}] }`
+ *
+ * ⚠️ **该接口忽略 `code` 参数**（实测 `?market=CN&code=600519` 与不带 code 完全一致）
+ * ⇒ **后端没有「个股资金流向」接口**。
+ *
+ * ⇒ 个股页的资金流向区块改为：
+ *   - **主力净流入** → 来自 `GET /market/fund-flow/ranking?type=stock`
+ *     （实测只返回 1 条：`300750 宁德时代 main:12.3`）
+ *   - **分档分布（超大单/大单/中单/小单）** → 来自市场级 `distribution`，
+ *     并**明确标注为「大盘分档」**，不冒充个股数据
+ *   - **近 5 日主力净流入** → 后端**无历史序列** ⇒ 显示诚实空状态
+ *   - **成交统计** → 来自真实 K 线 / 行情快照（成交量、成交额、换手率、均价）
  */
-const PIE_R = 48.5;
-/** 环宽 21px（= 118 圆盘 − 76 内圆 的差的一半） */
-const PIE_STROKE = 21;
-/** 环周长 = 2π×48.5 = 304.734（`strokeDasharray` 的分母） */
-const PIE_CIRC = 2 * Math.PI * PIE_R;
 
-/**
- * 「近 5 日」的基准日期 —— 在**模块作用域**求值一次。
- * ⚠️ 不可放进 `useMemo`：React Compiler 的 `react-hooks/purity` 规则禁止在渲染期调用
- *    `Date.now()` / `new Date()`（ impure function）。
- */
-const FLOW_BASE_DATE = new Date();
-
-function StockFundFlow({ code, p, cur }: { code: string; p: number; cur: string }) {
+function StockFundFlow({ code, p }: { code: string; p: number }) {
   const { colors, fontScale, up, down } = useTheme();
   const [period, setPeriod] = useState<FlowPeriod>('今日');
 
-  const data = useMemo(() => {
-    const r = rng(`sf${code}${period}`);
-    const mul = period === '今日' ? 1 : period === '5日' ? 4.2 : 15;
-    const base = p * (cur === '美元' ? 2e5 : cur === '港元' ? 3e5 : 1.2e5) * mul;
-    const tier = (
-      [
-        ['超大单', 0.34],
-        ['大单', 0.27],
-        ['中单', 0.22],
-        ['小单', 0.17],
-      ] as [string, number][]
-    ).map(([n, w]) => {
-      const t = base * w * (0.8 + r() * 0.4);
-      const i = t * (0.42 + r() * 0.16);
-      return { n, in: i, out: t - i };
-    });
-    const tin = tier.reduce((a, t) => a + t.in, 0);
-    const tout = tier.reduce((a, t) => a + t.out, 0);
-    const net = tin - tout;
-    const main = tier[0].in + tier[1].in - tier[0].out - tier[1].out;
-    const mx = Math.max(...tier.flatMap((t) => [t.in, t.out])) || 1;
-    const days = [...Array(5)].map((_, i) => {
-      /**
-       * 原型 `sfInner()` L2451：`Array.from({length:5},(_,i)=>{const d=new Date();d.setDate(d.getDate()-(4-i));…})`
-       * ⇒ 5 个交易日，前 4 天为随机值，最后一天 = 当日主力净额。
-       * ⚠️ 用模块级 `FLOW_BASE_DATE`（而非 `Date.now()`），避免渲染期调用 impure function。
-       */
-      const d = new Date(FLOW_BASE_DATE);
-      d.setDate(d.getDate() - (4 - i));
-      return { d, v: (r() - 0.45) * base * 0.12 };
-    });
-    days[4].v = main;
-    const dm = Math.max(...days.map((d) => Math.abs(d.v))) || 1;
-    const vol = base / p;
-    const amt = base;
-    const tr = r() * 3 + 0.3;
-    const avg = p * (1 + (r() - 0.5) * 0.004);
-    const ins = vol * (0.45 + r() * 0.1);
-    const outs = vol - ins;
-    return { tier, tin, tout, net, main, mx, days, dm, vol, amt, tr, avg, ins, outs };
-  }, [code, cur, p, period]);
+  /**
+   * ⚠️ **2026-11-12：全部改为后端真实数据**（不再有随机数伪造）。
+   *
+   * 之前这里用 `rng()` 随机数**伪造**了整套个股资金流向：
+   *   - 分档流入 / 流出（超大单 / 大单 / 中单 / 小单）
+   *   - 近 5 日主力净流入柱状图
+   *   - 成交量 / 成交额 / 换手率 / 均价 / 主动买 / 主动卖
+   *   - 买卖占比
+   *
+   * ⇒ 现在：
+   *   - **大盘分档净额** ← `GET /market/fund-flow?market=`（`distribution`）
+   *   - **本股主力净流入** ← `GET /market/fund-flow/ranking?type=stock`
+   *   - **成交统计** ← 真实日 K（`/market/kline`）
+   *   - 后端**没有**的（近 5 日序列 / 主动买卖 / 买卖占比 / 个股换手率）
+   *     ⇒ 显示**诚实空状态**（`--` / 提示文案），不再编造数字。
+   */
+  const q = findQuote(code);
+  const mkt = (q?.mkt ?? 'CN') as 'CN' | 'HK' | 'US';
 
-  const mainColor = data.main >= 0 ? up : down;
-  const segs = [
-    data.tier[0].in + data.tier[1].in,
-    data.tier[2].in + data.tier[3].in,
-    data.tier[2].out + data.tier[3].out,
-    data.tier[0].out + data.tier[1].out,
-  ];
-  const segTotal = segs.reduce((a, b) => a + b, 0) || 1;
-  const pieColors = [up, mixTint(up, 0.55), mixTint(down, 0.55), down];
+  /** 市场级资金流向（大盘分档分布） */
+  const [mktFlow, setMktFlow] = useState<ApiFundFlow | null>(null);
+  /** 个股主力净流入（后端排行里若含本股才有值） */
+  const [stockMain, setStockMain] = useState<number | null>(null);
+  /** 真实日 K 最后一根（成交统计用） */
+  const [lastBar, setLastBar] = useState<{ v: number; c: number } | null>(null);
+
+  useEffect(() => {
+    if (isAuditMode()) return;
+    let alive = true;
+    api.market.fetchFundFlow(mkt).then(
+      (r) => {
+        if (alive) setMktFlow(r ?? null);
+      },
+      () => {},
+    );
+    api.market.fetchFundFlowRanking(mkt, 'stock').then(
+      (list) => {
+        if (!alive) return;
+        const hit = (list ?? []).find((r) => r.code === code);
+        setStockMain(hit ? hit.main : null);
+      },
+      () => {},
+    );
+    return () => {
+      alive = false;
+    };
+  }, [code, mkt]);
+
+  /** 真实日 K（成交统计：成交量 / 成交额 / 均价） */
+  useEffect(() => {
+    if (isAuditMode()) return;
+    let alive = true;
+    api.market
+      .fetchKline(code, 'day', 2)
+      .then((r) => {
+        if (!alive) return;
+        const list = r?.list ?? [];
+        const last = list[list.length - 1];
+        if (!last) return;
+        setLastBar({ v: Number(last.v) || 0, c: Number(last.c) || 0 });
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, [code]);
+
+  /**
+   * 分档数据 —— **大盘分档净额**（后端 `distribution`）。
+   *
+   * ⚠️ 后端 `distribution` 只有**净额**（没有分档流入 / 流出拆分）
+   * ⇒ 这里只渲染「净额」一列，**不编造**流入 / 流出数值。
+   */
+  const tier = useMemo(
+    () => (mktFlow?.distribution ?? []).map((d) => ({ n: d.label, net: d.value })),
+    [mktFlow],
+  );
+
+  /** 大盘主力净流入（后端 `net`） */
+  const mktNet = mktFlow?.net ?? null;
+  /** 本股主力净流入（后端排行命中才有值） */
+  const main = stockMain;
+  /** 币种单位（后端 `cur`：亿元 / 亿港元 / 亿美元） */
+  const flowCur = mktFlow?.cur ?? '';
+  /** 大盘主力流入 / 流出 */
+  const mktIn = mktFlow?.inflow ?? null;
+  const mktOut = mktFlow?.outflow ?? null;
+
+  /** 有无任何后端资金流数据 */
+  const hasFlow = tier.length > 0 || main !== null || mktNet !== null;
+
+  /** 成交统计 —— 真实数据（缺失项为 `null` ⇒ 显示 `--`） */
+  const trade = useMemo(() => {
+    const vol = lastBar?.v ?? 0;
+    const close = lastBar?.c ?? p;
+    return {
+      vol,
+      /** 成交额 ≈ 成交量 × 收盘价（后端无独立成交额字段） */
+      amt: vol > 0 ? vol * close : 0,
+      avg: close,
+      /** 换手率 —— 后端行情快照未提供个股换手率 */
+      turnover: null as number | null,
+      /** 主动买入 / 主动卖出 —— 后端无该接口 */
+      ins: null as number | null,
+      outs: null as number | null,
+    };
+  }, [lastBar, p]);
+
+  const mainColor = (main ?? mktNet ?? 0) >= 0 ? up : down;
 
   return (
     <View style={[st.blk, { backgroundColor: colors.card }]}>
@@ -591,9 +636,7 @@ function StockFundFlow({ code, p, cur }: { code: string; p: number; cur: string 
                 style={[
                   st.sfSegItem,
                   {
-                    backgroundColor: active
-                      ? colors.card
-                      : 'transparent',
+                    backgroundColor: active ? colors.card : 'transparent',
                     /**
                      * ⚠️ **必须用 `boxShadow`** —— legacy `shadow*` + `elevation`
                      *    在 Android 上会渲染成系统黑色阴影（用户实测反馈）。
@@ -617,285 +660,152 @@ function StockFundFlow({ code, p, cur }: { code: string; p: number; cur: string 
         </View>
       </View>
 
-      {/* `.sf-top` 饼图 + 图例 */}
-      <View style={st.sfTop}>
-        {/**
-         * 原型 L993-994：`.sf-pie{width:118px;height:118px;border-radius:50%}`
-         *   `.sf-pie>div{width:76px;height:76px;border-radius:50%;background:var(--card,#fff);…}`
-         * ⇒ 原型用 `conic-gradient` **铺满整个圆盘**，再叠一个 76px 的实心 `var(--card)` 圆挖空 ⇒
-         *    环宽 = (118-76)/2 = **21px**，环中心半径 = 59 - 10.5 = **48.5**。
-         *
-         * RN 用 SVG `Circle` 描边模拟 conic-gradient 的硬色标分段：
-         *   - `r = 48.5` + `strokeWidth = 21` ⇒ 外缘 48.5+10.5 = **59**（正好贴住 118 容器边），
-         *     内缘 48.5-10.5 = **38**（= 76px 内圆半径 ✔）。
-         *   - 周长 `PIE_CIRC = 2π×48.5 = 304.734`，每段 `strokeDasharray = (sweep/360)×304.734`，
-         *     间隙取整个周长 ⇒ **4 段无缝**（原型 conic-gradient 也是无缝）。
-         *   - `rotate(-90 59 59)` ⇒ 起点在 **12 点方向**，顺时针增长（同 conic-gradient 0deg）。
-         *
-         * ⚠️ SVG 必须 `position:'absolute'`：父容器 `sfPie` 是 column flex，
-         *    内联 `height={118}` 的 SVG 会被 flex 压缩（实测被压成 118×42，饼图变形）。
-         */}
-        <View style={st.sfPie}>
-          <Svg
-            width={118}
-            height={118}
-            viewBox="0 0 118 118"
-            style={st.sfPieSvg}
-            pointerEvents="none"
-          >
-            {segs.map((v, i) => {
-              const start = (segs.slice(0, i).reduce((a, b) => a + b, 0) / segTotal) * 360;
-              const sweep = (v / segTotal) * 360;
-              return (
-                <Circle
-                  key={i}
-                  cx={59}
-                  cy={59}
-                  r={PIE_R}
-                  fill="none"
-                  stroke={pieColors[i]}
-                  strokeWidth={PIE_STROKE}
-                  strokeDasharray={`${(sweep / 360) * PIE_CIRC} ${PIE_CIRC}`}
-                  strokeDashoffset={-(start / 360) * PIE_CIRC}
-                  transform="rotate(-90 59 59)"
-                />
-              );
-            })}
-          </Svg>
-          <View style={[st.sfPieInner, { backgroundColor: colors.card }]}>
-            {/* 原型 L995 `.sf-pie small{font-size:10px;color:#98A1B2;font-weight:400;margin-bottom:2px}` */}
-            <Text style={[st.sfPieLabel, { color: '#98A1B2', fontSize: 10 * fontScale }]}>
-              主力净流入
-            </Text>
-            {/* 原型 L994 `.sf-pie>div{font-size:13px;font-weight:700}`，数值色随涨跌（`cl()` → `.u`/`.d`） */}
-            <Text style={[st.sfPieValue, { color: mainColor, fontSize: 13 * fontScale }]}>
-              {flowAmt(data.main)}
-            </Text>
-          </View>
+      {/* ⚠️ 2026-11-12：后端只支持「今日」⇒ 非今日显示诚实提示 */}
+      {period !== '今日' ? (
+        <View style={st.sfEmpty}>
+          <Text style={{ color: '#98A1B2', fontSize: 12.5 * fontScale, textAlign: 'center' }}>
+            后端暂未提供 {period} 周期资金流向数据
+          </Text>
         </View>
-
-        <View style={st.sfLg}>
-          {[
-            { c: up, label: '主力流入', v: data.tier[0].in + data.tier[1].in },
-            { c: pieColors[1], label: '散户流入', v: data.tier[2].in + data.tier[3].in },
-            { c: pieColors[2], label: '散户流出', v: data.tier[2].out + data.tier[3].out },
-            { c: down, label: '主力流出', v: data.tier[0].out + data.tier[1].out },
-          ].map((it) => (
-            <View key={it.label} style={st.sfLgRow}>
-              <View style={[st.sfLgDot, { backgroundColor: it.c }]} />
-              <Text style={{ color: '#677085', fontSize: 12 * fontScale }}>{it.label}</Text>
-              {/* 原型 L997 `.sf-lg b{margin-left:auto;color:var(--ink);font-weight:600}` */}
-              <Text style={[st.sfLgValue, { color: colors.ink, fontSize: 12 * fontScale }]}>
-                {flowAmt(it.v)}
+      ) : !hasFlow ? (
+        <View style={st.sfEmpty}>
+          <Text style={{ color: '#98A1B2', fontSize: 12.5 * fontScale, textAlign: 'center' }}>
+            暂无资金流向数据
+          </Text>
+        </View>
+      ) : (
+        <>
+          {/* `.sf-top` 主力净流入 */}
+          <View style={st.sfTop}>
+            <View style={st.sfMainBox}>
+              <Text style={{ color: '#98A1B2', fontSize: 11 * fontScale }}>
+                {main !== null ? '本股主力净流入' : '大盘主力净流入'}
               </Text>
+              <Text style={[st.sfMainValue, { color: mainColor, fontSize: 22 * fontScale }]}>
+                {main !== null
+                  ? `${main >= 0 ? '+' : ''}${main.toFixed(2)}${flowCur}`
+                  : mktNet !== null
+                    ? `${mktNet >= 0 ? '+' : ''}${mktNet.toFixed(2)}${flowCur}`
+                    : '--'}
+              </Text>
+              {main === null && mktNet !== null ? (
+                <Text style={{ color: '#A3ABBA', fontSize: 10.5 * fontScale, marginTop: 2 }}>
+                  后端未提供本股资金流向
+                </Text>
+              ) : null}
             </View>
-          ))}
-        </View>
-      </View>
-
-      {/* `.sf-sub` + `.sf-bars` 近 5 日主力净流入 */}
-      <Text style={[st.sfSub, { color: '#98A1B2', fontSize: 12 * fontScale }]}>
-        {`近 5 日主力净流入（${cur}）`}
-      </Text>
-      {/**
-       * 原型 L999-1007：
-       *   `.sf-bars{display:grid;grid-template-columns:repeat(5,1fr);gap:8px;padding:0 16px;height:120px}`
-       *   `.sf-bars>div{display:flex;flex-direction:column;align-items:center}`
-       *   `.sf-bars em{font-style:normal;font-size:10px;height:14px}`
-       *   `.sf-bars span{flex:1;width:14px;position:relative}`
-       *   `.sf-bars span:before{content:"";position:absolute;left:-10px;right:-10px;top:50%;height:1px;background:rgba(120,135,165,.2)}`
-       *   `.sf-bars i{position:absolute;left:0;width:14px;max-height:50%;border-radius:3px}`
-       *   `.sf-bars i.u{background:linear-gradient(180deg,var(--up),color-mix(in srgb,var(--up) 35%,transparent))}`
-       *   `.sf-bars i.d{background:linear-gradient(0deg,var(--down),color-mix(in srgb,var(--down) 35%,transparent))}`
-       *   `.sf-bars small{font-size:10px;color:#A3ABBA;margin-top:4px}`
-       * ⇒ **中轴线在 50% 高度**（不是顶部），柱体从轴线向上/向下生长，最大高度 50%。
-       */}
-      <View style={st.sfBars}>
-        {data.days.map((d, i) => {
-          const upDay = d.v >= 0;
-          /** 原型 `height:${Math.abs(d.v)/dm*100}%` 且 `max-height:50%` */
-          const h = Math.min(50, (Math.abs(d.v) / data.dm) * 100);
-          return (
-            <View key={i} style={st.sfBarCol}>
-              <Text style={{ color: upDay ? up : down, fontSize: 10 * fontScale, height: 14 }}>
-                {flowAmt(d.v)}
-              </Text>
-              <View style={st.sfBarTrack}>
-                {/* 中轴线 —— 原型 `.sf-bars span:before`（top:50%） */}
-                <View style={st.sfBarAxis} />
-                <LinearGradientView
-                  colors={
-                    upDay
-                      ? [up, mixTint(up, 0.35)]
-                      : [mixTint(down, 0.35), down]
-                  }
-                  start={{ x: 0, y: upDay ? 0 : 1 }}
-                  end={{ x: 0, y: upDay ? 1 : 0 }}
-                  style={[
-                    st.sfBarFill,
-                    {
-                      height: `${h}%`,
-                      [upDay ? 'bottom' : 'top']: '50%',
-                    },
-                  ]}
-                />
+            {mktIn !== null && mktOut !== null ? (
+              <View style={st.sfLg}>
+                {[
+                  { c: up, label: '大盘主力流入', v: mktIn },
+                  { c: down, label: '大盘主力流出', v: mktOut },
+                ].map((it) => (
+                  <View key={it.label} style={st.sfLgRow}>
+                    <View style={[st.sfLgDot, { backgroundColor: it.c }]} />
+                    <Text style={{ color: '#677085', fontSize: 12 * fontScale }}>{it.label}</Text>
+                    <Text style={[st.sfLgValue, { color: colors.ink, fontSize: 12 * fontScale }]}>
+                      {`${it.v.toFixed(2)}${flowCur}`}
+                    </Text>
+                  </View>
+                ))}
               </View>
-              <Text style={{ color: '#A3ABBA', fontSize: 10 * fontScale, marginTop: 4 }}>
-                {`${d.d.getMonth() + 1}/${d.d.getDate()}`}
-              </Text>
-            </View>
-          );
-        })}
-      </View>
-
-      {/* `.sec-h` 流入和流出 + `.sf-tb` */}
-      <View style={st.sfSubHead}>
-        <SecTitle title="流入和流出" fontScale={fontScale} />
-        <Text style={{ color: '#98A1B2', fontSize: 11 * fontScale }}>{`单位：${cur}`}</Text>
-      </View>
-      <View style={st.sfTable}>
-        {/**
-         * 原型 L1009-1011：
-         *   `.sf-r{display:grid;grid-template-columns:.8fr 1fr 1.2fr 1fr 1fr;gap:6px;
-         *         align-items:center;padding:9px 0;border-top:1px solid rgba(120,135,165,.08);font-size:12.5px}`
-         *   `.sf-r>span:not(:first-child):not(.sf-bb){text-align:right}`
-         *   `.sf-hd{border-top:0;font-size:11px;color:#98A1B2}` / `.sf-sum{font-weight:600}`
-         */}
-        <View style={[st.sfRow, st.sfCellHdRow]}>
-          {['类型', '流入', '', '流出', '净额'].map((t, i) => (
-            <Text
-              key={i}
-              style={[
-                st.sfCell,
-                st.sfCellHd,
-                /**
-                 * 原型 L1009 `.sf-r{grid-template-columns:.8fr 1fr 1.2fr 1fr 1fr}`
-                 * ⇒ 表头与数据行的列宽**完全一致**（0.8 / 1 / 1.2 / 1 / 1）。
-                 */
-                i === 0 ? st.sfCellType : i === 2 ? st.sfCellBb : st.sfCellRight,
-              ]}
-            >
-              {t}
-            </Text>
-          ))}
-        </View>
-        {data.tier.map((t) => (
-          <View key={t.n} style={st.sfRow}>
-            {/**
-             * ⚠️ 原型 `.sf-r span` **没有**显式 color → 继承 body 文字色
-             *    （亮色 `#222`、暗色 `#E6EEFA`）。
-             *    之前 RN 侧 `st.sfCell` 未设 color → RN 默认黑字，
-             *    在暗夜主题（深底）下「超大单/大单/中单/小单」几乎不可见。
-             * ⇒ 统一取 `colors.t1`。
-             */}
-            <Text style={[st.sfCell, st.sfCellType, { color: colors.t1 }]}>{t.n}</Text>
-            <Text style={[st.sfCell, st.sfCellRight, { color: up }]}>{flowAmt(t.in)}</Text>
-            {/**
-             * 原型 L1012 `.sf-bb{display:flex;height:6px;justify-content:center}`
-             *   `.sf-bb i.u{margin-left:auto;background:var(--up);border-radius:3px 0 0 3px}`
-             *   `.sf-bb i.d{background:var(--down);border-radius:0 3px 3px 0}`
-             * ⚠️ DOM 顺序是 **`.u`（流入）在前、`.d`（流出）在后**，
-             *    但 `.u` 的 `margin-left:auto` 会把它推到右侧 ⇒ **视觉上流入在左、流出在右**。
-             *    实测原型：`.u` x=543.5 w=39.8（ml=4.97）、`.d` x=583.3 w=34.9。
-             */}
-            <View style={st.sfBb}>
-              <View style={[st.sfBbUp, { width: `${(t.in / data.mx) * 50}%` }]} />
-              <View style={[st.sfBbDown, { width: `${(t.out / data.mx) * 50}%` }]} />
-            </View>
-            <Text style={[st.sfCell, st.sfCellRight, { color: down }]}>{flowAmt(t.out)}</Text>
-            <Text
-              style={[st.sfCell, st.sfCellRight, { color: t.in - t.out >= 0 ? up : down }]}
-            >
-              {`${t.in - t.out >= 0 ? '+' : ''}${flowAmt(t.in - t.out)}`}
-            </Text>
+            ) : null}
           </View>
-        ))}
-        <View style={[st.sfRow, st.sfSumRow]}>
-          <Text style={[st.sfCell, st.sfCellType, { fontWeight: '600', color: colors.t1 }]}>合计</Text>
-          <Text style={[st.sfCell, st.sfCellRight, { color: up, fontWeight: '600' }]}>
-            {flowAmt(data.tin)}
+
+          {/* `.sf-sub` 大盘分档净额 —— ⚠️ 明确标注为「大盘」，不冒充个股数据 */}
+          <Text style={[st.sfSub, { color: '#98A1B2', fontSize: 12 * fontScale }]}>
+            {`大盘分档净额（${flowCur}）`}
           </Text>
-          <View style={st.sfBb} />
-          <Text style={[st.sfCell, st.sfCellRight, { color: down, fontWeight: '600' }]}>
-            {flowAmt(data.tout)}
-          </Text>
+          <View style={st.sfTable}>
+            <View style={[st.sfRow, st.sfCellHdRow]}>
+              {['类型', '净额'].map((t, i) => (
+                <Text
+                  key={i}
+                  style={[st.sfCell, st.sfCellHd, i === 0 ? st.sfCellType : st.sfCellRight]}
+                >
+                  {t}
+                </Text>
+              ))}
+            </View>
+            {tier.map((t) => (
+              <View key={t.n} style={st.sfRow}>
+                <Text style={[st.sfCell, st.sfCellType, { color: colors.t1 }]}>{t.n}</Text>
+                <Text
+                  style={[
+                    st.sfCell,
+                    st.sfCellRight,
+                    { color: t.net >= 0 ? up : down, fontWeight: '600' },
+                  ]}
+                >
+                  {`${t.net >= 0 ? '+' : ''}${t.net.toFixed(2)}`}
+                </Text>
+              </View>
+            ))}
+            {mktNet !== null ? (
+              <View style={[st.sfRow, st.sfSumRow]}>
+                <Text style={[st.sfCell, st.sfCellType, { fontWeight: '600', color: colors.t1 }]}>
+                  大盘合计
+                </Text>
+                <Text
+                  style={[
+                    st.sfCell,
+                    st.sfCellRight,
+                    { color: mktNet >= 0 ? up : down, fontWeight: '600' },
+                  ]}
+                >
+                  {`${mktNet >= 0 ? '+' : ''}${mktNet.toFixed(2)}`}
+                </Text>
+              </View>
+            ) : null}
+          </View>
+
+          {/* `.sec-h` 成交统计 + `.sf-st` */}
+          <View style={st.sfSubHead}>
+            <SecTitle title="成交统计" fontScale={fontScale} />
+            <Text style={{ color: '#98A1B2', fontSize: 11 * fontScale }}>{period}</Text>
+          </View>
+          <View style={st.sfSt}>
+            {[
+              { l: '成交量', v: trade.vol ? fmtVolume(trade.vol) : '--' },
+              { l: '成交额', v: trade.amt ? fmtCompact(trade.amt) : '--' },
+              {
+                l: '换手率',
+                v: trade.turnover !== null ? `${trade.turnover.toFixed(2)}%` : '--',
+              },
+              { l: '均价', v: trade.avg ? fx(trade.avg, 2) : '--' },
+              { l: '主动买入', v: trade.ins !== null ? flowAmt(trade.ins) : '--' },
+              { l: '主动卖出', v: trade.outs !== null ? flowAmt(trade.outs) : '--' },
+            ].map((it) => (
+              <View key={it.l} style={st.sfStItem}>
+                <Text style={{ color: '#98A1B2', fontSize: 11 * fontScale }}>{it.l}</Text>
+                <Text
+                  style={{
+                    color: colors.t1,
+                    fontSize: 14 * fontScale,
+                    fontWeight: '600',
+                    marginTop: 2,
+                  }}
+                >
+                  {it.v}
+                </Text>
+              </View>
+            ))}
+          </View>
+
+          {/* `.fnote` 说明 */}
           <Text
             style={[
-              st.sfCell,
-              st.sfCellRight,
-              { color: data.net >= 0 ? up : down, fontWeight: '600' },
+              st.sfNote,
+              { backgroundColor: colors.tint, color: colors.ink, fontSize: 11.5 * fontScale },
             ]}
           >
-            {`${data.net >= 0 ? '+' : ''}${flowAmt(data.net)}`}
+            成交单量口径：超大单 ≥ 100 万、大单 20~100 万、中单 4~20 万、小单 &lt; 4 万
           </Text>
-        </View>
-      </View>
-
-      {/* `.sec-h` 成交统计 + `.sf-st` */}
-      <View style={st.sfSubHead}>
-        <SecTitle title="成交统计" fontScale={fontScale} />
-        <Text style={{ color: '#98A1B2', fontSize: 11 * fontScale }}>{period}</Text>
-      </View>
-      <View style={st.sfSt}>
-        {/**
-         * 原型 L1013-1014：
-         *   `.sf-st{display:grid;grid-template-columns:repeat(3,1fr);gap:12px 8px;padding:4px 16px}`
-         *   `.sf-st small{display:block;font-size:11px;color:#98A1B2;margin-bottom:2px}`
-         *   `.sf-st b{font-size:14px;font-weight:600}`
-         * ⇒ 3 列 × 2 行，**列间距 8px、行间距 12px**。
-         */}
-        {[0, 1].map((row) => (
-          <View key={row} style={st.sfStRow}>
-            {[
-              { l: '成交量', v: `${flowAmt(data.vol)}${cur === '元' ? '手' : '股'}` },
-              { l: '成交额', v: flowAmt(data.amt) },
-              { l: '换手率', v: `${data.tr.toFixed(2)}%` },
-              { l: '均价', v: fx(data.avg, 2) },
-              { l: '主动买入', v: flowAmt(data.ins) },
-              { l: '主动卖出', v: flowAmt(data.outs) },
-            ]
-              .slice(row * 3, row * 3 + 3)
-              .map((it) => (
-                <View key={it.l} style={st.sfStItem}>
-                  <Text style={{ color: '#98A1B2', fontSize: 11 * fontScale }}>{it.l}</Text>
-                  <Text
-                    style={{
-                      color: colors.t1,
-                      fontSize: 14 * fontScale,
-                      fontWeight: '600',
-                      marginTop: 2,
-                    }}
-                  >
-                    {it.v}
-                  </Text>
-                </View>
-              ))}
-          </View>
-        ))}
-      </View>
-
-      {/* `.sf-ratio` 买卖占比 */}
-      <View style={st.sfRatio}>
-        <Text style={{ color: up, fontSize: 11.5 * fontScale, fontWeight: '600' }}>
-          {`买 ${((data.ins / data.vol) * 100).toFixed(1)}%`}
-        </Text>
-        <View style={st.sfRatioTrack}>
-          <View style={{ flex: data.ins, backgroundColor: up }} />
-          <View style={{ flex: data.outs, backgroundColor: down }} />
-        </View>
-        <Text style={{ color: down, fontSize: 11.5 * fontScale, fontWeight: '600' }}>
-          {`卖 ${((data.outs / data.vol) * 100).toFixed(1)}%`}
-        </Text>
-      </View>
-
-      {/* `.fnote` 说明 */}
-      <Text style={[st.sfNote, { backgroundColor: colors.tint, color: colors.ink, fontSize: 11.5 * fontScale }]}>
-        成交单量口径：超大单 ≥ 100 万、大单 20~100 万、中单 4~20 万、小单 &lt; 4 万
-      </Text>
+        </>
+      )}
     </View>
   );
 }
-
 /* ------------------------------------------------------------------ *
  * 主组件
  * ------------------------------------------------------------------ */
@@ -926,6 +836,69 @@ export function DetailScreen() {
    *   否则会走到「详情」兜底页。
    */
   const q = findQuote(code);
+
+  /**
+   * ⚠️ **后端接入（2026-11-12）** —— 今开 / 最高 / 最低 / 成交量用**真实数据**。
+   *
+   * ## 问题
+   *
+   * 原型是用**公式**算出来的假值（`prev*1.002` / `max(p,prev)*1.008` /
+   * `Math.sin(p)*800+50` 万）⇒ 页面上显示的不是真实行情。
+   *
+   * ## 解决
+   *
+   * `/market/quotes` 只返回 `p / prev / d`，没有 OHLC ⇒
+   * 从**日 K 的最新一根**取真实 `o / h / l / v`。
+   * 取不到 ⇒ 退回原型公式（不至于空屏）。
+   */
+  const { series: dayKline } = useRemoteKline(code, '日K');
+  /** 最新一根日 K（真实 OHLC） */
+  const todayBar = useMemo(() => {
+    const list = dayKline ?? [];
+    return list.length ? list[list.length - 1] : null;
+  }, [dayKline]);
+
+  /** 成交量格式化（后端 `v` 是成交股数，按万/亿展示） */
+  const fmtVol = (v: number): string => {
+    if (!Number.isFinite(v) || v <= 0) return '--';
+    if (v >= 1e8) return `${(v / 1e8).toFixed(2)}亿`;
+    if (v >= 1e4) return `${(v / 1e4).toFixed(1)}万`;
+    return v.toFixed(0);
+  };
+
+  /**
+   * ⚠️ **后端接入（2026-11-12）** —— 详情页**主动拉取该标的的真实行情**。
+   *
+   * ## 问题
+   *
+   * 详情页之前**从不请求行情接口** ⇒ 显示的是 `src/data/quotes.ts` 里的
+   * **静态假价**（如纳斯达克显示 25955.34，而后端真实值是 25466.19）。
+   * 用户从列表点进详情，看到的却不是后端数据。
+   *
+   * ## 解决
+   *
+   * 进入详情时 `GET /market/quotes?codes=<code>`，
+   * 数据经 `applyRemoteQuotes()` 写回静态行情表 ⇒
+   * 页面里原有的 `findQuote(code)` / `useLiveQuote(code)` **零改动**即拿到真实值。
+   *
+   * ⚠️ 后端美股代码是 `gb_aapl`（`toBack()` 已处理）。
+   */
+  useEffect(() => {
+    if (isAuditMode()) return;
+    if (!code) return;
+    let alive = true;
+    api.market.fetchQuotes(undefined, [code]).then(
+      (list) => {
+        if (!alive) return;
+        // ⚠️ 必须显式写入静态行情表 —— 页面读的是 `findQuote(code)`
+        applyRemoteQuotes(list ?? []);
+      },
+      () => {},
+    );
+    return () => {
+      alive = false;
+    };
+  }, [code]);
 
   const [period, setPeriod] = useState('分时');
   const live = useLiveQuote(code);
@@ -965,25 +938,10 @@ export function DetailScreen() {
   }, [code, q?.idx, q?.mkt]);
 
   /**
-   * 指数成分股 —— 对齐原型 `20261102.html` 的 `CONS` 常量（L2427-2429）。
+   * 指数成分股 —— **纯后端**（`GET /market/indices/{code}/constituents`）。
    *
-   * ⚠️ 原型 `openDetail()` L1812：
-   *   `${x.idx ? consHtml(k) : stkFlowHtml(k)}`
-   * ⇒ **指数详情页确实有「成分股」区块**（个股页才是「资金流向」），
-   *    且每个指数固定 8 只成分股（不是按市场过滤出来的）。
-   */
-  const constituents = useMemo<Constituent[]>(() => {
-    if (!q?.idx) return [];
-    return INDEX_CONSTITUENTS[code] ?? [];
-  }, [q, code]);
-
-  /**
-   * ⚠️ **后端接入** —— 指数成分股（`GET /market/indices/{code}/constituents`）。
-   *
-   * 后端实测返回真实成分股（HSI 恒生指数 9 只：腾讯控股 / 阿里巴巴 / 汇丰控股 …）。
-   * 后端为空 ⇒ 回退静态 `INDEX_CONSTITUENTS`。
-   *
-   * ⚠️ 审计模式跳过远端，避免污染静态基线。
+   * ⚠️ 之前回退静态 `INDEX_CONSTITUENTS`（原型写死的 8 只），
+   *    与后端真实成分股不一致 ⇒ 现在只用后端。
    */
   const [remoteConstituents, setRemoteConstituents] = useState<
     { name: string; code: string; p: number; c: number; w: number }[] | null
@@ -1009,8 +967,9 @@ export function DetailScreen() {
 
   /** 后端优先，回退静态 */
   const allConstituents = useMemo<Constituent[]>(
-    () => (remoteConstituents?.length ? remoteConstituents : constituents),
-    [constituents, remoteConstituents],
+    // ⚠️ 纯后端（2026-11-12）：不再回退静态 INDEX_CONSTITUENTS
+    () => remoteConstituents ?? [],
+    [remoteConstituents],
   );
 
   /** `.cons-sw` 排序：涨跌幅 / 权重（原型 `consInner()`：降序） */
@@ -1062,38 +1021,42 @@ export function DetailScreen() {
   const c = dir === 'up' ? up : dir === 'down' ? down : colors.t3;
 
   /**
-   * 原型 `kv()`（index.html L1511）：
-   *   今开 = prev*1.002
-   *   最高 = max(p,prev)*1.008
-   *   成交量 = idx ? '--' : (|sin(p)|*800+50).toFixed(1)+'万'
-   *   昨收 = prev
-   *   最低 = min(p,prev)*0.993
-   *   市值 = idx ? '--' : (p*3.1).toFixed(0)+'亿'
+   * 关键指标 —— ⚠️ **2026-11-12：全部改为后端真实数据**。
+   *
+   * 之前是原型的「编造公式」：
+   *   今开 = prev*1.002 / 最高 = max(p,prev)*1.008 / 最低 = min(p,prev)*0.993
+   *   成交量 = (|sin(p)|*800+50)万 / 市值 = (p*3.1)亿
+   * ⇒ 现在：今开/最高/最低/成交量取**真实日 K**（`/market/kline`），
+   *    市值取后端 `mktCap`/`marketCap`，后端没有则 `--`。
    */
-  const p = live.p;
   const pv = q.prev;
-  /**
-   * ⚠️ 颜色规则（对应原型 `样式/components.css` L1040）：
-   *   `#app .dt-kv b.u{color:var(--up)}` / `#app .dt-kv b.d{color:var(--down)}`
-   *   金标 `组件/详情/46_个股价格区.html`：
-   *     `<div>最高<b class="u">1470.04</b></div>` → 涨色
-   *     `<div>最低<b class="d">1435.58</b></div>` → 跌色
-   *   其余 4 项（今日开 / 成交量 / 昨收 / 市值）保持正文色 `#333`。
-   *   指数页同样适用（用户需求 7：「包括指数」）。
-   */
   const kv = [
-    { label: '今开', value: fx(pv * 1.002, q.d), tone: 'flat' as const },
-    { label: '最高', value: fx(Math.max(p, pv) * 1.008, q.d), tone: 'up' as const },
     {
-      label: '成交量',
-      value: q.idx ? '--' : `${(Math.abs(Math.sin(p)) * 800 + 50).toFixed(1)}万`,
+      /** ⚠️ 2026-11-12：今开/最高/最低一律取后端真实日 K；没有则 `--`（不再用 `prev*1.002` 编造） */
+      label: '今开',
+      value: todayBar?.o ? fx(todayBar.o, q.d) : '--',
       tone: 'flat' as const,
     },
-    { label: '昨收', value: fx(pv, q.d), tone: 'flat' as const },
-    { label: '最低', value: fx(Math.min(p, pv) * 0.993, q.d), tone: 'down' as const },
     {
+      label: '最高',
+      value: todayBar?.h ? fx(todayBar.h, q.d) : '--',
+      tone: 'up' as const,
+    },
+    {
+      label: '成交量',
+      value: q.idx ? '--' : fmtVol(todayBar?.v ?? 0),
+      tone: 'flat' as const,
+    },
+    { label: '昨收', value: pv ? fx(pv, q.d) : '--', tone: 'flat' as const },
+    {
+      label: '最低',
+      value: todayBar?.l ? fx(todayBar.l, q.d) : '--',
+      tone: 'down' as const,
+    },
+    {
+      /** ⚠️ 2026-11-12：后端不提供市值 ⇒ 显示 `--`（不再用 `p*3.1` 编造） */
       label: '市值',
-      value: q.idx ? '--' : `${(p * 3.1).toFixed(0)}亿`,
+      value: q.idx ? '--' : q.mktCap || (q.marketCap ? fmtVol(q.marketCap) : '--'),
       tone: 'flat' as const,
     },
   ];
@@ -1280,13 +1243,7 @@ export function DetailScreen() {
          *   `${x.idx ? consHtml(k) : stkFlowHtml(k)}`
          * ⇒ **个股详情页底部是「资金流向」区块（不是新闻）**；新闻区块已删除。
          */}
-        {!q.idx ? (
-          <StockFundFlow
-            code={code}
-            p={live.p}
-            cur={q.mkt === 'US' ? '美元' : q.mkt === 'HK' ? '港元' : '元'}
-          />
-        ) : null}
+        {!q.idx ? <StockFundFlow code={code} p={live.p} /> : null}
 
         {/* ---------- `.blk#consBox` 成分股（仅指数） ---------- */}
         {q.idx && allConstituents.length > 0 ? (
@@ -1634,6 +1591,22 @@ const st = StyleSheet.create({
   sfLgDot: { width: 8, height: 8, borderRadius: 2 },
   /** 原型 L997 `.sf-lg b{margin-left:auto}` → 数值右对齐 */
   sfLgValue: { marginLeft: 'auto', fontWeight: '600' },
+  /** ⚠️ 2026-11-12：主力净流入数值块（后端真实数据） */
+  sfMainBox: { flex: 1, paddingHorizontal: 16, paddingTop: 6, paddingBottom: 4 },
+  sfMainValue: { fontWeight: '700', marginTop: 4 },
+  /** ⚠️ 2026-11-12：诚实空状态容器 */
+  sfEmpty: { paddingVertical: 28, paddingHorizontal: 16, alignItems: 'center' },
+  chartEmpty: {
+    height: CH,
+    marginHorizontal: 12,
+    borderRadius: 12,
+    borderWidth: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  chartEmptyText: { fontSize: 13 },
+  obEmptyWrap: { paddingVertical: 12, paddingHorizontal: 16, alignItems: 'center' },
+  obEmptyText: { fontSize: 12 },
   /** 原型 L998 `.sf-sub{padding:14px 16px 4px;font-size:12px;color:#98A1B2}` */
   sfSub: { paddingHorizontal: 16, paddingTop: 14, paddingBottom: 4 },
   sfBars: { flexDirection: 'row', gap: 8, paddingHorizontal: 16, height: 120 },

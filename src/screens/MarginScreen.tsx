@@ -54,8 +54,8 @@ import { Sheet, SheetButton } from '../components/sheet';
 import { useToast } from '../components/toast';
 import { useTradePermGuard } from '../hooks/useTradePermGuard';
 import { useAppStore } from '../store/useAppStore';
-import { ALL_QUOTES, ALL_STOCK_CODES } from '../data/quotes';
-import { rng } from '../utils/rng';
+import { ALL_QUOTES } from '../data/quotes';
+import { useQuotesVersion } from '../hooks/useLiveQuotes';
 import { isAuditMode } from '../utils/audit';
 import { toBack } from '../api/codeAdapter';
 import * as api from '../api';
@@ -75,17 +75,16 @@ const TABS: { label: string; value: Tab }[] = [
 /** 四个快捷操作（原型 `.fact` 四宫格） */
 const ACTIONS = ['融资买入', '融券卖出', '直接还款', '买券还券'];
 
-/** 两融规则（原型 `mtTab('两融规则')` 内联数组） */
-const MARGIN_RULES: [string, string][] = [
-  ['融资利率', '港股 6.8% / 美股 6.5% 年化，按日计息'],
-  ['保证金比例', '按标的风险等级 30%~100% 不等'],
-  ['预警线', '维持担保比例低于 150% 时短信提醒'],
-  ['平仓线', '低于 130% 时可能被强制平仓'],
-  ['还款方式', '直接还款、卖券还款、买券还券'],
-];
+/**
+ * ⚠️ **2026-11-12：静态两融规则 `MARGIN_RULES` 已移除** ——
+ * 两融规则只来自后端 `GET /config/margin-rules`（实测返回 6 条真实规则）。
+ * 后端为空时显示空状态，不再回填原型写死的「融资利率 6.8% / 预警线 150%」等假数据。
+ */
 
-/** 融资比例池（原型 `[30,50,60,70]`） */
-const FIN_RATIOS = [30, 50, 60, 70];
+/**
+ * ⚠️ **2026-11-12：静态融资比例池 `FIN_RATIOS` 已移除** ——
+ * 「可融资标的」的融资比例只来自后端 `/config/margin-targets`。
+ */
 
 /**
  * ⚠️ **后端接入** —— 标的列表行（后端 / 静态统一形状）。
@@ -101,23 +100,11 @@ interface MarginRow {
 }
 
 /**
- * 标的列表 —— 与原型 `mtTab(t)` 的数据生成逻辑逐行对应。
+ * ⚠️ **后端接入（2026-11-12）** —— 两融标的**纯后端**，不再生成模拟数据。
  *
- * ⚠️ **PRNG 种子 = Tab 名**，每股票取 1 次随机数。
+ * 之前用 `buildMarginRows()`（`rng(t)` 伪随机）生成**假融资比例 / 假券源**，
+ * 现在后端 `/config/margin-targets` / `/config/short-pool` 已返回真实数据。
  */
-function buildMarginRows(t: '可融资标的' | '融券池'): MarginRow[] {
-  const r = rng(t);
-  const pool = t === '融券池';
-  return ALL_STOCK_CODES.map((code) => {
-    const v = r();
-    return {
-      code,
-      /** 融资比例（%）或可融券量（万股） */
-      value: pool ? `${((v * 90 + 10) | 0)}万股` : `${FIN_RATIOS[(v * 4) | 0]}%`,
-      pool,
-    };
-  });
-}
 
 /**
  * ⚠️ **后端接入** —— 两融规则（`GET /config/margin-rules`）。
@@ -376,26 +363,32 @@ export function MarginScreen() {
     };
   }, []);
 
-  /** 维持担保比例（无负债时后端返 999 ⇒ 显示「--」） */
+  /**
+   * ⚠️ **2026-11-12：只用后端真实账户数据** ——
+   * 之前未登录 / 后端 401 时回退**原型演示常量**
+   * （维持担保 286.40% / 已融资 82,300.00 / 可用额度 500,000.00）
+   * ⇒ 页面上显示的是**编造的负债**。
+   * ⇒ 现在：后端没数据 ⇒ 一律显示 `--`。
+   */
   const ratioText =
     marginAcc && marginAcc.maintenanceRatio < 999
       ? `${marginAcc.maintenanceRatio.toFixed(2)}%`
-      : '286.40%';
+      : '--';
   /** 已融资 */
   const borrowText =
     marginAcc && marginAcc.totalBorrow > 0
       ? marginAcc.totalBorrow.toFixed(2)
-      : '82,300.00';
+      : '--';
   /** 已融券 */
   const shortText =
     marginAcc && marginAcc.totalShortValue > 0
       ? marginAcc.totalShortValue.toFixed(2)
-      : '0.00';
+      : '--';
   /** 可用额度 */
   const quotaText =
     marginAcc && marginAcc.cashBalance > 0
       ? marginAcc.cashBalance.toFixed(2)
-      : '500,000.00';
+      : '--';
 
   /**
    * ⚠️ 用户需求 1：「直接还款」**不能弹买卖框**。
@@ -567,6 +560,9 @@ export function MarginScreen() {
    * - 「可融资标的」⇒ 后端 `/config/margin-targets` 有融资比例数据时用后端，
    *   否则回退原型静态生成
    */
+  /** ⚠️ **行情版本号** —— 后端真实价原地覆盖静态表 ⇒ memo 需依赖它 */
+  const quotesVersion = useQuotesVersion();
+
   const rows = useMemo<MarginRow[]>(() => {
     if (tab === '两融规则') return [];
     if (tab === '融券池' && shortPool.length) {
@@ -585,8 +581,13 @@ export function MarginScreen() {
         pool: false,
       }));
     }
-    return buildMarginRows(tab);
-  }, [tab, shortPool, marginTargets]);
+    /**
+     * ⚠️ **纯后端（2026-11-12）** —— 不再回退 `buildMarginRows()`。
+     *
+     * 之前回退的是 `rng()` 伪随机生成的**假融资比例 / 假券源**。
+     */
+    return [];
+  }, [tab, shortPool, marginTargets, quotesVersion]); // eslint-disable-line react-hooks/exhaustive-deps
 
   /**
    * ⚠️ **后端接入** —— 提交两融申请（`POST /margin/apply`）。
@@ -673,14 +674,18 @@ export function MarginScreen() {
           /* `.fcard.fp` 内是一组 `.kvr` */
           <FCard padded>
             {/**
-             * ⚠️ **后端接入** —— 后端规则优先（6 条），否则回退原型静态 5 条。
+             * ⚠️ **纯后端（2026-11-12）** —— 只用后端规则（`GET /config/margin-rules`）。
+             * 后端为空 ⇒ 显示空状态，不再回填原型写死的假规则。
              */}
-            {(remoteRules.length
-              ? remoteRules.map((r) => [r.label, r.value] as [string, string])
-              : MARGIN_RULES
-            ).map(([a, b]) => (
-              <KeyValueRow key={a} label={a} value={b} valueColor={colors.t1} />
-            ))}
+            {remoteRules.length === 0 ? (
+              <Text style={{ color: colors.t3, fontSize: 13 * fontScale, textAlign: 'center' }}>
+                后端暂未提供两融规则
+              </Text>
+            ) : (
+              remoteRules.map((r) => [r.label, r.value] as [string, string]).map(([a, b]) => (
+                <KeyValueRow key={a} label={a} value={b} valueColor={colors.t1} />
+              ))
+            )}
           </FCard>
         ) : (
           <FCard>

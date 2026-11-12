@@ -11,7 +11,6 @@ import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { useTheme } from '../theme/ThemeContext';
 import { cardShadowCss } from '../theme/shadows';
 import { NavBar } from '../components/ui';
-import { FAQ_ENTRIES } from '../data/funds';
 import { Search } from '../icons/generated';
 import { useCollapseAuto } from '../hooks/useAnimations';
 import { ScalePressable, ShiftPressable } from '../components/press';
@@ -57,7 +56,8 @@ export function HelpCenterScreen() {
   }, []);
 
   const list = useMemo(() => {
-    const base = remoteFaq.length ? remoteFaq : FAQ_ENTRIES;
+    // ⚠️ 纯后端（2026-11-12）：不再回退静态 FAQ_ENTRIES
+    const base = remoteFaq;
     const kw = keyword.trim().toLowerCase();
     if (!kw) return base;
     return base.filter(

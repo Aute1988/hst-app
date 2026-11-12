@@ -35,15 +35,11 @@ import type { RootStackParamList } from '../navigation/routes';
 type Nav = NativeStackNavigationProp<RootStackParamList>;
 type Rt = RouteProp<RootStackParamList, 'Article'>;
 
-/** 原型正文段落（逐字对齐 `openArticle` 中的三段文案） */
-const PARAGRAPHS = [
-  '本文为资讯内容。在全球市场波动加剧的背景下，投资者需要更及时、更全面的信息来把握机会。',
-  '华盛通为用户提供港股、美股、A股的实时行情、专业资讯与一站式交易服务，助力投资全球。',
-  '分析人士认为，短期市场情绪仍受宏观数据与财报季影响，建议投资者关注基本面稳健、现金流充沛的龙头公司，并合理控制仓位。',
-];
-
-/** 文末相关个股（原型 `stockRow('00700','add')`） */
-const RELATED = '00700';
+/**
+ * ⚠️ **2026-11-12：静态正文 `PARAGRAPHS` 已移除** ——
+ * 正文只来自后端 `GET /news/{id}` 的 `content` 字段。
+ * 后端无内容时显示「后端暂未提供正文」，不再展示原型写死的三段通用文案。
+ */
 
 export function ArticleScreen() {
   const navigation = useNavigation<Nav>();
@@ -59,18 +55,15 @@ export function ArticleScreen() {
 
   const title = route.params?.title ?? '资讯详情';
   const newsId = route.params?.id;
-  const q = ALL_QUOTES[RELATED];
-  const change = q ? q.p - q.prev : 0;
-  const pct = q ? (change / q.prev) * 100 : 0;
-  const c = change > 0 ? up : change < 0 ? down : colors.t3;
 
   /**
    * ⚠️ **后端接入** —— 资讯正文（`GET /news/{id}`）。
    *
    * 后端结构：`{id, title, tag, time, publishAt, content, ...}`，
-   * 正文在 `content` 字段（可能是纯文本，含 `\n`）。
+   * 正文在 `content` 字段。
    *
-   * 没有 `id` 或后端无数据 ⇒ 回退原型静态三段 `PARAGRAPHS`。
+   * ⚠️ **2026-11-12：纯后端** —— 后端无内容时显示空状态，
+   *    不再回退原型写死的三段通用文案。
    */
   const [remote, setRemote] = useState<ApiNewsItem | null>(null);
   useEffect(() => {
@@ -87,16 +80,65 @@ export function ArticleScreen() {
     };
   }, [newsId]);
 
-  /** 正文段落 —— 后端优先 */
+  /**
+   * 正文段落 —— **纯后端**。
+   *
+   * ⚠️ 后端 `content` 是 HTML 片段（`<p>…</p><p>…</p>`）
+   * ⇒ 先剥标签，再按空行切段。
+   */
   const paragraphs = useMemo(() => {
     const c = remote?.content;
-    if (!c) return PARAGRAPHS;
-    const list = c
-      .split(/\n{1,}/)
+    if (!c) return [];
+    const text = c
+      .replace(/<\s*br\s*\/?\s*>/gi, '\n')
+      .replace(/<\/\s*(p|div|h[1-6]|li)\s*>/gi, '\n\n')
+      .replace(/<[^>]+>/g, '')
+      .replace(/&nbsp;/g, ' ')
+      .replace(/&amp;/g, '&')
+      .replace(/&lt;/g, '<')
+      .replace(/&gt;/g, '>')
+      .replace(/&quot;/g, '"');
+    return text
+      .split(/\n+/)
       .map((p) => p.trim())
       .filter(Boolean);
-    return list.length ? list : PARAGRAPHS;
   }, [remote]);
+
+  /**
+   * 文末相关个股 —— **纯后端**（`GET /news/{id}` 的 `related[]`）。
+   *
+   * ⚠️ 之前是写死的 `00700` 腾讯（原型 `stockRow('00700','add')`），
+   *    与该条资讯实际内容无关。
+   * ⇒ 现在按后端返回的关联标的列表渲染；价格/涨跌幅优先用后端 `price` / `changePct`，
+   *    后端未给则取实时行情表。
+   */
+  const relatedRows = useMemo(() => {
+    const list = remote?.related ?? [];
+    return list.map((r) => {
+      const q = ALL_QUOTES[r.code];
+      const price =
+        typeof r.price === 'number' && r.price > 0
+          ? fx(r.price, q?.d ?? 2)
+          : q
+            ? fx(q.p, q.d)
+            : '--';
+      const pctNum =
+        typeof r.changePct === 'number' && r.changePct !== 0
+          ? r.changePct
+          : q && q.prev
+            ? ((q.p - q.prev) / q.prev) * 100
+            : 0;
+      return {
+        code: r.code,
+        name: r.name ?? q?.name ?? r.code,
+        mkt: q?.mkt ?? 'HK',
+        exch: q?.exch,
+        price,
+        pct: fmtPercent(pctNum),
+        tone: pctNum > 0 ? up : pctNum < 0 ? down : colors.t3,
+      };
+    });
+  }, [remote, up, down, colors.t3]);
 
   return (
     <View style={[st.root, { backgroundColor: colors.bg }]}>
@@ -121,6 +163,17 @@ export function ArticleScreen() {
           {remote?.time ?? '今天'}
         </Text>
 
+        {paragraphs.length === 0 ? (
+          <Text
+            style={[
+              st.paragraph,
+              { color: colors.isDark ? colors.t1 : '#333333', fontSize: 17 * fontScale, lineHeight: 30.6 },
+            ]}
+          >
+            {newsId ? '后端暂未提供该资讯正文' : '未指定资讯 ID'}
+          </Text>
+        ) : null}
+
         {paragraphs.map((p, i) => (
           <Text
             key={i}
@@ -133,17 +186,18 @@ export function ArticleScreen() {
           </Text>
         ))}
 
-        {/* 文末相关个股 —— 原型 `stockRow('00700','add')` */}
-        {q ? (
+        {/* 文末相关个股 —— **纯后端**（`GET /news/{id}` 的 `related[]`） */}
+        {relatedRows.map((r) => (
           <ScalePressable
-            onPress={() => navigation.navigate('Detail', { code: RELATED })}
+            key={r.code}
+            onPress={() => navigation.navigate('Detail', { code: r.code })}
             scale={0.98}
             duration={120}
             style={st.relatedRow}
           >
             <View style={{ flex: 1 }}>
               <Text style={[st.relatedName, { color: colors.t1, fontSize: 15 * fontScale }]}>
-                {q.name}
+                {r.name}
               </Text>
               {/**
                * 原型 `stockRow('00700','add')` 的第二行：
@@ -161,35 +215,35 @@ export function ArticleScreen() {
                     st.mkTag,
                     {
                       backgroundColor:
-                        q.mkt === 'CN' ? '#F0912C' : q.mkt === 'HK' ? '#E5484D' : '#3E7BF2',
+                        r.mkt === 'CN' ? '#F0912C' : r.mkt === 'HK' ? '#E5484D' : '#3E7BF2',
                       fontSize: 10 * fontScale,
                     },
                   ]}
                 >
-                  {q.exch ?? q.mkt}
+                  {r.exch ?? r.mkt}
                 </Text>
                 <Text style={{ color: colors.t3, fontSize: 11.5 * fontScale }}>
-                  {q.code}
+                  {r.code}
                 </Text>
               </View>
             </View>
             <Text style={[st.relatedPrice, { color: colors.t1, fontSize: 15 * fontScale }]}>
-              {fx(q.p, q.d)}
+              {r.price}
             </Text>
             <Text
               style={[
                 st.relatedPct,
-                { color: c, fontSize: 13 * fontScale, fontVariant: ['tabular-nums'], letterSpacing: 0.2 },
+                { color: r.tone, fontSize: 13 * fontScale, fontVariant: ['tabular-nums'], letterSpacing: 0.2 },
               ]}
             >
-              {fmtPercent(pct)}
+              {r.pct}
             </Text>
             <ScalePressable
               onPress={async () => {
                 /**
                  * ⚠️ **后端接入** —— 加自选同步后端。
                  */
-                const now = await toggleWatch(RELATED);
+                const now = await toggleWatch(r.code);
                 showToast(now ? '已加入自选' : '已移出自选');
               }}
               scale={0.9}
@@ -199,7 +253,7 @@ export function ArticleScreen() {
               <Text style={{ color: colors.ac, fontSize: 12 * fontScale }}>+</Text>
             </ScalePressable>
           </ScalePressable>
-        ) : null}
+        ))}
       </ScrollView>
     </View>
   );

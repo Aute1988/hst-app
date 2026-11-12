@@ -690,6 +690,12 @@ export interface ApiNewsItem {
   top?: string;
   down: boolean;
   content?: string;
+  /** ⚠️ **后端接入（2026-11-12）** —— 详情接口额外返回的字段 */
+  source?: string;
+  summary?: string;
+  banner?: string | null;
+  /** 文末相关个股（`GET /news/{id}` 的 `related[]`） */
+  related?: { code: string; name: string; price?: number; changePct?: number }[];
 }
 
 export interface ApiLiveNews {

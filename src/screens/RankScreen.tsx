@@ -35,14 +35,9 @@ import { NavBar } from '../components/ui';
 import { SegRow, FCard } from '../components/forms';
 import { AccentGradient } from '../components/hero';
 import { TblHead, TblRow, TblText, TblNum, TblBold, TblSub } from '../components/table';
-import { ALL_QUOTES, ALL_STOCK_CODES } from '../data/quotes';
-import {
-  RANK_TYPES,
-  RANK_MARKETS,
-  buildRankList,
-  type RankType,
-  type RankMarket,
-} from '../data/features';
+import { ALL_QUOTES } from '../data/quotes';
+import { useQuotesVersion } from '../hooks/useLiveQuotes';
+import { RANK_TYPES, RANK_MARKETS, type RankType, type RankMarket } from '../data/features';
 import { fmtPercent } from '../utils/format';
 import { isAuditMode } from '../utils/audit';
 import * as api from '../api';
@@ -120,6 +115,9 @@ export function RankScreen() {
     };
   }, [type, mkt]);
 
+  /** ⚠️ **行情版本号** —— 后端真实价原地覆盖静态表 ⇒ memo 需依赖它 */
+  const quotesVersion = useQuotesVersion();
+
   /** 排名数据（与原型 `rkTab` 一致：确定性随机 + 排序规则） */
   const rows = useMemo(() => {
     /** 后端有数据 ⇒ 直接用 */
@@ -133,14 +131,16 @@ export function RankScreen() {
         turnover: r.turnover,
       }));
     }
-    const mm = MKT_KEY[mkt];
-    const codes = ALL_STOCK_CODES.filter((k) => !mm || ALL_QUOTES[k]?.mkt === mm);
-    const changeOf = (k: string) => {
-      const q = ALL_QUOTES[k];
-      return ((q.p - q.prev) / q.prev) * 100;
-    };
-    return buildRankList(type, codes, changeOf);
-  }, [mkt, type, remoteRows]);
+    /**
+     * ⚠️ **纯后端（2026-11-12）** —— 不再回退原型静态榜单。
+     *
+     * 之前回退 `buildRankList(...)`（用 `rng()` 伪随机生成的**假涨幅榜**）
+     * ⇒ 后端返回空时页面显示的是**随机数榜单**。
+     *
+     * ⇒ 现在：后端为空 ⇒ 展示空列表（由页面渲染空态）。
+     */
+    return [];
+  }, [mkt, type, remoteRows, quotesVersion]);
 
   /** 最后一列的文案（成交额榜 → 成交额，换手率榜 → 换手率） */
   const lastCol = type === '成交额榜' ? '成交额' : type === '换手率榜' ? '换手率' : '涨跌幅';

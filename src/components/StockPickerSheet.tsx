@@ -20,7 +20,9 @@ import { cardShadowCss } from '../theme/shadows';
 import { SheetBody } from '../components/sheet';
 import { ScalePressable } from '../components/press';
 import { Search } from '../icons/generated';
-import { ALL_QUOTES, ALL_STOCK_CODES } from '../data/quotes';
+import { ALL_QUOTES } from '../data/quotes';
+import { useBackendStockCodes } from '../hooks/useRemoteData';
+import { useQuotesVersion } from '../hooks/useLiveQuotes';
 import { fx, fmtPercent, direction } from '../utils/format';
 import type { MarketKey } from '../types/market';
 
@@ -82,21 +84,36 @@ export function StockPickerSheet({
     return TABS.filter((t) => t.value === 'all' || allowedMarkets.includes(t.value));
   }, [allowedMarkets]);
 
+  /**
+   * ⚠️ **后端接入（2026-11-12）** —— 选股器标的清单**以后端为准**。
+   *
+   * 之前用静态 `ALL_STOCK_CODES` ⇒ 会漏出后端没有的标的
+   * （`09992` 泡泡玛特 / `601899` 紫金矿业 / `TSLA` 特斯拉 …）
+   * ⇒ 用户能选到**买不了**的票。
+   *
+   * ⚠️ **纯后端** —— 后端清单未就绪 ⇒ 空列表（不展示买不了的票）。
+   */
+  const backendCodes = useBackendStockCodes();
+
   /** 各市场股票数量 */
   const counts = useMemo(() => {
-    const codes = ALL_STOCK_CODES;
+    const codes = backendCodes;
     return {
       all: codes.length,
       CN: codes.filter((c) => ALL_QUOTES[c]?.mkt === 'CN').length,
       HK: codes.filter((c) => ALL_QUOTES[c]?.mkt === 'HK').length,
       US: codes.filter((c) => ALL_QUOTES[c]?.mkt === 'US').length,
     } as Record<PickerTab, number>;
-  }, []);
+  }, [backendCodes]);
+
+  /** ⚠️ **行情版本号** —— 后端真实价原地覆盖静态表 ⇒ memo 需依赖它 */
+  const quotesVersion = useQuotesVersion();
 
   /** 过滤结果 */
   const list = useMemo(() => {
     const kw = keyword.trim().toLowerCase();
-    return ALL_STOCK_CODES
+    const codes = backendCodes;
+    return codes
       .filter((code) => {
         const q = ALL_QUOTES[code];
         if (!q || q.idx) return false;
@@ -106,7 +123,7 @@ export function StockPickerSheet({
         return q.name.toLowerCase().includes(kw) || q.code.toLowerCase().includes(kw);
       })
       .map((code) => ALL_QUOTES[code]);
-  }, [keyword, tab, allowedMarkets]);
+  }, [keyword, tab, allowedMarkets, backendCodes, quotesVersion]); // eslint-disable-line react-hooks/exhaustive-deps
 
   return (
     <SheetBody title="选择股票" scrollable bottomInset={bottomInset} onBack={onClose}>

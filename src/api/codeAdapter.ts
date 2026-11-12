@@ -49,7 +49,71 @@ const IDX_BACK2FRONT: Record<string, string> = {
   'gb_$inx': 'SPX',
 };
 
-/** 前端指数代码 → 后端指数代码 */
+/**
+ * ⚠️ **后端指数清单的「纯前端代码」**（2026-11-12 实测）。
+ *
+ * 后端 `/market/indices` 返回的**就是纯代码**：
+ * `SH / SZ / CYB / KC50 / 000300 / HSI / HSTECH / HSCEI / HSI2611 / YM / IXIC / SPX`
+ *
+ * ⚠️ **关键**：成分股接口 `/market/indices/{code}/constituents`
+ *    只接受**纯代码**（`SH` / `IXIC` / `SPX` / `CYB` / `KC50` / `HSTECH` …），
+ *    传 `gb_$ixic` / `gb_$inx` 会返回**指数行情列表**（不是成分股！）⇒
+ *    前端拿到 `{code,name,mkt,p,prev,d}`（无 `c`/`w`）⇒ 渲染 `w.toFixed()` 抛异常 ⇒ **闪退**。
+ *
+ * ⇒ 成分股请求**必须用纯代码**。
+ */
+export const BACK_IDX_CODES = [
+  'SH',
+  'SZ',
+  'CYB',
+  'KC50',
+  '000300',
+  'HSI',
+  'HSTECH',
+  'HSCEI',
+  'HSI2611',
+  'YM',
+  'IXIC',
+  'SPX',
+] as const;
+
+/**
+ * ⚠️ **指数代码全集**（2026-11-12）。
+ *
+ * ## 为什么需要
+ *
+ * 后端 `/market/quotes` 返回的行情项**不带 `idx` 标记**
+ * （只有 `code / name / mkt / p / prev / d`）⇒
+ * 若直接当个股处理，`SH` / `SZ` / `CYB` / `KC50` / `HSI` / `HSI2611` / `YM` …
+ * 会被混进**交易大厅 / 榜单 / 选股器 / 搜索建议**的个股清单里。
+ *
+ * ⇒ 用「后端指数清单（`/market/indices`）+ 已知别名」构成全集，
+ *    在接口层就给指数打上 `idx: true`。
+ */
+export const INDEX_FRONT_CODES = new Set<string>([
+  'SH',
+  'SZ',
+  'CYB',
+  'KC50',
+  'HS300',
+  'HSI',
+  'HSTECH',
+  'HSCEI',
+  'HSIF',
+  'DJI',
+  'IXIC',
+  'SPX',
+]);
+
+/** 判断前端纯代码是否「是指数」 */
+export function isIndexCode(frontCode: string): boolean {
+  if (!frontCode) return false;
+  if (INDEX_FRONT_CODES.has(frontCode)) return true;
+  // `000300` / `HSI2611` 等后端原样代码
+  return (BACK_IDX_CODES as readonly string[]).includes(frontCode);
+}
+
+/** 前端纯代码 → 后端纯代码（成分股接口用） */
 const IDX_FRONT2BACK: Record<string, string> = Object.fromEntries(
   Object.entries(IDX_BACK2FRONT).map(([k, v]) => [v, k]),
 );
@@ -65,12 +129,29 @@ const IDX_ALIAS: Record<string, string> = {
   SPX: 'SPX',
 };
 
+/**
+ * ⚠️ **只做「后端 → 前端」方向的映射**（2026-11-12 实测）。
+ *
+ * 后端 `/market/indices` 返回 `YM`（道琼斯）和 `000300`（沪深300），
+ * 而前端静态表用的是 `DJI` / `HS300`
+ * ⇒ 必须归一化，否则指数卡查不到行情（`QUOTES['YM']` 为空）。
+ *
+ * ⚠️ **不能进 `IDX_BACK2FRONT`** —— 那个表会**反向**生成 `front2back`
+ *    （`YM` 会把 `DJI` 的后端码覆盖成 `YM`，而 K 线接口只认 `hf_YM`）。
+ */
+const IDX_BACK2FRONT_ONLY: Record<string, string> = {
+  YM: 'DJI',
+  '000300': 'HS300',
+};
+
 /* ------------------------------------------------------------------ *
  * 代码映射表（运行时累积）
  * ------------------------------------------------------------------ */
 
 /** 后端原始代码 → 前端纯代码 */
-const back2front = new Map<string, string>(Object.entries(IDX_BACK2FRONT));
+const back2front = new Map<string, string>(
+  Object.entries({ ...IDX_BACK2FRONT, ...IDX_BACK2FRONT_ONLY }),
+);
 /** 前端纯代码 → 后端原始代码 */
 const front2back = new Map<string, string>(Object.entries(IDX_FRONT2BACK));
 
@@ -98,6 +179,21 @@ function guessFront(code: string): string | null {
   // 已在映射表
   const known = back2front.get(code);
   if (known) return known;
+
+  /**
+   * ⚠️ **美股个股**：后端返回 `gb_aapl` / `gb_nvda` / `gb_brk.a` …
+   *    （2026-11-12 实测 `/market/quotes?market=US` 就是这个格式）。
+   *    ⇒ 去掉 `gb_` 前缀并转大写 ⇒ `AAPL` / `NVDA` / `BRK.A`。
+   *
+   * ⚠️ 之前的实现会漏掉这个格式 ⇒ 后端行情写进了 `QUOTES['gb_aapl']`，
+   *    而页面查的是 `QUOTES['AAPL']` ⇒ **美股详情页一直显示静态假价**。
+   *
+   * ⚠️ **不能吞掉指数**：`gb_$ixic` / `gb_$inx` 里 `$` 后面是指数代号，
+   *    已由上面的 `back2front` 映射表覆盖（`IXIC` / `SPX`），
+   *    这里用「不允许 `$`」的正则把指数挡在外面。
+   */
+  const gb = /^gb_([A-Za-z][A-Za-z.\-]{0,9})$/.exec(code);
+  if (gb) return gb[1].toUpperCase();
 
   // 纯数字 A 股：`sh600519` / `sz000858` → `600519`
   const m = /^(?:sh|sz|bj)\d{6}$/i.exec(code);
@@ -161,8 +257,11 @@ function guessBack(frontCode: string, market?: MarketKey): string {
   }
   // 港股 4~5 位数字
   if (/^\d{4,5}$/.test(frontCode)) return `hk${frontCode.padStart(5, '0')}`;
-  // 美股字母
-  if (/^[A-Z][A-Z.\-]{0,9}$/i.test(frontCode)) return `us${frontCode.toUpperCase()}`;
+  /**
+   * ⚠️ **美股** —— 后端只认 **`gb_` 前缀**（2026-11-12 实测）：
+   *   `gb_aapl` → 有数据；`usAAPL` / `AAPL` → `40400 无数据`。
+   */
+  if (/^[A-Z][A-Z.\-]{0,9}$/i.test(frontCode)) return `gb_${frontCode.toUpperCase()}`;
 
   return frontCode;
 }

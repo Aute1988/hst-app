@@ -5,7 +5,15 @@
  * 本模块统一转成前端**纯代码**（`600519`）后再返回。
  */
 import { get } from './client';
-import { exchToFront, guessExch, toBack, toFront, rememberCode } from './codeAdapter';
+import {
+  exchToFront,
+  guessExch,
+  toBack,
+  toFront,
+  rememberCode,
+  isIndexCode,
+} from './codeAdapter';
+import { QUOTES } from '../data/quotes';
 import type {
   ApiAdr,
   ApiBlockTrade,
@@ -35,6 +43,16 @@ import type { Quote } from '../types/market';
 function toQuote(q: ApiQuote): Quote {
   const front = toFront(q.code);
   rememberCode(q.code, front);
+  /**
+   * ⚠️ **指数标记**（2026-11-12）。
+   *
+   * 后端 `/market/quotes` **不返回 `idx` 字段** ⇒ 若原样透传，
+   * 指数（`SH` / `SZ` / `HSI` / `YM` …）会被当个股混进
+   * 交易大厅 / 榜单 / 选股器 / 搜索建议 的清单。
+   *
+   * ⇒ 后端给了 `idx` 就用它；没给则按**已知指数代码全集**判定。
+   */
+  const idx = q.idx === true || isIndexCode(front);
   return {
     code: front,
     name: q.name,
@@ -43,7 +61,7 @@ function toQuote(q: ApiQuote): Quote {
     p: q.p,
     prev: q.prev,
     d: q.d,
-    idx: q.idx,
+    idx,
     live: q.live,
     open: q.open,
     high: q.high,
@@ -110,6 +128,12 @@ export interface IndexQuote {
 export async function fetchIndices(): Promise<IndexQuote[]> {
   const data = await get<{ list: ApiIndex[] }>('/market/indices');
   return (data?.list ?? []).map((i) => {
+    /**
+     * ⚠️ **2026-11-12** —— 后端指数清单返回的是**纯代码**：
+     *   `YM`（道琼斯）/ `000300`（沪深300）/ `HSI2611`（恒指期货）…
+     * ⇒ 归一化到前端静态表用的代码（`DJI` / `HS300` / `HSIF`），
+     *    否则指数卡 `QUOTES[code]` 查不到 → 空白。
+     */
     const front = toFront(i.code);
     rememberCode(i.code, front);
     return { ...i, code: front };
@@ -142,30 +166,42 @@ export interface Constituent {
 export async function fetchConstituents(
   indexCode: string,
 ): Promise<Constituent[]> {
-  const data = await get<{ list: ApiConstituent[] }>(
-    `/market/indices/${encodeURIComponent(toBack(indexCode))}/constituents`,
-  );
   /**
-   * ⚠️ **字段必须做数值兜底**（2026-11-12 用户反馈「APP 端点击指数…多点几次就闪退」）。
+   * ⚠️ **必须用「纯前端代码」请求**（2026-11-12 实测修正）。
    *
-   * 后端对**美股指数**（`gb_$ixic` / `gb_$inx`）返回的其实是**指数行情列表**
-   * 而不是成分股：`[{code, name, mkt, p, prev, d}]` —— **没有 `c`（涨跌幅）和 `w`（权重）**。
-   * ⇒ 页面里 `c.w.toFixed(2)` 会抛
+   * 后端成分股接口 `/market/indices/{code}/constituents` 实测：
+   *   - `SH` / `sz399001` / `CYB` / `KC50` / `HSTECH` / `IXIC` / `SPX` → **正常返回成分股**
+   *   - `gb_$ixic` / `gb_$inx` → **返回指数行情列表**（`{code,name,mkt,p,prev,d}`，无 `c`/`w`）
+   *
+   * 之前用 `toBack(indexCode)` ⇒ 美股指数传的是 `gb_$ixic`
+   * ⇒ 页面拿到没有 `c` / `w` 的数据 ⇒ `w.toFixed(2)` 抛
    *   `TypeError: Cannot read properties of undefined (reading 'toFixed')`
-   * ⇒ 渲染期崩溃 ⇒ **整个 APP 闪退**。
+   * ⇒ 渲染期崩溃 ⇒ **APP 闪退**（用户反馈「点指数进去再回就闪退」的真因）。
    *
-   * ⇒ 处理策略：
-   *   1. 整份数据**都不含 `w` 字段** ⇒ 说明后端返回的是「指数行情」而非成分股
-   *      ⇒ 返回空数组，让页��回退到静态 `INDEX_CONSTITUENTS`（语义正确，不展示错的表格）；
-   *   2. 否则把缺失的数值字段补成 0，页面侧拿到的永远是合法数字。
-   *
-   * ⚠️ 另外后端返回的成分股**有大量重复**（实测 `sh000001` 返回 12 条 = 4 只 × 3 遍）
-   *    ⇒ 这里按 `code` 去重。
+   * ⇒ 现在：**直接用纯代码**；纯代码拿不到时才回退 `toBack()`。
    */
-  const raw = data?.list ?? [];
-  /** 没有任何一条带 `w`（权重）⇒ 判定为「指数行情」而非成分股 */
-  const looksLikeQuotes = raw.every((c) => c?.w === undefined || c?.w === null);
-  if (looksLikeQuotes) return [];
+  const candidates = [indexCode, toBack(indexCode)];
+  let raw: ApiConstituent[] = [];
+
+  for (const c of candidates) {
+    if (!c) continue;
+    try {
+      const data = await get<{ list: ApiConstituent[] }>(
+        `/market/indices/${encodeURIComponent(c)}/constituents`,
+      );
+      const list = data?.list ?? [];
+      /**
+       * 判定「是不是成分股」—— 有 `w`（权重）才是。
+       * 传错代码格式时后端会返回指数行情列表（无 `w`）。
+       */
+      if (list.some((x) => x?.w !== undefined && x?.w !== null)) {
+        raw = list;
+        break;
+      }
+    } catch {
+      /* 试下一个候选 */
+    }
+  }
 
   const seen = new Set<string>();
   const out: Constituent[] = [];
@@ -175,8 +211,15 @@ export async function fetchConstituents(
     rememberCode(c.code, front);
     if (seen.has(front)) continue;
     seen.add(front);
+    /**
+     * ⚠️ **美股成分股的 `name` 字段错位**（2026-11-12 实测）：
+     *   后端返回 `{"name":"usAAPL","code":"AAPL"}` —— `name` 里塞的是**代码**，
+     *   真正的中文名丢了。
+     * ⇒ 判定：`name` 长得像代码 ⇒ 用静态行情表的名字兜底。
+     */
+    const name = looksLikeCode(c.name) ? (QUOTES[front]?.name ?? front) : c.name;
     out.push({
-      name: c.name ?? front,
+      name: name || front,
       code: front,
       p: toFiniteNum(c.p),
       c: toFiniteNum(c.c),
@@ -184,6 +227,14 @@ export async function fetchConstituents(
     });
   }
   return out;
+}
+
+/** 判断字符串是否「长得像证券代码」（用于识别后端 name 字段错位） */
+function looksLikeCode(v: unknown): boolean {
+  if (typeof v !== 'string' || !v) return false;
+  // 含中文 ⇒ 一定是真名字
+  if (/[\u4e00-\u9fa5]/.test(v)) return false;
+  return /^(us|gb|hk|sh|sz)?[A-Za-z0-9.\-]{1,12}$/.test(v);
 }
 
 /** 把可能是 `undefined` / `null` / `NaN` 的值转成有限数字（默认 0） */

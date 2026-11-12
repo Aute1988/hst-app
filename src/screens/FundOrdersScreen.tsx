@@ -23,9 +23,7 @@ import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { useTheme } from '../theme/ThemeContext';
 import { cardShadowCss } from '../theme/shadows';
 import { NavBar } from '../components/ui';
-import { useAppStore } from '../store/useAppStore';
-import type { DepositOrderItem, WithdrawOrderItem } from '../store/useAppStore';
-import { fmtMoney } from '../utils/format';
+import type { DepositOrderItem, WithdrawOrderItem } from '../store/useAppStore';import { fmtMoney } from '../utils/format';
 import { isAuditMode } from '../utils/audit';
 import * as api from '../api';
 import type {
@@ -108,14 +106,12 @@ export function FundOrdersScreen() {
   /** `kind='all'` → 「资金记录」（用户需求 2）：充值 + 提现全部记录 */
   const isAll = kind === 'all';
 
-  const depositOrders = useAppStore((s) => s.depositOrders);
-  const withdrawOrders = useAppStore((s) => s.withdrawOrders);
-
   /**
    * ⚠️ **后端接入** —— 出入金记录（`GET /fund/deposits` / `GET /fund/withdrawals` / `GET /fund/records`）。
    *
-   * 后端返回为空数组时**保留本地演示数据**（测试环境尚未产生真实出入金单），
-   * 有数据则以后端为准 —— 与 `useRemoteNews` / `useRemoteOrders` 同一策略。
+   * ⚠️ **2026-11-12：纯后端** —— 后端返回空数组时**不再回填本地演示数据**，
+   *    一律显示空状态（「暂无充值记录 / 暂无提现记录 / 暂无资金记录」）。
+   *    本地 `depositOrders` / `withdrawOrders` 仅在 `?mock=1` 显式开启演示时才作为兜底。
    *
    * ⚠️ 审计模式（`?audit=1`）跳过远端，避免污染静态基线。
    */
@@ -155,46 +151,42 @@ export function FundOrdersScreen() {
    */
 
   /** 后端充值单 → 前端 `DepositOrderItem` */
-  const depList = useMemo<typeof depositOrders>(
+  const depList = useMemo<DepositOrderItem[]>(
     () =>
-      remote.deposits.length
-        ? remote.deposits.map((d) => ({
-            id: d.id,
-            currency: (d.currency ?? 'HKD') as DepositOrderItem['currency'],
-            amount: d.amount ?? 0,
-            fee: d.fee ?? 0,
-            /**
-             * ⚠️ **后端接入（2026-11-12 实测）** —— `GET /fund/deposits` **不返回 `method`**。
-             *   ⇒ 按币种兜底推断（USDT ⇒ 链上充值，其余 ⇒ 银行转账），
-             *     否则 USDT 充值会被显示成「银行转账」。
-             */
-            method: (d.method ?? (d.currency === 'USDT' ? 'usdt' : 'bank')) as 'bank' | 'usdt',
-            network: d.network as DepositOrderItem['network'],
-            status: mapDepositStatus(d.status),
-            createdAt: d.createdAt ?? TS_FALLBACK,
-            arrivedAt: d.arrivedAt ?? undefined,
-          }))
-        : depositOrders,
-    [remote.deposits, depositOrders],
+      remote.deposits.map((d) => ({
+        id: d.id,
+        currency: (d.currency ?? 'HKD') as DepositOrderItem['currency'],
+        amount: d.amount ?? 0,
+        fee: d.fee ?? 0,
+        /**
+         * ⚠️ **后端接入（2026-11-12 实测）** —— `GET /fund/deposits` **不返回 `method`**。
+         *   ⇒ 按币种兜底推断（USDT ⇒ 链上充值，其余 ⇒ 银行转账），
+         *     否则 USDT 充值会被显示成「银行转账」。
+         */
+        method: (d.method ?? (d.currency === 'USDT' ? 'usdt' : 'bank')) as 'bank' | 'usdt',
+        network: d.network as DepositOrderItem['network'],
+        status: mapDepositStatus(d.status),
+        createdAt: d.createdAt ?? TS_FALLBACK,
+        arrivedAt: d.arrivedAt ?? undefined,
+      })),
+    [remote.deposits],
   );
 
   /** 后端提现单 → 前端 `WithdrawOrderItem` */
-  const wdrList = useMemo<typeof withdrawOrders>(
+  const wdrList = useMemo<WithdrawOrderItem[]>(
     () =>
-      remote.withdrawals.length
-        ? remote.withdrawals.map((w) => ({
-            id: w.id,
-            currency: (w.currency ?? 'HKD') as WithdrawOrderItem['currency'],
-            amount: w.amount ?? 0,
-            fee: w.fee ?? 0,
-            method: (w.method ?? 'bank') as 'bank' | 'usdt',
-            network: w.network as WithdrawOrderItem['network'],
-            status: mapStatus(w.status),
-            createdAt: w.createdAt ?? TS_FALLBACK,
-            arrivedAt: w.arrivedAt ?? undefined,
-          }))
-        : withdrawOrders,
-    [remote.withdrawals, withdrawOrders],
+      remote.withdrawals.map((w) => ({
+        id: w.id,
+        currency: (w.currency ?? 'HKD') as WithdrawOrderItem['currency'],
+        amount: w.amount ?? 0,
+        fee: w.fee ?? 0,
+        method: (w.method ?? 'bank') as 'bank' | 'usdt',
+        network: w.network as WithdrawOrderItem['network'],
+        status: mapStatus(w.status),
+        createdAt: w.createdAt ?? TS_FALLBACK,
+        arrivedAt: w.arrivedAt ?? undefined,
+      })),
+    [remote.withdrawals],
   );
 
   /**

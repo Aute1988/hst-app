@@ -42,8 +42,7 @@ import { NavBar } from '../components/ui';
 import { SegRow, FCard } from '../components/forms';
 import { TblHead, TblRow, TblText, TblNum, TblBold, TblSub } from '../components/table';
 import { useToast } from '../components/toast';
-import { ALL_QUOTES } from '../data/quotes';
-import { OPTION_SORTS, OPTION_UNDERLYINGS, buildOptionList, type OptionSort } from '../data/features';
+import { OPTION_SORTS, type OptionSort } from '../data/features';
 import { fmtPercent } from '../utils/format';
 import { isAuditMode } from '../utils/audit';
 import * as api from '../api';
@@ -81,7 +80,7 @@ export function OptionBoardScreen() {
    *
    * 后端实测返回真实合约（NVDA 251031 185C 等），含
    * `{name, call, price, changePct, volume, openInterest, iv}`。
-   * 后端为空 ⇒ 回退原型静态 `buildOptionList`。
+   * 后端为空 ⇒ 展示空列表（不再造假数据）。
    *
    * ⚠️ 审计模式跳过远端，避免污染静态基线。
    */
@@ -100,13 +99,12 @@ export function OptionBoardScreen() {
     };
   }, [sort]);
 
-  /** 合约列表（后端优先，否则与原型 `opTab` 一致） */
-  const rows = useMemo(() => {
-    if (remote.length) return remote;
-    const prices: Record<string, number> = {};
-    for (const c of OPTION_UNDERLYINGS) prices[c] = ALL_QUOTES[c]?.p ?? 0;
-    return buildOptionList(sort, prices);
-  }, [sort, remote]);
+  /**
+   * ⚠️ **纯后端（2026-11-12）** —— 不再回退 `buildOptionList()`。
+   *
+   * 之前回退的是 `rng()` 伪随机生成的**假期权合约**。
+   */
+  const rows = useMemo(() => remote, [remote]);
 
   /** 表格列（原型 `--cols: 1.9fr .9fr 1fr .9fr`，第 4 列标题随 Tab 变化） */
   const COLS = [

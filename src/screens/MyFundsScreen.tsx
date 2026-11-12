@@ -44,6 +44,7 @@ import {
 } from '../data/funds';
 import { ALL_QUOTES } from '../data/quotes';
 import { useRemoteFunds } from '../hooks/useRemoteData';
+import { useQuotesVersion } from '../hooks/useLiveQuotes';
 import { fmtMoney } from '../utils/format';
 import type { RootStackParamList } from '../navigation/routes';
 
@@ -79,6 +80,13 @@ export function MyFundsScreen() {
    * 持仓换算 —— 原型 `asTab` 的 `mv` / `pl`
    * ⚠️ 全部持仓（不限市场），按汇率换算到目标币种。
    */
+  /**
+   * ⚠️ **行情版本号** —— `applyRemoteQuotes()` 原地改写 `ALL_QUOTES`，
+   *    但 memo 依赖里没有它 ⇒ 后端真实价到达后不会重算
+   *    （实测茅台显示静态假价 1458.37，而后端是 1439.00）。
+   */
+  const quotesVersion = useQuotesVersion();
+
   const rows = useMemo(
     () =>
       HOLDINGS.map((h) => {
@@ -88,7 +96,7 @@ export function MyFundsScreen() {
         const pl = ((q?.p ?? h.cost) - h.cost) * h.qty * rate;
         return { h, q, rate, mv, pl };
       }),
-    [cur],
+    [cur, quotesVersion],
   );
 
   const mv = rows.reduce((s, r) => s + r.mv, 0);

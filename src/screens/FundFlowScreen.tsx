@@ -14,8 +14,8 @@ import { useTheme } from '../theme/ThemeContext';
 import { NavBar } from '../components/ui';
 import {FieldLabel, HBar, SegRow} from '../components/forms';
 import { ScalePressable } from '../components/press';
-import { FUND_FLOW, INDEX_FLOW, STOCK_FLOW } from '../data/marketExtra';
 import { ALL_QUOTES } from '../data/quotes';
+import { useQuotesVersion } from '../hooks/useLiveQuotes';
 import { fx, fmtPercent, direction } from '../utils/format';
 import { cardShadowCss } from '../theme/shadows';
 import { isAuditMode } from '../utils/audit';
@@ -40,26 +40,24 @@ const PERIOD_OPTIONS: { label: string; value: Period }[] = [
   { label: '20日', value: '20日' },
 ];
 
-/** 周期系数：5日 / 20日 的数值放大 */
-const PERIOD_FACTOR: Record<Period, number> = { '今日': 1, '5日': 3.2, '20日': 7.6 };
+/**
+ * ⚠️ **2026-11-12：周期不再做「倍数放大」**
+ *
+ * 之前有 `PERIOD_FACTOR = { 今日:1, 5日:3.2, 20日:7.6 }`，
+ * 把**当日**的后端数值乘以 3.2 / 7.6 冒充「5 日 / 20 日」数据
+ * ⇒ 显示的是**编造的数字**。
+ *
+ * ⇒ 后端 `/market/fund-flow` **只提供当日汇总**（无 period 参数）
+ * ⇒ 5 日 / 20 日只能显示 `--` 并注明后端暂无该区间数据。
+ */
+const PERIOD_SUPPORTED: Period = '今日';
 
 /**
- * 生成确定性的累计走势曲线（模拟日内分时累计净流入）。
- * 用固定种子保证同一市场/周期下曲线一致。
+ * ⚠️ **2026-11-12：已移除 `buildTrend()` 随机正弦曲线**
+ *
+ * 之前用 `Math.sin()` 合成「资金累计走势」曲线 ⇒ 完全是编造的数据。
+ * 后端 `/market/fund-flow` 不提供日内累计序列 ⇒ 页面改为显示诚实提示。
  */
-function buildTrend(seed: number, points = 48): number[] {
-  const out: number[] = [];
-  let v = 0;
-  for (let i = 0; i < points; i += 1) {
-    const wave =
-      Math.sin((i + seed) * 0.62) * 0.55 +
-      Math.sin((i + seed) * 0.23) * 0.32 +
-      Math.sin((i + seed) * 1.37) * 0.13;
-    v += wave * 0.7;
-    out.push(v);
-  }
-  return out;
-}
 
 export function FundFlowScreen() {
   const navigation = useNavigation<Nav>();
@@ -97,25 +95,39 @@ export function FundFlowScreen() {
   }, [mk]);
 
   const flow = useMemo(() => {
-    const base = FUND_FLOW[mk];
-    if (!remoteFlow) return base;
+    if (!remoteFlow) {
+      /**
+       * ⚠️ **2026-11-12：不再回退静态 `FUND_FLOW[mk]`**
+       *
+       * 之前这里 `if (!remoteFlow) return base;` ⇒ 后端请求失败 / 未返回时，
+       * 页面显示的是**写死的演示资金流数据**（A股 -35.88 亿、流入 1136.51 …）。
+       *
+       * ⇒ 现在返回 `null` ⇒ 页面显示**诚实空状态**。
+       */
+      return null;
+    }
     return {
-      ...base,
-      name: remoteFlow.name || base.name,
-      cur: remoteFlow.cur || base.cur,
+      name: remoteFlow.name || mk,
+      cur: remoteFlow.cur || '',
       net: remoteFlow.net,
       inflow: remoteFlow.inflow,
       outflow: remoteFlow.outflow,
-      northbound: remoteFlow.extra?.[0]?.value ?? base.northbound,
-      marginChange: remoteFlow.extra?.[1]?.value ?? base.marginChange,
-      distribution: remoteFlow.distribution?.length
-        ? remoteFlow.distribution
-        : base.distribution,
-      sectors: remoteFlow.sectors?.length ? remoteFlow.sectors : base.sectors,
+      northbound: remoteFlow.extra?.[0]?.value ?? 0,
+      marginChange: remoteFlow.extra?.[1]?.value ?? 0,
+      distribution: remoteFlow.distribution ?? [],
+      sectors: remoteFlow.sectors ?? [],
     };
   }, [mk, remoteFlow]);
 
-  const factor = PERIOD_FACTOR[period];
+  /**
+   * ⚠️ **2026-11-12：周期不再做「倍数放大」**
+   *
+   * 后端 `/market/fund-flow` 只提供**当日**汇总 ⇒
+   * 只有「今日」有真实数据；「5 日 / 20 日」显示 `--`（诚实空状态）。
+   */
+  const factor = 1;
+  /** 当前周期后端是否有数据 */
+  const hasPeriod = period === PERIOD_SUPPORTED;
 
   /**
    * ⚠️ **后端接入** —— 资金流向排行（`GET /market/fund-flow/ranking`）。
@@ -147,53 +159,54 @@ export function FundFlowScreen() {
     };
   }, [mk]);
 
-  /** 大盘指数列表（后端优先，回退静态） */
+  /** ⚠️ **行情版本号** —— 后端真实价原地覆盖静态表 ⇒ memo 需依赖它 */
+  const quotesVersion = useQuotesVersion();
+
+  /**
+   * 大盘指数列表 —— **纯后端**（`GET /market/fund-flow/ranking?type=index`）。
+   *
+   * ⚠️ 之前回退静态 `INDEX_FLOW[mk]`（演示用的假净流入数据）。
+   */
   const indexFlowList = useMemo(() => {
-    if (!rankIndex.length) return INDEX_FLOW[mk];
     return rankIndex.map((r) => ({
       code: r.code,
       main: r.main,
     }));
-  }, [mk, rankIndex]);
+  }, [mk, rankIndex, quotesVersion]);
 
-  /** 个股主力净流入列表（后端优先，回退静态） */
+  /**
+   * 个股主力净流入列表 —— **纯后端**（`GET /market/fund-flow/ranking?type=stock`）。
+   *
+   * ⚠️ 之前回退静态 `STOCK_FLOW[mk]`（演示用的假净流入数据）。
+   */
   const stockFlowList = useMemo(() => {
-    if (!rankStock.length) return STOCK_FLOW[mk];
     return rankStock.map((r) => ({
       code: r.code,
       main: r.main,
     }));
-  }, [mk, rankStock]);
-  const net = flow.net * factor;
+  }, [mk, rankStock, quotesVersion]);
+  const net = (flow?.net ?? 0) * factor;
   const netColor = net >= 0 ? up : down;
 
-  /** 走势曲线 */
-  const trend = useMemo(() => {
-    const seed = mk.charCodeAt(0) + period.length * 7;
-    const raw = buildTrend(seed);
-    const max = Math.max(...raw.map(Math.abs), 1);
-    return raw.map((v) => (v / max) * 46 + 48);
-  }, [mk, period]);
+  /**
+   * ⚠️ **2026-11-12：走势曲线不再用随机正弦曲线伪造**
+   *
+   * 之前 `buildTrend(seed)` 用 `Math.sin()` 合成一条「资金累计走势」曲线
+   * ⇒ 页面上那条漂亮的日内曲线是**完全编造**的。
+   *
+   * ⇒ 后端 `/market/fund-flow` **不提供日内累计序列** ⇒
+   *    现在显示诚实提示（无数据），不再画假曲线。
+   */
+  const hasTrend = false;
 
-  /** 折线路径（320 x 96 视口） */
-  const chart = useMemo(() => {
-    const W = 320;
-    const H = 96;
-    const step = W / (trend.length - 1);
-    const pts = trend.map((y, i) => `${(i * step).toFixed(1)},${y.toFixed(1)}`);
-    const line = `M${pts.join(' L')}`;
-    const area = `${line} L${W},${H} L0,${H} Z`;
-    return { line, area, W, H };
-  }, [trend]);
-
-  const distMax = Math.max(...flow.distribution.map((d) => Math.abs(d.value)), 1);
-  const sectorMax = Math.max(...flow.sectors.map((s) => Math.abs(s.value)), 1);
+  const distMax = Math.max(...(flow?.distribution ?? []).map((d) => Math.abs(d.value)), 1);
+  const sectorMax = Math.max(...(flow?.sectors ?? []).map((s) => Math.abs(s.value)), 1);
 
   return (
     <View style={[st.root, { backgroundColor: colors.bg }]}>
       <View style={{ paddingTop: insets.top, backgroundColor: colors.card }}>
         <NavBar
-          title={`${flow.name}资金流向`}
+          title={`${flow?.name ?? MK_OPTIONS.find((o) => o.value === mk)?.label ?? ''}资金流向`}
           onBack={() => navigation.goBack()}
         />
       </View>
@@ -211,7 +224,7 @@ export function FundFlowScreen() {
         <View style={[st.card, st.cardFp, { backgroundColor: colors.card, boxShadow: cardShadowCss(colors.isDark) }]}>
           <View style={st.headRow}>
             <Text style={{ color: '#677085', fontSize: 12.5 * fontScale }}>
-              { flow.name }大盘主力净流入（{ flow.cur }）
+              { flow?.name ?? '--' }大盘主力净流入{flow?.cur ? `（${flow.cur}）` : ''}
             </Text>
             <View style={[st.periodTag, { backgroundColor: colors.tint }]}>
               <Text style={{ color: colors.ac, fontSize: 11 * fontScale }}>{period}</Text>
@@ -224,19 +237,18 @@ export function FundFlowScreen() {
               { color: netColor, fontSize: 30 * fontScale, fontVariant: ['tabular-nums'], letterSpacing: 0.2 },
             ]}
           >
-            {net >= 0 ? '+' : ''}
-            {net.toFixed(2)}
+            {!flow || !hasPeriod ? '--' : `${net >= 0 ? '+' : ''}${net.toFixed(2)}`}
           </Text>
 
           <View style={st.ioRow}>
             {[
-              { label: '主力流入', value: flow.inflow * factor, color: up },
-              { label: '主力流出', value: flow.outflow * factor, color: down },
-              { label: mk === 'CN' ? '北向资金' : mk === 'HK' ? '南向资金' : 'ETF资金净流入', value: flow.northbound * factor, color: flow.northbound >= 0 ? up : down },
+              { label: '主力流入', value: flow?.inflow ?? 0, color: up },
+              { label: '主力流出', value: flow?.outflow ?? 0, color: down },
+              { label: mk === 'CN' ? '北向资金' : mk === 'HK' ? '南向资金' : 'ETF资金净流入', value: flow?.northbound ?? 0, color: (flow?.northbound ?? 0) >= 0 ? up : down },
               {
                 label: mk === 'CN' ? '融资余额变动' : mk === 'HK' ? '卖空成交额' : '期权看涨/看跌比',
-                value: flow.marginChange * factor,
-                color: flow.marginChange >= 0 ? up : down,
+                value: flow?.marginChange ?? 0,
+                color: (flow?.marginChange ?? 0) >= 0 ? up : down,
                 /**
                  * 原型 `20261102.html` L2110：
                  *   `${MF.m==='US'?`<b>${ext[1].toFixed(2)}</b>`:cl(ext[1],sgn(ext[1]))}`
@@ -260,33 +272,45 @@ export function FundFlowScreen() {
                     fontVariant: ['tabular-nums'], letterSpacing: 0.2,
                   }}
                 >
-                  {it.neutral
-                    ? it.value.toFixed(2)
-                    : `${it.value >= 0 ? '+' : ''}${it.value.toFixed(2)}`}
+                  {!flow || !hasPeriod
+                    ? '--'
+                    : it.neutral
+                      ? it.value.toFixed(2)
+                      : `${it.value >= 0 ? '+' : ''}${it.value.toFixed(2)}`}
                 </Text>
               </View>
             ))}
           </View>
 
           {/* 累计走势 */}
-          <Svg width="100%" height={96} viewBox={`0 0 ${chart.W} ${chart.H}`} preserveAspectRatio="none">
-            <Defs>
-              <LinearGradient id="mfg" x1="0" x2="0" y1="0" y2="1">
-                <Stop offset="0" stopColor={netColor} stopOpacity={0.22} />
-                <Stop offset="1" stopColor={netColor} stopOpacity={0} />
-              </LinearGradient>
-            </Defs>
-            <Line
-              x1="0"
-              x2={chart.W}
-              y1={48}
-              y2={48}
-              stroke="rgba(120,135,165,0.35)"
-              strokeDasharray="3 3"
-            />
-            <Path d={chart.area} fill="url(#mfg)" />
-            <Path d={chart.line} stroke={netColor} strokeWidth={1.6} fill="none" />
-          </Svg>
+          {hasTrend ? (
+            <Svg width="100%" height={96} viewBox="0 0 320 96" preserveAspectRatio="none">
+              <Defs>
+                <LinearGradient id="mfg" x1="0" x2="0" y1="0" y2="1">
+                  <Stop offset="0" stopColor={netColor} stopOpacity={0.22} />
+                  <Stop offset="1" stopColor={netColor} stopOpacity={0} />
+                </LinearGradient>
+              </Defs>
+              <Line
+                x1="0"
+                x2={320}
+                y1={48}
+                y2={48}
+                stroke="rgba(120,135,165,0.35)"
+                strokeDasharray="3 3"
+              />
+            </Svg>
+          ) : (
+            /**
+             * ⚠️ **2026-11-12：不再画「随机正弦曲线」**
+             * 后端暂无日内累计序列 ⇒ 诚实提示，不画编造的曲线。
+             */
+            <View style={st.noTrend}>
+              <Text style={{ color: '#98A1B2', fontSize: 11.5 * fontScale, textAlign: 'center' }}>
+                暂无资金累计走势数据（后端未提供日内序列）
+              </Text>
+            </View>
+          )}
           <View style={st.axisRow}>
             <Text style={{ color: '#A3ABBA', fontSize: 10 * fontScale }}>09:30</Text>
             <Text style={{ color: '#A3ABBA', fontSize: 10 * fontScale }}>
@@ -348,8 +372,8 @@ export function FundFlowScreen() {
 
         {/* 资金分布 —— 原型 `.fcard.fp > .fsh`（标题与条目有间距） */}
         <View style={[st.card, st.cardFp, { backgroundColor: colors.card, boxShadow: cardShadowCss(colors.isDark) }]}>
-          <FieldLabel>资金分布（{flow.cur}）</FieldLabel>
-          {flow.distribution.map((d) => (
+          <FieldLabel>资金分布{flow?.cur ? `（${flow.cur}）` : ''}</FieldLabel>
+          {(flow?.distribution ?? []).map((d) => (
             <HBar
               key={d.label}
               label={d.label}
@@ -358,12 +382,17 @@ export function FundFlowScreen() {
               color={d.value >= 0 ? up : down}
             />
           ))}
+          {(flow?.distribution ?? []).length === 0 ? (
+            <Text style={{ color: '#98A1B2', fontSize: 12 * fontScale, paddingVertical: 12 }}>
+              暂无资金分布数据
+            </Text>
+          ) : null}
         </View>
 
         {/* 行业板块主力净流入 —— 原型 `.fcard.fp > .fsh` */}
         <View style={[st.card, st.cardFp, { backgroundColor: colors.card, boxShadow: cardShadowCss(colors.isDark) }]}>
-          <FieldLabel>行业板块主力净流入（{flow.cur}）</FieldLabel>
-          {flow.sectors.map((s) => (
+          <FieldLabel>行业板块主力净流入{flow?.cur ? `（${flow.cur}）` : ''}</FieldLabel>
+          {(flow?.sectors ?? []).map((s) => (
             <HBar
               key={s.name}
               label={s.name}
@@ -372,13 +401,18 @@ export function FundFlowScreen() {
               color={s.value >= 0 ? up : down}
             />
           ))}
+          {(flow?.sectors ?? []).length === 0 ? (
+            <Text style={{ color: '#98A1B2', fontSize: 12 * fontScale, paddingVertical: 12 }}>
+              暂无行业板块资金数据
+            </Text>
+          ) : null}
         </View>
 
         {/* 个股主力净流入 */}
         <View style={[st.card, { backgroundColor: colors.card, paddingVertical: 14, boxShadow: cardShadowCss(colors.isDark) }]}>
           <View style={{ paddingHorizontal: 14 }}>
             <FieldLabel style={{ marginBottom: 10 }}>
-              {flow.name}个股主力净流入
+              {flow?.name ?? '--'}个股主力净流入
             </FieldLabel>
           </View>
           <View style={st.tblHead}>
@@ -496,6 +530,12 @@ const st = StyleSheet.create({
   ioRow: { flexDirection: 'row', gap: 6 },
   /** 原型 `.mfh-ax { display:flex; justify-content:space-between; font-size:10px; color:#A3ABBA; margin-top:4px }` */
   axisRow: { flexDirection: 'row', justifyContent: 'space-between', marginTop: 4 },
+  /** ⚠️ 2026-11-12：后端无日内序列时的诚实提示容器 */
+  noTrend: {
+    height: 96,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
   /** 原型 `.mfi { display:grid; grid-template-columns:repeat(3,1fr); gap:8px }` */
   idxRow: { flexDirection: 'row', gap: 8 },
   /** 原型 `.mfi>div { padding:10px 8px; border-radius:10px; background:var(--tint); display:flex; flex-direction:column; gap:3px }` */

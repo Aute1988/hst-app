@@ -17,7 +17,7 @@
 import React, { useCallback, useState } from 'react';
 import { View, Text, StyleSheet, Animated } from 'react-native';
 import { LinearGradient } from 'expo-linear-gradient';
-import Svg, { Path } from 'react-native-svg';
+import Svg, { Circle, Path } from 'react-native-svg';
 import { useTheme } from '../theme/ThemeContext';
 import { cardShadowCss, glowShadowCss } from '../theme/shadows';
 import { QUOTES, findQuote } from '../data/quotes';
@@ -748,30 +748,30 @@ export function Sparkline({
   const change = live.change;
   const c = change >= 0 ? up : down;
 
-  // 基于演示数据生成确定性走势
-  const points: number[] = [];
-  const seed = q.code.charCodeAt(0) + q.code.length;
-  for (let i = 0; i < 16; i += 1) {
-    const wave = Math.sin((i + seed) * 0.9) * 0.5 + Math.sin((i + seed) * 0.37) * 0.5;
-    points.push(wave * (0.4 + Math.abs(change) / Math.max(q.prev, 1) * 8));
-  }
-  // 末端收敛到当前涨跌
-  points[points.length - 1] = (change / q.prev) * 8;
-
-  const max = Math.max(...points.map(Math.abs), 0.5);
-  const step = width / (points.length - 1);
-  const d = points
-    .map((p, i) => {
-      const x = i * step;
-      const y = height / 2 - (p / max) * (height / 2 - 2);
-      return `${i === 0 ? 'M' : 'L'}${x.toFixed(1)} ${y.toFixed(1)}`;
-    })
-    .join(' ');
+  /**
+   * ⚠️ **2026-11-12：不再用 `Math.sin()` 合成假走势**。
+   *
+   * 之前是「基于演示数据生成确定性走势」⇒ 迷你图展示的是**编造的波动**。
+   *
+   * ⇒ 现在只画**两个真实数据点**：
+   *    左端 = 昨收基准线（`prev`），右端 = 当前价（`p`）。
+   *    方向和幅度都是后端真实行情。
+   */
+  const prev = q.prev || live.p;
+  const amp = Math.max(Math.abs(change), prev * 0.002);
+  const dir = change >= 0 ? 1 : -1;
+  /** 左端：昨收水平（中间线）；右端：当前价水平 */
+  const yLeft = height / 2;
+  const yRight = height / 2 - dir * (Math.abs(change) / amp) * (height / 2 - 2);
+  const d = `M0 ${yLeft.toFixed(1)} L${width.toFixed(1)} ${yRight.toFixed(1)}`;
+  /** 末端圆点 */
+  const dotY = yRight;
 
   return (
     <View style={{ width, height }}>
       <Svg width={width} height={height}>
         <Path d={d} stroke={c} strokeWidth={1.5} fill="none" strokeLinejoin="round" />
+        <Circle cx={width} cy={dotY} r={1.8} fill={c} />
       </Svg>
     </View>
   );

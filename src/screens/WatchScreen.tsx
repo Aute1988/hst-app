@@ -35,11 +35,11 @@ import { cardShadowCss, glowShadowCss } from '../theme/shadows';
 import { Header, Block, SectionHeader, TabBar, EmptyState, HeaderIcon, MailButton, MoreButton } from '../components/ui';
 import { ScalePressable } from '../components/press';
 import { StockRow, Ticker, IndexCard } from '../components/market';
-import { MK_IDX, TICKER_CODES, findQuote } from '../data/quotes';
+import { TICKER_CODES, findQuote } from '../data/quotes';
 import { useAppStore } from '../store/useAppStore';
 import { useToast } from '../components/toast';
 import { useMarketClock } from '../hooks/useLiveQuotes';
-import { useRemoteWatchlist } from '../hooks/useRemoteData';
+import { useRemoteWatchlist, useRemoteIndices } from '../hooks/useRemoteData';
 import { Palette, Search, Trend, Phone, Gear, 自选空状态 } from '../icons/generated';
 import type { RootStackParamList } from '../navigation/routes';
 import type { MarketKey } from '../types/market';
@@ -268,8 +268,31 @@ export function WatchScreen() {
    */
   const pagerMkts = LABEL_TO_MKT[tab] ? [LABEL_TO_MKT[tab] as MarketKey] : PAGER_MKTS;
 
-  /** 跑马灯指数 —— 严格对齐原型 `index.html:2104` `tickerHtml()` */
-  const tickerCodes = useMemo(() => TICKER_CODES, []);
+  /**
+   * 跑马灯指数 —— **纯后端**（`GET /market/indices`）。
+   *
+   * ⚠️ 之前是写死的原型 `TICKER_CODES`（不含后端的 `000300` / `HSI2611` / `YM`）。
+   */
+  const { list: backendIdx } = useRemoteIndices();
+  const tickerCodes = useMemo(() => {
+    const backend = backendIdx
+      .map((i) => i.code)
+      .filter((c) => !!c);
+    if (!backend.length) return [];
+    const seen = new Set(backend);
+    const ordered = TICKER_CODES.filter((c) => seen.has(c));
+    const extra = backend.filter((c) => !TICKER_CODES.includes(c));
+    return [...ordered, ...extra];
+  }, [backendIdx]);
+
+  /** 指数概览分页 —— 按市场分组的后端指数清单 */
+  const idxByMkt = useMemo(() => {
+    const g: Record<MarketKey, string[]> = { CN: [], HK: [], US: [] };
+    backendIdx.forEach((i) => {
+      if (i.mkt && g[i.mkt]) g[i.mkt].push(i.code);
+    });
+    return g;
+  }, [backendIdx]);
 
   /** 过滤自选股 */
   const visible = useMemo(() => {
@@ -468,7 +491,8 @@ export function WatchScreen() {
               key: m,
               title: MK_TITLE[m],
               status: mktStatus(m),
-              codes: MK_IDX[m].slice(0, 3),
+              /** ⚠️ **纯后端** —— 指数概览用后端 `GET /market/indices` 清单 */
+              codes: idxByMkt[m].slice(0, 3),
             }))}
             onPressCode={(code) => navigation.navigate('Detail', { code })}
           />

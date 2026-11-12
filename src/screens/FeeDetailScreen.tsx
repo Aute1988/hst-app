@@ -24,20 +24,12 @@ import { NavBar } from '../components/ui';
 import { Note, SegRow } from '../components/forms';
 import { ScalePressable } from '../components/press';
 import { useChevron, useCollapseAuto } from '../hooks/useAnimations';
-import {
-  FEE_RATE_NOTE,
-  FEE_SEED,
-  calcFees,
-  hms,
-  mdSlash,
-  type FeeItem,
-} from '../data/funds';
+import { FEE_RATE_NOTE, hms, mdSlash, type FeeItem } from '../data/funds';
 import { fmtMoney } from '../utils/format';
 import { isAuditMode } from '../utils/audit';
 import * as api from '../api';
 import type { ApiFeeGroups } from '../api/types';
 import type { RootStackParamList } from '../navigation/routes';
-import type { MarketKey } from '../types/market';
 
 type Nav = NativeStackNavigationProp<RootStackParamList>;
 
@@ -57,13 +49,6 @@ const SIDE_OPTIONS: { label: string; value: SideFilter }[] = [
   { label: '卖出', value: 'sell' },
 ];
 
-/** 原型 `codeMkt(code)` —— 由行情表反查所属市场 */
-function codeMkt(code: string): MarketKey {
-  if (code === '600519' || code === '300750') return 'CN';
-  if (code === 'NVDA' || code === 'TSLA') return 'US';
-  return 'HK';
-}
-
 /** 一条成交记录（原型 `feeRecs()` 的元素） */
 interface Rec {
   id: string;
@@ -79,33 +64,6 @@ interface Rec {
   amt: number;
   cur: CurFilter;
 }
-
-/**
- * 演示成交记录 —— 原型 `feeSeed()` 的时间戳 = `now - day * 864e5`，
- * 故每次运行的「相对天数」一致，但**具体日期随当天变化**。
- */
-function buildRecords(): Rec[] {
-  const now = Date.now();
-  return FEE_SEED.map((s) => {
-    const mkt = codeMkt(s.code);
-    const f = calcFees(mkt, s.t, s.p, s.n);
-    return {
-      id: s.id,
-      t: s.t,
-      name: s.name,
-      code: s.code,
-      p: s.p,
-      n: s.n,
-      ts: now - s.day * 864e5,
-      items: f.items,
-      total: f.total,
-      amt: f.amt,
-      cur: f.cur,
-    };
-  }).sort((a, b) => b.ts - a.ts);
-}
-
-const ALL_RECORDS = buildRecords();
 
 export function FeeDetailScreen() {
   const navigation = useNavigation<Nav>();
@@ -177,7 +135,8 @@ export function FeeDetailScreen() {
    *   - 卖出 → 只保留**卖出**
    */
   const records = useMemo(() => {
-    const src = remoteRecords.length ? remoteRecords : ALL_RECORDS;
+    // ⚠️ 纯后端（2026-11-12）：不再回退静态 ALL_RECORDS
+    const src = remoteRecords;
     return src.filter(
       (r) => r.cur === cur && (side === 'all' || (side === 'sell') === /卖|还券/.test(r.t)),
     );

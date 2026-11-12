@@ -32,13 +32,14 @@ import { cardShadowCss } from '../theme/shadows';
 import { NavBar } from '../components/ui';
 import { SegRow } from '../components/forms';
 import { ScalePressable } from '../components/press';
-import { ALL_QUOTES, STOCKS_BY_MKT, MARKET_RULES } from '../data/quotes';
+import { ALL_QUOTES, MARKET_RULES } from '../data/quotes';
 import { WALLET, HOLDINGS, type Currency } from '../data/funds';
 import { fx, fmtPercent } from '../utils/format';
 import { useFlash } from '../hooks/useAnimations';
-import { useLiveQuote } from '../hooks/useLiveQuotes';
+import { useQuotesVersion, useLiveQuote } from '../hooks/useLiveQuotes';
 import { useAccountGuard } from '../hooks/useAccountGuard';
 import { useTradePermGuard } from '../hooks/useTradePermGuard';
+import { useRemoteMarket } from '../hooks/useRemoteData';
 import { Search } from '../icons/generated';
 import type { RootStackParamList } from '../navigation/routes';
 import type { MarketKey } from '../types/market';
@@ -220,13 +221,37 @@ export function TradingHallScreen() {
     return map;
   }, []);
 
+  /**
+   * ⚠️ **后端接入** —— 标的清单改为**后端真实返回的股票**。
+   *
+   * 之前用静态 `STOCKS_BY_MKT[mk]`（含 `mockData.ts` 的 12 只假标的）
+   * ⇒ 页面上会出现后端根本没有的「工商银行 / 中信证券 / 格力电器 …」。
+   *
+   * ⇒ 改为 `useRemoteMarket(mk)` 拉后端行情，标的清单用后端返回的 code。
+   *
+   * ⚠️ **2026-11-12：纯后端** —— 后端不可用时展示空列表，
+   *    不再回退静态表（否则显示的是后端没有的标的 + 静态假价）。
+   */
+  const { list: backendQuotes } = useRemoteMarket(mk);
+
+  const backendCodes = useMemo(
+    () =>
+      backendQuotes
+        .filter((q) => !q.idx && q.mkt === mk)
+        .map((q) => q.code),
+    [backendQuotes, mk],
+  );
+  /** ⚠️ **行情版本号** —— 后端真实价原地覆盖静态表 ⇒ memo 需依赖它 */
+  const quotesVersion = useQuotesVersion();
+
   /** 列表：过滤 + 排序（基于静态行情；行内实时价格由 TradeRow 订阅） */
   const list = useMemo(() => {
     const kw = keyword.trim().toLowerCase();
-    const arr = STOCKS_BY_MKT[mk]
+    const arr = backendCodes
       .filter((code) => {
         if (!kw) return true;
         const q = ALL_QUOTES[code];
+        if (!q) return false;
         return q.name.toLowerCase().includes(kw) || code.toLowerCase().includes(kw);
       })
       .map((code) => {
@@ -245,7 +270,7 @@ export function TradingHallScreen() {
       return asc ? v : -v;
     });
     return arr;
-  }, [mk, keyword, sortKey, asc, heldMap]);
+  }, [backendCodes, keyword, sortKey, asc, heldMap, quotesVersion]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const toggleSort = (key: SortKey) => {
     if (sortKey === key) {

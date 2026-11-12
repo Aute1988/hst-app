@@ -38,11 +38,11 @@ import { useTheme } from '../theme/ThemeContext';
 import { NavBar } from '../components/ui';
 import { SegRow, Note, FCard } from '../components/forms';
 import { TblHead, TblRow, TblText, TblNum, TblBold } from '../components/table';
-import { STOCKS_BY_MKT, ALL_QUOTES } from '../data/quotes';
-import { buildCcass } from '../data/features';
+import { ALL_QUOTES } from '../data/quotes';
 import { fmtPercent } from '../utils/format';
 import { isAuditMode } from '../utils/audit';
 import * as api from '../api';
+import { useBackendStockCodes } from '../hooks/useRemoteData';
 import type { ApiCcass } from '../api/types';
 import type { RootStackParamList } from '../navigation/routes';
 
@@ -53,8 +53,22 @@ export function CcassScreen() {
   const insets = useSafeAreaInsets();
   const { colors, fontScale, up, down } = useTheme();
 
-  const hkCodes = STOCKS_BY_MKT.HK;
-  const [code, setCode] = useState(hkCodes[0] ?? '00700');
+  /**
+   * ⚠️ **后端接入（2026-11-12）** —— 可选港股清单**以后端为准**。
+   *
+   * 之前用静态 `STOCKS_BY_MKT.HK` ⇒ 会列出后端没有的港股
+   * （`09992` 泡泡玛特 / `00388` 港交所 / `00939` 建行 / `02318` 平安 / `00857` 中石油）。
+   *
+   * ⚠️ **2026-11-12**：后端清单为空时**不再回退 `['00700']`** ——
+   *    腾讯确实是后端有的票，但把它当「默认选项」等于在无数据时展示一条**猜测**。
+   * ⇒ 后端为空 ⇒ 列表为空（页面显示空态）。
+   */
+  const backendCodes = useBackendStockCodes('HK');
+  const hkCodes = backendCodes;
+  /** ⚠️ 选中的港股（用户未选时默认取后端清单第一只） */
+  const [code, setCode] = useState('');
+  /** 实际生效的代码 —— 用户选择优先，否则取后端清单第一只 */
+  const activeCode = code || hkCodes[0] || '';
 
   /**
    * ⚠️ **后端接入** —— 数仓分析（`GET /market/ccass/{code}`）。
@@ -67,9 +81,9 @@ export function CcassScreen() {
    */
   const [remote, setRemote] = useState<ApiCcass | null>(null);
   useEffect(() => {
-    if (isAuditMode()) return;
+    if (isAuditMode() || !activeCode) return;
     let alive = true;
-    api.market.fetchCcass(code).then(
+    api.market.fetchCcass(activeCode).then(
       (r) => {
         if (alive) setRemote(r);
       },
@@ -78,14 +92,22 @@ export function CcassScreen() {
     return () => {
       alive = false;
     };
-  }, [code]);
+  }, [activeCode]);
 
   const { summary, list } = useMemo(() => {
+    /**
+     * ⚠️ **纯后端（2026-11-12）** —— 不再回退 `buildCcass()`。
+     *
+     * 之前回退的是 `rng()` 伪随机生成的**假参与者/假持股比例**。
+     */
     if (remote?.summary && remote.list?.length) {
       return { summary: remote.summary, list: remote.list };
     }
-    return buildCcass(code);
-  }, [code, remote]);
+    return {
+      summary: { holding: 0, concentration: 0, change5d: 0, participants: 0 },
+      list: [],
+    };
+  }, [activeCode, remote]);
 
   /** 表格列（原型 `--cols: 1.8fr 1fr 1fr`） */
   const COLS = [
@@ -109,7 +131,7 @@ export function CcassScreen() {
 
         <SegRow
           options={hkCodes.map((c) => ({ label: ALL_QUOTES[c]?.name ?? c, value: c }))}
-          value={code}
+          value={activeCode}
           onChange={setCode}
         />
 

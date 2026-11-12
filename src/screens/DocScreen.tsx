@@ -34,15 +34,6 @@ import type { RootStackParamList } from '../navigation/routes';
 
 type Nav = NativeStackNavigationProp<RootStackParamList>;
 
-/** 三份协议共用的正文段落（首段含协议名占位 `{T}`） */
-const DOC_PARAS = [
-  '欢迎使用华盛通。本《{T}》为产品功能说明文本，用于说明产品功能框架。',
-  '一、我们重视您的个人信息与资产安全，所有数据均通过加密通道传输。',
-  '二、证券投资存在市场风险、汇率风险及流动性风险，过往表现不代表未来收益。',
-  '三、融资融券、期权、轮证等杠杆产品可能导致亏损超过本金，请审慎评估自身风险承受能力。',
-  '四、如有疑问，请通过在线客服或客服热线与我们联系。',
-];
-
 export function DocScreen() {
   const navigation = useNavigation<Nav>();
   const route = useRoute<RouteProp<RootStackParamList, 'Doc'>>();
@@ -58,9 +49,10 @@ export function DocScreen() {
    * 后端仅提供 3 种类型：`userAgreement` / `privacyPolicy` / `riskDisclosure`；
    * 实测其它 type 一律 `40400 协议类型不存在`。
    *
-   * 未传 `type` 或后端无数据 ⇒ 回退静态 `DOC_PARAS`（原型文案）。
+   * ⚠️ **2026-11-12：纯后端** —— 后端无数据时显示空状态，
+   *    不再回退静态 `DOC_PARAS`（原型文案 ≠ 真实协议）。
    */
-  const [paras, setParas] = useState<string[]>(DOC_PARAS);
+  const [paras, setParas] = useState<string[]>([]);
   useEffect(() => {
     if (isAuditMode() || !docType) return;
     let alive = true;
@@ -94,6 +86,11 @@ export function DocScreen() {
          *   文字 13px、line-height 1.8 → 23.4px。
          */}
         <FCard padded>
+          {paras.length === 0 ? (
+            <Text style={{ color: colors.t3, fontSize: 13 * fontScale, lineHeight: 23.4 * fontScale }}>
+              后端暂未提供该协议正文
+            </Text>
+          ) : null}
           {paras.map((p, i) => (
             <Text
               key={i}

@@ -26,7 +26,15 @@
  * ⇒ 后端数据不全时页面依然可看，不会白屏。
  */
 import { QUOTES, ALL_QUOTES } from '../data/quotes';
-import { WALLET, HOLDINGS, FXR } from '../data/funds';
+import { WALLET, HOLDINGS, FXR, bumpFundsVersion } from '../data/funds';
+import {
+  registerBackendQuote,
+  hasBackendCodes,
+  getBackendCodes,
+  getBackendStockCodes,
+  getBackendIndexCodes,
+} from '../data/backendUniverse';
+import { setLivePrices, markRemotePricesReady } from '../hooks/useLiveQuotes';
 import type { Quote } from '../types/market';
 
 /* ------------------------------------------------------------------ *
@@ -37,6 +45,24 @@ import type { Quote } from '../types/market';
 const overridden = new Set<string>();
 
 /**
+ * ⚠️ **后端标的清单**（2026-11-12）。
+ *
+ * 后端行情拉回来后，把**代码**登记进 `src/data/backendUniverse.ts`。
+ * 列表类页面（交易大厅 / 榜单 / 选股器 / 搜索建议 / 两融 / 大宗交易 …）
+ * 改用 `backendUniverse` 作为标的清单 ⇒ **只显示后端真实有的标的**。
+ *
+ * ⚠️ **静态兜底表仍保留** —— 后端不可用时页面不至于白屏；
+ *    但只要后端有数据，就一律以后端为准。
+ */
+export {
+  registerBackendQuote,
+  hasBackendCodes,
+  getBackendCodes,
+  getBackendStockCodes,
+  getBackendIndexCodes,
+};
+
+/**
  * 把后端行情写入静态表。
  *
  * ⚠️ **只覆盖「后端确实返回了值」的字段** —— 后端未提供的字段
@@ -44,23 +70,77 @@ const overridden = new Set<string>();
  */
 export function applyRemoteQuotes(list: Quote[]): number {
   let n = 0;
+  /**
+   * ⚠️ **同步写入实时价格表**（2026-11-12）。
+   *
+   * `useLiveQuotes` 的价格表 `prices` **优先级高于静态表** ⇒
+   * 只改静态表的话，页面显示的还是旧价格（甚至被随机跳动覆盖）。
+   * ⇒ 这里一并写入 `prices`，并标记「已拿到后端真实价」⇒ 本地随机跳动停用。
+   */
+  const priceMap: Record<string, number> = {};
   for (const q of list) {
     if (!q?.code) continue;
+    /**
+     * ⚠️ 登记到后端标的清单（含指数判定）。
+     *
+     * 后端 `/market/quotes` **不返回 `idx` 标记**
+     * ⇒ `api/market.ts` 的 `toQuote()` 已按**已知指数代码全集**打上 `idx: true`，
+     *    这里直接用 `q.idx` 即可。
+     */
+    registerBackendQuote(q, !!q.idx);
     const base = ALL_QUOTES[q.code];
     if (!base) {
       // 新标的（后端有、静态表没有）⇒ 直接写入
       QUOTES[q.code] = q;
       ALL_QUOTES[q.code] = q;
       overridden.add(q.code);
+      if (Number.isFinite(q.p)) priceMap[q.code] = q.p;
       n++;
       continue;
     }
-    // 合并：后端有值优先，静态兜底
-    const merged: Quote = { ...base };
+    /**
+     * ⚠️ **2026-11-12：后端覆盖的标的** —— **只保留后端值 + 结构性元信息**，
+     * **不再继承静态表的「编造数值」**。
+     *
+     * 之前是 `{ ...base }` 全量继承 ⇒ 后端 `/market/quotes` 没返回的字段
+     * （`volume` / `amount` / `marketCap` / `mktCap` / `pe` / `turnover` / `avg` /
+     *  `open` / `high` / `low`）会**继续显示静态假值**
+     * （例：600519 静态 `成交量 5474000` / `市值 4521亿` / `市盈率 22.16`）。
+     *
+     * ⇒ 现在：这些字段一律置 `undefined` ⇒ 页面显示 `--`（诚实空状态）。
+     *    仅保留**结构性**字段（`mkt` / `exch` / `d` / `idx` / `live`）。
+     */
+    const merged: Quote = {
+      code: q.code,
+      name: q.name,
+      mkt: q.mkt ?? base.mkt,
+      exch: q.exch ?? base.exch,
+      p: q.p,
+      prev: q.prev,
+      d: q.d ?? base.d,
+      idx: q.idx ?? base.idx,
+      live: q.live ?? base.live,
+    };
     for (const [k, v] of Object.entries(q)) {
       if (v === undefined || v === null || v === '') continue;
-      if (typeof v === 'number' && v === 0 && base[k as keyof Quote] !== 0) {
-        // 后端返回 0 但静态有值 ⇒ 保留静态（如 volume/amount 的 0 占位）
+      /**
+       * ⚠️ **价格类字段（`p` / `prev`）不做「0 保护」**（2026-11-12）。
+       *
+       * 旧逻辑：后端返回 `p: 0` 而静态有值 ⇒ 保留静态价。
+       * ⇒ 但后端对港股/美股某些标的确实返回 `p: 0`（如 `HSI` / `HSTECH` / `gb_brk.a`），
+       *    此时保留静态价 = **显示假的静态价**，比显示 0 更糟。
+       *
+       * ⇒ 价格字段一律以**后端为准**（0 就显示 0）；
+       *    只有「成交量 / 成交额 / 市值」这类后端可能不填的展示字段才保留静态兜底。
+       */
+      if (
+        typeof v === 'number' &&
+        v === 0 &&
+        base[k as keyof Quote] !== 0 &&
+        k !== 'p' &&
+        k !== 'prev' &&
+        k !== 'd'
+      ) {
         continue;
       }
       (merged as unknown as Record<string, unknown>)[k] = v;
@@ -68,7 +148,13 @@ export function applyRemoteQuotes(list: Quote[]): number {
     QUOTES[q.code] = merged;
     ALL_QUOTES[q.code] = merged;
     overridden.add(q.code);
+    if (Number.isFinite(merged.p)) priceMap[q.code] = merged.p;
     n++;
+  }
+  // 同步到实时价格表（让页面立刻显示后端真实价）
+  if (Object.keys(priceMap).length) {
+    setLivePrices(priceMap);
+    markRemotePricesReady();
   }
   return n;
 }
@@ -105,6 +191,10 @@ export function applyRemoteWallet(wallets: {
     // 用「总额」覆盖（原型 `WAL()` 存的就是总额）
     WALLET[cur] = w.total;
   }
+  /**
+   * ⚠️ **资金版本号** —— 通知订阅页面重算（钱包 / 持仓 / 汇率）。
+   */
+  bumpFundsVersion();
 }
 
 /**
@@ -123,7 +213,13 @@ export function applyRemotePositions(
     price: number;
   }[],
 ): void {
-  if (!positions.length) return;
+  /**
+   * ⚠️ **后端返回空数组 ⇒ 清空本地持仓**（2026-11-12）。
+   *
+   * 之前 `if (!positions.length) return;` ⇒ 用户实际**没有任何持仓**时，
+   * 页面上仍显示原型演示的 6 只假持仓。
+   * ⇒ 现在以**后端为准**：空就是空。
+   */
   HOLDINGS.length = 0;
   for (const p of positions) {
     const cost = p.cost || p.price || 0;
@@ -135,6 +231,7 @@ export function applyRemotePositions(
       cost,
     });
   }
+  bumpFundsVersion();
 }
 
 /**
@@ -157,6 +254,7 @@ export function applyRemoteRates(
   }
   // 原型 `FXR.CNY = 1.08`（1 CNY = 1.08 HKD）⇒ 保持 CNY↔HKD 的原型关系
   if (FXR.HKD) FXR.CNY = FXR.HKD;
+  bumpFundsVersion();
 }
 
 /* ------------------------------------------------------------------ *

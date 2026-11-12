@@ -22,7 +22,6 @@ import { shadowCss, sh1Layers } from '../theme/shadows';
 import { NavBar } from '../components/ui';
 import { AccentGradient } from '../components/hero';
 import { ScalePressable } from '../components/press';
-import { QUICK_QUESTIONS, botReply } from '../data/funds';
 import { isAuditMode } from '../utils/audit';
 import * as api from '../api';
 import type { RootStackParamList } from '../navigation/routes';
@@ -77,14 +76,18 @@ export function CustomerServiceScreen() {
     };
   }, []);
 
-  /** 后端优先，回退静态 */
-  const quickQuestions = remoteQuestions.length ? remoteQuestions : QUICK_QUESTIONS;
+  /**
+   * ⚠️ **纯后端数据**（2026-11-12）—— 不再回退静态 `QUICK_QUESTIONS`。
+   * 后端 `/support/quick-questions` 实测返回 6 条真实问题。
+   */
+  const quickQuestions = remoteQuestions;
 
   /**
    * 发送消息
    *
-   * ⚠️ **后端接入** —— 优先用真实客服（`POST /support/chat`），
-   *   超时 / 失败时回退到本地 `botReply`（离线兜底）。
+   * ⚠️ **纯后端**（2026-11-12）—— 不再使用本地关键词匹配 `botReply`
+   *    （那是写死的演示 FAQ，不是真实客服知识库）。
+   *    现在只发 `POST /support/chat`，用后端返回的 `answer` 渲染。
    *
    * ⚠️ 后端参数名是 **`question`**（不是 `message`）——见 `api/content.ts`。
    */
@@ -99,44 +102,49 @@ export function CustomerServiceScreen() {
 
     setChat((prev) => [...prev, userItem]);
     setInput('');
-    /** 原型 `chatSend`：700ms 后移除 typing 气泡并追加正式回复 */
+    /** 原型 `chatSend`：等待后端回答时显示 typing 气泡 */
     setTyping(true);
 
-    setTimeout(() => {
-      setTyping(false);
-      setChat((prev) => [
-        ...prev,
-        { id: `b${seq}`, from: 'bot', text: botReply(question) },
-      ]);
+    const scrollEnd = () => {
       setTimeout(() => {
         scrollRef.current?.scrollToEnd({ animated: true });
       }, 60);
-    }, 700);
+    };
 
     /**
-     * ⚠️ 后端回答到达后覆盖本地回复（用同一个 id 替换）。
-     * 后端无匹配时 `matched: false` ⇒ 保留本地兜底文案。
+     * ⚠️ 后端无匹配（`matched: false`）⇒ 明确告诉用户「未匹配到答案」，
+     *    不再伪造一段本地 FAQ 文案。
      */
     api.content
       .chat(question)
       .then((r) => {
-        if (!r?.answer) return;
+        const item: ChatItem = {
+          id: `b${seq}`,
+          from: 'bot',
+          text: r?.matched
+            ? r.answer
+            : '抱歉，未能匹配到相关问题。您可以点击下方常见问题，或稍后联系人工客服。',
+        };
         setChat((prev) => {
           const exists = prev.some((m) => m.id === `b${seq}`);
-          const item: ChatItem = {
-            id: `b${seq}`,
-            from: 'bot',
-            text: r.matched ? r.answer : botReply(question),
-          };
-          return exists
-            ? prev.map((m) => (m.id === `b${seq}` ? item : m))
-            : [...prev, item];
+          return exists ? prev.map((m) => (m.id === `b${seq}` ? item : m)) : [...prev, item];
         });
-        setTimeout(() => {
-          scrollRef.current?.scrollToEnd({ animated: true });
-        }, 60);
+        setTyping(false);
+        scrollEnd();
       })
-      .catch(() => {});
+      .catch(() => {
+        const item: ChatItem = {
+          id: `b${seq}`,
+          from: 'bot',
+          text: '网络异常，暂时无法获取客服回复，请稍后重试。',
+        };
+        setChat((prev) => {
+          const exists = prev.some((m) => m.id === `b${seq}`);
+          return exists ? prev.map((m) => (m.id === `b${seq}` ? item : m)) : [...prev, item];
+        });
+        setTyping(false);
+        scrollEnd();
+      });
   };
 
   return (

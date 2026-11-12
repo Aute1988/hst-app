@@ -6,7 +6,9 @@ import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { useTheme } from '../theme/ThemeContext';
 import { FONT_SIZE } from '../theme/tokens';
 import { Search as SearchIcon } from '../icons/generated';
-import { ALL_QUOTES, ALL_STOCK_CODES } from '../data/quotes';
+import { ALL_QUOTES } from '../data/quotes';
+import { useBackendStockCodes } from '../hooks/useRemoteData';
+import { useQuotesVersion } from '../hooks/useLiveQuotes';
 import { useAppStore } from '../store/useAppStore';
 import { useWatchToggle } from '../hooks/useWatchToggle';
 import { FadePressable, ScalePressable } from '../components/press';
@@ -20,33 +22,12 @@ type Nav = NativeStackNavigationProp<RootStackParamList>;
 /** 市场名 → 标签 */
 const MKT_LABEL: Record<string, string> = { CN: 'A股', HK: '港股', US: '美股' };
 
-/** 热门搜索（原型 `.hot .chip`） */
-const HOT_SEARCH = [
-  '腾讯控股',
-  '英伟达',
-  '特斯拉',
-  '小米集团-W',
-  '贵州茅台',
-  '美团-W',
-];
-
-/** 猜你想搜（原型 `.srow` 顺序） */
-const SUGGEST = [
-  '300750',
-  '600519',
-  '601318',
-  '00700',
-  '09988',
-  '03690',
-  '01810',
-  '09992',
-  '00388',
-  'AAPL',
-  'NVDA',
-  'TSLA',
-  'MSFT',
-  'GOOGL',
-];
+/**
+ * ⚠️ **2026-11-12：静态 `HOT_SEARCH` / `SUGGEST` 已下线** ——
+ * 搜索页的「热门搜索」与「猜你想搜」都改为**后端标的清单**驱动
+ * （`GET /market/quotes` + `GET /market/search`），
+ * 不再展示写死的演示标的（`09992` 泡泡玛特 / `TSLA` 特斯拉 等后端没有的代码）。
+ */
 
 export function SearchScreen() {
   const navigation = useNavigation<Nav>();
@@ -106,15 +87,30 @@ export function SearchScreen() {
     };
   }, [keyword, market]);
 
+  /**
+   * ⚠️ **后端接入（2026-11-12）** —— 搜索建议的标的清单**以后端为准**。
+   *
+   * 之前用静态 `ALL_QUOTES` / `ALL_STOCK_CODES` ⇒ 会搜出后端没有的标的
+   * （`09992` 泡泡玛特 / `601899` 紫金矿业 / `AMD` 超威 …）。
+   */
+  const backendCodes = useBackendStockCodes();
+  /** ⚠️ **行情版本号** —— 后端真实价原地覆盖静态表 ⇒ memo 需依赖它 */
+  const quotesVersion = useQuotesVersion();
+
   /** 搜索结果：名称 / 代码 / 拼音首字母模糊匹配 */
   const results = useMemo(() => {
     const kw = keyword.trim().toLowerCase();
     /** ⚠️ **后端接入** —— 后端有结果时直接用 */
     if (remote.length) return remote.map((r) => r.code);
+    /**
+     * ⚠️ **纯后端（2026-11-12）** —— 标的清单只用后端（`GET /market/quotes`）。
+     * 后端清单未就绪 ⇒ 空列表（不显示后端没有的假标的）。
+     */
+    const universe = backendCodes;
     const base = kw
-      ? Object.keys(ALL_QUOTES).filter((code) => {
+      ? universe.filter((code) => {
           const q = ALL_QUOTES[code];
-          if (q.idx) return false;
+          if (!q) return false;
           return (
             q.name.toLowerCase().includes(kw) ||
             q.code.toLowerCase().includes(kw) ||
@@ -122,12 +118,11 @@ export function SearchScreen() {
           );
         })
       : market
-        ? // ⚠️ 带市场筛选时，默认列表取该市场的股票（而非全局 SUGGEST）
-          ALL_STOCK_CODES.filter((code) => ALL_QUOTES[code]?.mkt === market)
-        : SUGGEST;
+        ? universe.filter((code) => ALL_QUOTES[code]?.mkt === market)
+        : universe.slice(0, 12);
     if (!market) return base;
     return base.filter((code) => ALL_QUOTES[code]?.mkt === market);
-  }, [keyword, market, remote]);
+  }, [keyword, market, remote, backendCodes, quotesVersion]); // eslint-disable-line react-hooks/exhaustive-deps
 
   /** ⚠️ **后端接入** —— 后端结果的行情覆盖数据 */
   const remoteMap = useMemo(() => {
@@ -156,13 +151,18 @@ export function SearchScreen() {
     return () => clearTimeout(t);
   }, []);
 
-  /** 热门搜索芯片（带市场筛选时只保留该市场的） */
+  /**
+   * 热门搜索芯片 —— **纯后端**（后端标的清单里按名称取前若干个）。
+   */
   const hotList = useMemo(() => {
-    if (!market) return HOT_SEARCH;
-    return HOT_SEARCH.filter((h) =>
-      ALL_STOCK_CODES.some((c) => ALL_QUOTES[c]?.mkt === market && ALL_QUOTES[c].name === h),
-    );
-  }, [market]);
+    const pool = market
+      ? backendCodes.filter((c) => ALL_QUOTES[c]?.mkt === market)
+      : backendCodes;
+    return pool
+      .map((c) => ALL_QUOTES[c]?.name)
+      .filter((n): n is string => !!n)
+      .slice(0, 6);
+  }, [market, backendCodes]);
 
   return (
     <View style={[st.root, { backgroundColor: colors.bg }]}>

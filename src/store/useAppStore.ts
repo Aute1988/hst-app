@@ -12,6 +12,7 @@ import { persist, createJSONStorage } from 'zustand/middleware';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import type { MarketKey } from '../types/market';
 import { mockEnabled } from '../utils/mock';
+import { isAuditMode } from '../utils/audit';
 import { MOCK_ORDERS, MOCK_WITHDRAW_ORDERS, MOCK_DEPOSIT_ORDERS } from '../data/mockData';
 
 export interface UserState {
@@ -322,6 +323,15 @@ export interface AppMessage {
  * 「刚刚 / 1 小时前 / 昨天」这类合理时间戳。
  */
 export function defaultMessages(now = Date.now()): AppMessage[] {
+  /**
+   * ⚠️ **2026-11-12：生产环境不再预置原型演示消息**。
+   *
+   * 之前这里硬编码 4 条原型消息（开户进度提醒 / 行情权限升级 …）⇒
+   * 未登录时消息中心显示的是**编造的消息**。
+   * ⇒ 现在：只保留**后端**消息（`GET /user/messages`）；
+   *    审计模式（`?audit=1`）保留原型基线。
+   */
+  if (!isAuditMode()) return [];
   return [
     {
       id: '1',
