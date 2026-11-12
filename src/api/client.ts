@@ -273,6 +273,46 @@ function buildQuery(
 }
 
 /**
+ * ⚠️ **从后端 HTML 错误页里抽出可读信息**（2026-11-13）。
+ *
+ * ThinkPHP 未捕获异常 ⇒ 返回 HTML 页面（`系统发生错误` + 异常堆栈）。
+ * 用户看到的应该是「业务原因」，而不是「响应解析失败」。
+ *
+ * 抽取顺序：
+ *   ① `SQLSTATE[...]` ⇒ 数据库层原因（最有用，例：`Data too long for column 'update_time'`）；
+ *   ② `[Exception\Class] message` ⇒ 异常类 + 消息；
+ *   ③ `系统发生错误` 标题 ⇒ 兜底「服务暂时不可用」。
+ *
+ * @returns 可读错误文案；解析不出来时返回 `null`
+ */
+function extractServerError(html: string): string | null {
+  if (!html) return null;
+  const text = html.replace(/<[^>]+>/g, ' ').replace(/&quot;/g, '"')
+    .replace(/&#039;/g, "'").replace(/&amp;/g, '&').replace(/\s+/g, ' ');
+
+  /* ① SQL 错误 */
+  const sql = /SQLSTATE\[[^\]]*\][^#]{0,220}/.exec(text);
+  if (sql) {
+    const msg = sql[0].trim();
+    /* 截断到第一个 " at row" / " in " 之前，避免带表名噪音 */
+    const short = msg.split(/\s+at row|\s+in \//)[0].trim();
+    return `服务器内部错误（数据库）：${short.slice(0, 160)}`;
+  }
+
+  /* ② 异常类 + 消息 */
+  const exc = /\[([\w\\]+(?:Exception|Error))\]\s*([^\[]{5,200})/.exec(text);
+  if (exc) {
+    return `服务器内部错误：${exc[2].trim().slice(0, 160)}`;
+  }
+
+  /* ③ 兜底 */
+  if (/系统发生错误|<title>\s*error/i.test(html)) {
+    return '服务暂时不可用，请稍后重试';
+  }
+  return null;
+}
+
+/**
  * 发起请求并解包 `data`。
  *
  * @throws {ApiError} 业务失败 / 网络失败 / 超时
@@ -423,7 +463,27 @@ export async function request<T>(
   try {
     env = JSON.parse(text) as ApiEnvelope<T>;
   } catch {
-    throw new ApiError(-1, `响应解析失败（HTTP ${res.status}）`, undefined, res.status);
+    /**
+     * ⚠️ **HTTP 500 返回 HTML 错误页**（2026-11-13 实测）。
+     *
+     * ThinkPHP 的异常处理器在「未捕获异常」时返回 **HTML 页面**
+     * （`<title>系统发生错误</title>` + PDOException 堆栈），
+     * **不是 JSON** ⇒ 直接抛「响应解析失败」会让用户看到天书。
+     *
+     * 实测会走到这里的接口：`POST /fund/exchanges`（`update_time` 截断）、
+     * `POST /ipo/subscribe`（同一根因）。
+     *
+     * ⇒ 这里从 HTML 里**抽取可读信息**：
+     *   ① 优先抓 SQL 错误信息（`SQLSTATE[...]`）；
+     *   ② 其次抓异常类名 + 消息（`[think\db\exception\PDOException]`）；
+     *   ③ 都没有 ⇒ 给出「服务暂时不可用」的兜底文案。
+     */
+    throw new ApiError(
+      -1,
+      extractServerError(text) || `服务暂时不可用（HTTP ${res.status}）`,
+      undefined,
+      res.status,
+    );
   }
 
   if (!env || typeof env.code !== 'number') {

@@ -5,6 +5,7 @@
  *    所有数值由 `src/api/remoteCache.ts` 在拉到后端数据后**原地写入**。
  */
 import type { MarketKey } from '../types/market';
+import { toMs } from '../utils/format';
 
 /* ------------------------------------------------------------------ *
  * 币种
@@ -54,9 +55,36 @@ export const CURRENCY_MARKET: Record<Currency, MarketKey> = {
  */
 export const WALLET: Record<Currency, number> = { CNY: 0, HKD: 0, USD: 0 };
 
+/**
+ * ⚠️ **USDT 钱包（2026-11-12 新增）**
+ *
+ * 后端 `GET /fund/wallet` 返回**独立的 USDT 钱包**（实测 4 个币种：
+ * HKD / USD / CNY / USDT），而 `WALLET` 只有 3 个币种
+ * ⇒ 原实现把 USDT 余额直接丢弃（提现 / 兑换页显示 USDT 可用 0）。
+ *
+ * ⇒ USDT 余额单独存这里，**不与 USD 合并**（两者汇率接近但余额不同）。
+ * 由 `src/api/remoteCache.ts` 的 `applyRemoteWallet()` 原地写入。
+ *
+ * ⚠️ 用**对象**而非 `let` 导出 —— ES 模块的 `let` 是**只读绑定**，
+ *   外部无法重新赋值 ⇒ 用 `{ v }` 让外部改 `.v` 即可。
+ */
+export const WALLET_USDT = { v: 0 };
+
 /** 原型 `walCur()` —— USDT 复用 USD 钱包 */
 export const WALLET_CUR = (c: 'CNY' | 'HKD' | 'USD' | 'USDT'): Currency =>
   c === 'USDT' ? 'USD' : (c as Currency);
+
+/**
+ * ⚠️ **取某币种的可用余额** —— 后端给的是**独立的 USDT 钱包**，
+ *   不能再用 `WALLET[WALLET_CUR('USDT')]`（那会读到 USD 余额）。
+ *
+ * @param c 币种
+ * @returns 可用余额（后端 `available`，非 `total`）
+ */
+export function walletAvailable(c: 'CNY' | 'HKD' | 'USD' | 'USDT'): number {
+  if (c === 'USDT') return WALLET_USDT.v;
+  return WALLET[c];
+}
 
 /**
  * ⚠️ **余额口径 —— 严格照搬原型 `WAL()`**
@@ -168,10 +196,17 @@ export interface DepositChannel {
   label: string;
   bank: string;
   accountName: string;
-  /** 账号前缀（原型 `DP_ACC`） */
-  accountPrefix: string;
+  /**
+   * ⚠️ **完整收款账号** —— 后端 `accountNo` 原样。
+   *
+   * ⚠️ **2026-11-12 修复（P0）** —— 原字段是 `accountPrefix`（账号前缀），
+   *   页面又拼了 `-${org}88` ⇒ 拼出**无效账号**。
+   *   ⇒ 后端给的 `accountNo` 本身已是完整账号（实测 `012-345-678900-012-8800000012`），
+   *     直接展示，不再拼接。
+   */
+  accountNo: string;
   swift: string;
-  /** 到账时间说明 */
+  /** 到账时间说明（后端字段 `arrivalTime`） */
   arrival: string;
 }
 
@@ -481,14 +516,22 @@ export const FEE_SEED: FeeSeedRow[] = [];
 
 /** 原型 `hms(ts)` —— `HH:mm:ss` */
 export function hms(ts: number): string {
-  const d = new Date(ts);
+  /** ⚠️ 后端返回**秒级**时间戳 ⇒ 需归一到毫秒，否则显示 1970 年 */
+  const __ms = toMs(ts);
+  /** ⚠️ 后端时间戳异常（年份×1000 / 纯年份）⇒ 显示 `--` 而不是 1970 年 */
+  if (!__ms) return '--';
+  const d = new Date(__ms);
   const p = (n: number) => String(n).padStart(2, '0');
   return `${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
 }
 
 /** 原型 `new Date(ts).toLocaleDateString('zh-CN',{month:'2-digit',day:'2-digit'})` → `MM/DD` */
 export function mdSlash(ts: number): string {
-  const d = new Date(ts);
+  /** ⚠️ 后端返回**秒级**时间戳 ⇒ 需归一到毫秒，否则显示 1970 年 */
+  const __ms = toMs(ts);
+  /** ⚠️ 后端时间戳异常（年份×1000 / 纯年份）⇒ 显示 `--` 而不是 1970 年 */
+  if (!__ms) return '--';
+  const d = new Date(__ms);
   const p = (n: number) => String(n).padStart(2, '0');
   return `${p(d.getMonth() + 1)}/${p(d.getDate())}`;
 }

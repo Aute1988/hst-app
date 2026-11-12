@@ -30,21 +30,27 @@
  * ⚠️ **`.fnote` 已按用户需求 8 整段移除**（页面直接从卡片列表开始）。
  * ⚠️ **`.fnote` 在 `.fbody`（可滚动区）内** → RN 侧必须放进 `ScrollView`。
  */
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { View, Text, ScrollView, StyleSheet } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useNavigation } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { useTheme } from '../theme/ThemeContext';
 import { NavBar } from '../components/ui';
-import { FCard } from '../components/forms';
+import { FCard, FieldLabel, AmountInput, SegRow } from '../components/forms';
+import { Sheet } from '../components/sheet';
 import { ConfirmDialog } from '../components/confirmDialog';
 import { AccentGradient, GradientButton } from '../components/hero';
 import { useToast } from '../components/toast';
 import { NUM_TEXT_STYLE } from '../theme/tokens';
 import { isAuditMode } from '../utils/audit';
+import { fmtMoney } from '../utils/format';
 import * as api from '../api';
-import type { ApiPlacement } from '../api/types';
+import type {
+  ApiPlacement,
+  ApiPlacementMine,
+  ApiPlacementSub,
+} from '../api/types';
 import type { RootStackParamList } from '../navigation/routes';
 
 type Nav = NativeStackNavigationProp<RootStackParamList>;
@@ -75,6 +81,23 @@ interface ProtoPlace {
    * ⚠️ **后端接入** —— 是否已认购（后端 `subscribed` 字段）。
    */
   on?: boolean;
+  /**
+   * ⭐ **v2.6** —— 每次允许认购数量（股，后端 `placeShares`）。
+   */
+  placeShares?: number;
+  /**
+   * ⭐ **v2.6** —— 可认购次数上限（后端 `subLimit`）。
+   * `> 1` ⇒ 认购时需用户输入股数（`POST .../subscribe` 的 `shares` 参数）。
+   */
+  subLimit?: number;
+  /**
+   * ⭐ **v2.6** —— 锁定期（月，后端 `lockMonths`）。
+   */
+  lockMonths?: number;
+  /**
+   * ⭐ **v2.6** —— 所属行业（后端 `sector`）。
+   */
+  sector?: string;
 }
 
 /** 原型 `.mk` 的市场徽标配色（`index.html` L116-117） */
@@ -82,6 +105,35 @@ const MK_COLOR: Record<ProtoPlace['m'], string> = {
   HK: '#E5484D',
   US: '#3E7BF2',
   CN: '#F0912C',
+};
+
+/** ⭐ **v2.6：申购状态** —— `GET /config/placements/my` 的 `status` 枚举 */
+const MY_TABS: { label: string; value: 'all' | 'pending' | 'approved' | 'rejected' }[] = [
+  { label: '全部', value: 'all' },
+  { label: '待审核', value: 'pending' },
+  { label: '已通过', value: 'approved' },
+  { label: '已拒绝', value: 'rejected' },
+];
+
+/**
+ * 申购状态 → 文案 / 配色。
+ *
+ * ⚠️ **2026-11-12 实测** —— 后端 `status` 是**数字**：
+ *   `0` 待审核 / `1` 已通过 / `2` 已拒绝；
+ *   同时也返回本地化文案 `statusName`（「待审核」）。
+ * ⇒ 优先用 `statusName`，其次按数字映射，最后才是字符串枚举兜底。
+ */
+const MY_STATUS: Record<string, { text: string; color: string }> = {
+  pending: { text: '待审核', color: '#E8A33A' },
+  approved: { text: '已通过', color: '#2E9E5B' },
+  rejected: { text: '已拒绝', color: '#E5484D' },
+};
+
+/** 数字状态 → 键 */
+const MY_STATUS_NUM: Record<number, keyof typeof MY_STATUS> = {
+  0: 'pending',
+  1: 'approved',
+  2: 'rejected',
 };
 
 export function StrategicPlacementScreen() {
@@ -135,8 +187,40 @@ export function StrategicPlacementScreen() {
       c: p.code,
       /** 后端「已认购」标记 */
       on: p.subscribed,
+      /** ⭐ v2.6 字段 */
+      placeShares: p.placeShares,
+      subLimit: p.subLimit,
+      lockMonths: p.lockMonths,
+      sector: p.sector,
     }));
   }, [remotePlaces]);
+
+  /**
+   * ⭐ **v2.6：我的配售申购**（`GET /config/placements/my`）
+   *
+   * ⚠️ **2026-11-12 新增** —— v2.6 新接口，之前前端**完全没接**
+   * ⇒ 用户看不到自己的申购状态。
+   */
+  const [myTab, setMyTab] = useState<'all' | 'pending' | 'approved' | 'rejected'>('all');
+  const [mySubs, setMySubs] = useState<ApiPlacementSub[]>([]);
+  const [myStats, setMyStats] = useState<ApiPlacementMine['stats'] | null>(null);
+
+  const loadMyPlacements = useCallback(() => {
+    if (isAuditMode()) return;
+    api.content.fetchMyPlacements(myTab).then(
+      (r) => {
+        setMySubs(r?.list ?? []);
+        setMyStats(r?.stats ?? null);
+      },
+      () => {
+        /* 未登录 / 网络失败 —— 保持空态 */
+      },
+    );
+  }, [myTab]);
+
+  useEffect(() => {
+    loadMyPlacements();
+  }, [loadMyPlacements]);
 
   /**
    * 二次确认弹窗状态（用户需求 10）：
@@ -145,10 +229,37 @@ export function StrategicPlacementScreen() {
    */
   const [confirm, setConfirm] = useState<{ index: number; cancel: boolean } | null>(null);
 
+  /**
+   * ⭐ **v2.6：认购数量弹层** —— `subLimit > 1` 的标的需用户输入认购股数
+   * （`POST /config/placements/{code}/subscribe` 的 `shares` 参数）。
+   */
+  const [sharesSheet, setSharesSheet] = useState<{
+    index: number;
+    value: string;
+  } | null>(null);
+  /**
+   * ⭐ **v2.6：已确认的认购数量** —— 弹层关闭后仍需在 `applyToggle` 里使用
+   * ⇒ 单独存一份（不放在 `sharesSheet` 里，避免关弹层时丢值）。
+   */
+  const [confirmShares, setConfirmShares] = useState<number | undefined>(undefined);
+
   const on = useMemo(() => new Set(subscribed), [subscribed]);
 
   /** 点击「认购 / 已认购 · 点击取消」 → 先弹确认框 */
   const requestToggle = (index: number, isCancel: boolean) => {
+    const target = places[index];
+    /**
+     * ⭐ **v2.6** —— `subLimit > 1` ⇒ 先让用户输入认购股数，
+     * 再走确认弹层（后端实测：不传 `shares` 时按 `placeShares` 默认认购）。
+     */
+    if (!isCancel && target?.subLimit && target.subLimit > 1) {
+      setSharesSheet({
+        index,
+        value: String(target.placeShares ?? ''),
+      });
+      return;
+    }
+    setConfirmShares(undefined);
     setConfirm({ index, cancel: isCancel });
   };
 
@@ -157,6 +268,8 @@ export function StrategicPlacementScreen() {
    *
    * ⚠️ **后端接入** —— 认购 / 取消认购同步到后端
    *   （`POST /config/placements/{code}/subscribe` / `.../unsubscribe`）。
+   *
+   * ⭐ **v2.6** —— 认购时带 `shares`（用户在数量弹层里输入的股数）。
    */
   const applyToggle = async () => {
     if (!confirm) return;
@@ -170,7 +283,7 @@ export function StrategicPlacementScreen() {
         if (cancel) {
           await api.content.unsubscribePlacement(target.c);
         } else {
-          await api.content.subscribePlacement(target.c);
+          await api.content.subscribePlacement(target.c, confirmShares);
         }
       } catch (e) {
         const msg = e instanceof api.ApiError ? e.message : '操作失败，请稍后重试';
@@ -183,6 +296,8 @@ export function StrategicPlacementScreen() {
       cancel ? s.filter((v) => v !== index) : s.includes(index) ? s : [...s, index],
     );
     showToast(cancel ? '已取消认购' : '认购成功');
+    /** 刷新「我的配售申购」列表 */
+    void loadMyPlacements();
   };
 
   return (
@@ -273,9 +388,115 @@ export function StrategicPlacementScreen() {
                 ghost={active}
                 onPress={() => requestToggle(i, active)}
               />
+
+              {/* ⭐ **v2.6 新字段**：锁定期 / 行业 / 可认购次数 */}
+              {x.lockMonths || x.sector || x.subLimit ? (
+                <Text
+                  style={[
+                    st.metaLine,
+                    { color: colors.t3, fontSize: 11 * fontScale },
+                  ]}
+                >
+                  {[
+                    x.sector ? `行业 ${x.sector}` : '',
+                    x.lockMonths ? `锁定期 ${x.lockMonths} 个月` : '',
+                    x.subLimit && x.subLimit > 1 ? `最多可认购 ${x.subLimit} 次` : '',
+                  ]
+                    .filter(Boolean)
+                    .join(' · ')}
+                </Text>
+              ) : null}
             </FCard>
           );
         })}
+
+        {/* ---------------- ⭐ v2.6：我的配售申购 ---------------- */}
+        {/**
+         * ⭐ **v2.6 新增** —— `GET /config/placements/my`
+         * （支持 `all` / `pending` / `approved` / `rejected` 过滤 + 统计）。
+         * 之前前端**完全没接**这个接口 ⇒ 用户看不到自己的申购状态。
+         */}
+        <View style={st.mySection}>
+          <Text style={[st.myTitle, { color: colors.t1, fontSize: 15 * fontScale }]}>
+            我的配售申购
+          </Text>
+
+          <SegRow
+            options={MY_TABS.map((t) => ({ label: t.label, value: t.value }))}
+            value={myTab}
+            onChange={setMyTab}
+          />
+
+          {myStats ? (
+            <View style={[st.myStats, { borderTopColor: colors.line }]}>
+              {(
+                [
+                  { label: '总申购', value: myStats.totalCount },
+                  { label: '待审核', value: myStats.pendingCount },
+                  { label: '已通过', value: myStats.approvedCount },
+                  { label: '已拒绝', value: myStats.rejectedCount },
+                ] as const
+              ).map((s) => (
+                <View key={s.label} style={st.myStatItem}>
+                  <Text style={[st.myStatLabel, { color: colors.t3, fontSize: 11 * fontScale }]}>
+                    {s.label}
+                  </Text>
+                  <Text style={[st.myStatValue, { color: colors.t1, fontSize: 16 * fontScale }]}>
+                    {s.value}
+                  </Text>
+                </View>
+              ))}
+            </View>
+          ) : null}
+
+          {mySubs.length === 0 ? (
+            <View style={st.myEmpty}>
+              <Text style={{ color: colors.t3, fontSize: 13 * fontScale }}>暂无配售申购记录</Text>
+            </View>
+          ) : (
+            mySubs.map((s, i) => {
+              /**
+               * ⚠️ **2026-11-12 修复** —— 后端 `status` 是**数字**（0/1/2），
+               *   原实现按字符串 `'pending'` 查表 ⇒ **永远命中兜底**（显示原始数字）。
+               *   ⇒ 现在：① 数字 → 枚举；② 字符串 → 枚举；③ 都没有则用后端的 `statusName`。
+               */
+              const stKey =
+                typeof s.status === 'number'
+                  ? MY_STATUS_NUM[s.status]
+                  : MY_STATUS[String(s.status ?? '').toLowerCase()]
+                    ? (String(s.status).toLowerCase() as keyof typeof MY_STATUS)
+                    : undefined;
+              const stt = stKey
+                ? MY_STATUS[stKey]
+                : {
+                    text: s.statusName ?? (s.status != null ? String(s.status) : '—'),
+                    color: '#A3ABBA',
+                  };
+              return (
+                <View
+                  key={`${s.code}-${i}`}
+                  style={[st.myRow, { borderTopColor: colors.line }]}
+                >
+                  <View style={{ flex: 1, minWidth: 0 }}>
+                    <Text style={[st.myName, { color: colors.t1, fontSize: 13.5 * fontScale }]}>
+                      {s.name ?? s.code}
+                    </Text>
+                    <Text style={[st.mySub, { color: colors.t3, fontSize: 11 * fontScale }]}>
+                      {s.subCode ? `${s.subCode} · ` : ''}
+                      {s.shares ? `${s.shares.toLocaleString('en-US')} 股` : ''}
+                      {s.amount ? ` · ${fmtMoney(s.amount)}` : ''}
+                      {s.subCount && s.subCount > 1 ? ` · 第 ${s.subCount} 次` : ''}
+                      {s.lockMonths ? ` · 锁定期 ${s.lockMonths} 个月` : ''}
+                    </Text>
+                  </View>
+                  <Text style={[st.myStatus, { color: stt.color, fontSize: 11.5 * fontScale }]}>
+                    {stt.text}
+                  </Text>
+                </View>
+              );
+            })
+          )}
+        </View>
       </ScrollView>
 
       {/* 用户需求 10：认购 / 取消认购 二次确认弹窗 */}
@@ -289,6 +510,54 @@ export function StrategicPlacementScreen() {
         }}
         onCancel={() => setConfirm(null)}
       />
+
+      {/* ---------------- ⭐ v2.6：认购数量弹层 ---------------- */}
+      {/**
+       * ⭐ **v2.6** —— `subLimit > 1` 的标的可**分多次认购**
+       * ⇒ 认购时需用户输入股数（后端 `POST .../subscribe` 的 `shares` 参数）。
+       */}
+      {sharesSheet ? (
+        <Sheet
+          visible
+          onClose={() => setSharesSheet(null)}
+          title={`认购 ${places[sharesSheet.index]?.n ?? ''}`}
+        >
+          <Text style={[st.sheetSub, { color: colors.t3, fontSize: 13 * fontScale }]}>
+            发行价格 {places[sharesSheet.index]?.p} · 每次最多认购{' '}
+            {places[sharesSheet.index]?.placeShares?.toLocaleString('en-US') ?? '—'} 股
+            {places[sharesSheet.index]?.lockMonths
+              ? ` · 锁定期 ${places[sharesSheet.index]?.lockMonths} 个月`
+              : ''}
+          </Text>
+
+          <FieldLabel>认购数量（股）</FieldLabel>
+          <AmountInput
+            value={sharesSheet.value}
+            onChangeText={(v) =>
+              setSharesSheet((s) => (s ? { ...s, value: v.replace(/[^\d]/g, '') } : s))
+            }
+            placeholder="请输入认购股数"
+            marginTop={4}
+          />
+
+          <View style={{ height: 16 }} />
+          <GradientButton
+            label="下一步"
+            onPress={() => {
+              const idx = sharesSheet.index;
+              const n = Number(sharesSheet.value) || 0;
+              if (n <= 0) {
+                showToast('请输入认购数量');
+                return;
+              }
+              /** 先存下股数（弹层关闭后 `applyToggle` 还要用） */
+              setConfirmShares(n);
+              setSharesSheet(null);
+              setConfirm({ index: idx, cancel: false });
+            }}
+          />
+        </Sheet>
+      ) : null}
     </View>
   );
 }
@@ -299,6 +568,38 @@ const st = StyleSheet.create({
 
   /** ⚠️ 2026-11-12：后端无配售数据时的诚实空状态 */
   empty: { alignItems: 'center', paddingVertical: 40 },
+
+  /* ---------------- ⭐ v2.6 ---------------- */
+  /** 卡片底部的 v2.6 元信息行（行业 / 锁定期 / 可认购次数） */
+  metaLine: { marginTop: 8 },
+  /** 「我的配售申购」区块 */
+  mySection: { paddingHorizontal: 12, paddingTop: 18 },
+  myTitle: { fontWeight: '700', marginBottom: 10 },
+  /** 统计行 */
+  myStats: {
+    flexDirection: 'row',
+    marginTop: 12,
+    paddingTop: 12,
+    borderTopWidth: StyleSheet.hairlineWidth,
+  },
+  myStatItem: { flex: 1 },
+  myStatLabel: { marginBottom: 2 },
+  myStatValue: { fontWeight: '700' },
+  /** 申购记录行 */
+  myRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    paddingVertical: 12,
+    borderTopWidth: StyleSheet.hairlineWidth,
+  },
+  myName: { fontWeight: '500' },
+  mySub: { marginTop: 2 },
+  myStatus: { fontWeight: '600' },
+  /** 空态 */
+  myEmpty: { alignItems: 'center', paddingVertical: 28 },
+  /** 认购数量弹层副标题 */
+  sheetSub: { marginBottom: 14 },
 
   /* ---------------- `.ih` ---------------- */
   /** `.ih{display:flex;align-items:center;gap:6px}` */

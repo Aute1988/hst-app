@@ -18,6 +18,7 @@ import type {
   ApiMarginTargets,
   ApiNewsItem,
   ApiPlacement,
+  ApiPlacementMine,
   ApiShortPool,
   ApiAppInfo,
 } from './types';
@@ -199,12 +200,34 @@ export async function fetchPlacements(): Promise<ApiPlacement[]> {
   return data?.list ?? [];
 }
 
-export function subscribePlacement(code: string) {
-  return post(`/config/placements/${encodeURIComponent(code)}/subscribe`);
+/**
+ * 认购配售（`POST /config/placements/{pcode}/subscribe`）。
+ *
+ * ⚠️ **v2.6 新增 `shares` 参数** —— 后端实测：
+ *   - 不传 `shares` → 默认认购 `placeShares`（实测 90002 返回 `shares:200000`）
+ *   - 传 `shares: 200000` → 按传入股数认购
+ *   `subLimit > 1` 的标的**可以分多次认购**（实测第二次返回 `subCount:2`），
+ *   ⇒ 前端需要把「认购数量」暴露给用户。
+ */
+export function subscribePlacement(code: string, shares?: number) {
+  return post(`/config/placements/${encodeURIComponent(code)}/subscribe`, {
+    ...(shares && shares > 0 ? { shares } : {}),
+  });
 }
 
 export function unsubscribePlacement(code: string) {
   return post(`/config/placements/${encodeURIComponent(code)}/unsubscribe`);
+}
+
+/**
+ * ⭐ **v2.6：我的配售申购**（`GET /config/placements/my`）
+ *
+ * @param status `all` / `pending` / `approved` / `rejected`
+ */
+export function fetchMyPlacements(
+  status: 'all' | 'pending' | 'approved' | 'rejected' = 'all',
+): Promise<ApiPlacementMine> {
+  return get<ApiPlacementMine>('/config/placements/my', { query: { status } });
 }
 
 export function fetchIpoList(): Promise<ApiIpoList> {

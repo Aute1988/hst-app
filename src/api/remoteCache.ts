@@ -29,7 +29,7 @@
  *    后端没有 ⇒ 页面显示 `--`（诚实空状态）。
  */
 import { QUOTES, ALL_QUOTES } from '../data/quotes';
-import { WALLET, HOLDINGS, FXR, bumpFundsVersion } from '../data/funds';
+import { WALLET, WALLET_USDT, HOLDINGS, FXR, bumpFundsVersion } from '../data/funds';
 import {
   registerBackendQuote,
   hasBackendCodes,
@@ -179,8 +179,14 @@ export function overriddenCount(): number {
 /**
  * 写入后端钱包余额。
  *
- * ⚠️ 后端 `wallets[].currency` 含 `USDT`，而原型 `WALLET` 只有 3 个币种
- *    （`USDT` 复用 USD 钱包，见 `WALLET_CUR`）⇒ **USDT 余额不写入**。
+ * ⚠️ **2026-11-12 修复（P0）** —— 原实现写的是 `WALLET[cur] = w.total`
+ *    （总额）⇒ **冻结中的资金也能被拿去下单**（后端会返 `42201 可用资金不足`）。
+ *    ⇒ 现在写入 **`available`**（可用余额），与「可用资金」口径一致。
+ *
+ * ⚠️ **USDT 余额** —— 后端 `wallets[]` 里有独立的 USDT 钱包，
+ *    而前端 `WALLET` 只有 3 个币种 ⇒ 原实现 `if (!(cur in WALLET)) continue;`
+ *    直接把 USDT 余额**丢弃**（提现 / 兑换页显示 USDT 可用 0）。
+ *    ⇒ 现在 USDT 单独存到 `WALLET_USDT`（不混入 USD，避免与真 USD 余额混淆）。
  */
 export function applyRemoteWallet(wallets: {
   currency: string;
@@ -188,11 +194,21 @@ export function applyRemoteWallet(wallets: {
   available: number;
   frozen: number;
 }[]): void {
+  /** 先全部归零 —— 后端少返回某个币种时，前端不能残留上一次的旧值 */
+  WALLET.CNY = 0;
+  WALLET.HKD = 0;
+  WALLET.USD = 0;
+  WALLET_USDT.v = 0;
+
   for (const w of wallets) {
-    const cur = w.currency as keyof typeof WALLET;
-    if (!(cur in WALLET)) continue;
-    // 用「总额」覆盖（原型 `WAL()` 存的就是总额）
-    WALLET[cur] = w.total;
+    const cur = String(w.currency ?? '').toUpperCase();
+    const avail = Number.isFinite(w.available) ? w.available : 0;
+    if (cur === 'USDT') {
+      WALLET_USDT.v = avail;
+      continue;
+    }
+    if (cur !== 'CNY' && cur !== 'HKD' && cur !== 'USD') continue;
+    WALLET[cur] = avail;
   }
   /**
    * ⚠️ **资金版本号** —— 通知订阅页面重算（钱包 / 持仓 / 汇率）。
@@ -240,9 +256,21 @@ export function applyRemotePositions(
 /**
  * 写入后端汇率。
  *
- * ⚠️ 后端 `base=CNY`，`rates` 是 `CNY→X`；
- *    原型 `FXR` 是 `X→CNY`（`FXR.HKD=1` 表示 1 HKD = 1 CNY）——
- *    两者方向**相反**，需取倒数。
+ * ⚠️ 后端 `base=CNY`，`rates` 是 `CNY→X`（`rate` = 1 单位 CNY 可兑换的 X 数量）；
+ *    前端 `FXR` 的口径是 **1 单位 X = ? 单位 CNY**（`FXR.HKD = 0.9259` 表示 1 HKD ≈ 0.9259 CNY）
+ *    —— 两者方向**相反**，需取倒数。
+ *
+ * ⚠️ **2026-11-12 修复（P0）** —— 原实现写的是
+ *    `if (FXR.HKD) FXR.CNY = FXR.HKD;`
+ *    ⇒ `FXR.CNY` 被赋成 `0.925926`（HKD 的值），
+ *    而本表是 **CNY 基准** ⇒ `FXR.CNY` 必须恒为 `1`。
+ *
+ *    错误后果（实测后端 rate：CNY→HKD 1.08 / CNY→USD 0.1285）：
+ *      fxRate('CNY','HKD') = 0.9259/0.9259 = **1.0**   （应为 1.08，偏差 −7.4%）
+ *      fxRate('CNY','USD') = 0.9259/7.7821 = **0.11898**（应为 0.1285，偏差 −7.4%）
+ *      walletTotal('CNY') 把 HKD 也乘 `FXR.CNY` ⇒ **HKD 持仓被高估 ~8%**。
+ *
+ * ⇒ 现在：`FXR.CNY` 恒为 `1`，其余币种按后端 rate 取倒数写入。
  */
 export function applyRemoteRates(
   rates: { from: string; to: string; rate: number }[],
@@ -255,8 +283,8 @@ export function applyRemoteRates(
     else if (r.to === 'USD') FXR.USD = v;
     else if (r.to === 'USDT') FXR.USDT = v;
   }
-  // 原型 `FXR.CNY = 1.08`（1 CNY = 1.08 HKD）⇒ 保持 CNY↔HKD 的原型关系
-  if (FXR.HKD) FXR.CNY = FXR.HKD;
+  /** ⚠️ 本表是 **CNY 基准** ⇒ CNY 自身恒为 1（绝不能写成 `FXR.HKD`） */
+  FXR.CNY = 1;
   bumpFundsVersion();
 }
 

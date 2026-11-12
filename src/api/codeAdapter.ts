@@ -260,8 +260,17 @@ function guessBack(frontCode: string, market?: MarketKey): string {
   /**
    * ⚠️ **美股** —— 后端只认 **`gb_` 前缀**（2026-11-12 实测）：
    *   `gb_aapl` → 有数据；`usAAPL` / `AAPL` → `40400 无数据`。
+   *
+   * ⚠️ **2026-11-12 修复（P0）** —— 后端返回的**规范格式是全小写** `gb_aapl`
+   *   （实测 `/market/quotes?market=US` 返回的就是 `gb_aapl` / `gb_msft` …）。
+   *   原实现返回**大写** `gb_AAPL` ⇒
+   *     · HTTP 接口容忍大小写（`/market/quotes?codes=gb_AAPL` 有数据），所以没暴露；
+   *     · 但 **Socket `/user/sub` 严格区分大小写** ⇒
+   *       实测 `gb_aapl` → `subscribed:true`；`gb_AAPL` → `invalid:["gb_AAPL"]`
+   *       ⇒ **美股行情推送全部订阅失败**。
+   *   ⇒ 这里统一输出**小写**，与后端规范格式一致。
    */
-  if (/^[A-Z][A-Z.\-]{0,9}$/i.test(frontCode)) return `gb_${frontCode.toUpperCase()}`;
+  if (/^[A-Z][A-Z.\-]{0,9}$/i.test(frontCode)) return `gb_${frontCode.toLowerCase()}`;
 
   return frontCode;
 }

@@ -382,6 +382,8 @@ export interface ApiOption {
   price: number;
   changePct: number;
   volume: number;
+  /** ⚠️ **2026-11-12 实测后端返回**（原类型里漏了） */
+  openInterest: number;
   iv: number;
 }
 
@@ -490,16 +492,38 @@ export interface ApiPositions {
   positions: ApiPosition[];
 }
 
-/** ⚠️ 后端字段是 `channels`（文档写 `list`） */
+/**
+ * ⚠️ 后端字段是 `channels`（文档写 `list`）
+ *
+ * ⚠️ **2026-11-12 实测后端返回**：
+ * ```json
+ * { "id": 1, "label": "银行转账（港元 HKD）", "bank": "中国银行（香港）",
+ *   "accountName": "华盛证券有限公司", "swift": "BKHKHKHH",
+ *   "supportedCurrencies": ["HKD"], "arrivalTime": "1~2 个工作日",
+ *   "accountNo": "012-345-678900-012-8800000012" }
+ * ```
+ *   - `id` 是**数字**（不是字符串）
+ *   - `arrivalTime`（不是 `arrival`）
+ *   - `supportedCurrencies` 是**数组**（后端会忽略 `currency` 查询参数
+ *     ⇒ 前端需自己按这个字段过滤）
+ *   - `accountNo` 是**完整账号**（原型的 `accountPrefix` 拼接逻辑已废弃）
+ */
 export interface ApiDepositChannel {
-  id: string;
+  id: string | number;
   label: string;
   bank: string;
   accountName: string;
-  accountPrefix: string;
+  /** ⚠️ 后端实测**不返回**此字段（保留兼容） */
+  accountPrefix?: string;
+  /** ⚠️ **完整收款账号** */
   accountNo: string;
   swift: string;
-  arrival: string;
+  /** ⚠️ 后端字段名是 **`arrivalTime`** */
+  arrivalTime?: string;
+  /** ⚠️ 旧字段名（兼容） */
+  arrival?: string;
+  /** ⚠️ 后端字段（数组） */
+  supportedCurrencies?: string[];
   currency?: string;
   min?: number;
 }
@@ -847,16 +871,131 @@ export interface ApiShortPool {
   list: { code: string; name: string; lendQty: number; fee: number }[];
 }
 
+/**
+ * ⚠️ **2026-11-12 实测后端返回**（`GET /config/placements`）：
+ * ```json
+ * { "code": "90001", "name": "星海智能 基石配售", "market": "HK",
+ *   "subCode": "920001", "price": 32.8, "winRate": 12.5,
+ *   "total": "5,000万股", "totalShares": 50000000,
+ *   "onlineShares": 12000000, "placeShares": 100000,
+ *   "sector": "半导体", "industryPe": 45.32, "lockMonths": 12,
+ *   "subLimit": 1, "progress": 72, "deadline": "10-28", "subscribed": false }
+ * ```
+ *
+ * ⚠️ **v2.6 新增字段**（原类型里全缺）：`subCode` / `totalShares` /
+ *   `onlineShares` / `placeShares` / `sector` / `industryPe` /
+ *   `lockMonths` / `subLimit`。
+ *   其中 `subLimit > 1` 表示该标的可**分多次认购**（认购时需传 `shares`）。
+ */
+/**
+ * ⭐ **v2.6：行情订阅结果**（`POST /user/sub`）
+ *
+ * 实测后端返回：
+ * ```json
+ * { "action": "sub", "list": [{ "code": "600519", "type": "sina", "subscribed": true }],
+ *   "invalid": [] }
+ * ```
+ */
+export interface ApiQuoteSubResult {
+  action: 'sub' | 'unsub';
+  list: { code: string; type: string; subscribed: boolean }[];
+  /** 后端无法识别的代码 */
+  invalid: string[];
+}
+
 export interface ApiPlacement {
   code: string;
   name: string;
   market: string;
+  /** ⭐ v2.6：子代码（申购代码） */
+  subCode?: string;
   price: number;
   winRate: number;
+  /** 发行总数（文本，如「5,000万股」） */
   total: string;
+  /** ⭐ v2.6：发行总数（股） */
+  totalShares?: number;
+  /** ⭐ v2.6：网上发行数量（股） */
+  onlineShares?: number;
+  /** ⭐ v2.6：每次允许认购数量（股） */
+  placeShares?: number;
+  /** ⭐ v2.6：所属行业 */
+  sector?: string;
+  /** ⭐ v2.6：行业市盈率 */
+  industryPe?: number;
+  /** ⭐ v2.6：锁定期（月） */
+  lockMonths?: number;
+  /** ⭐ v2.6：可认购次数上限（>1 ⇒ 需传 `shares`） */
+  subLimit?: number;
   progress: number;
   deadline: string;
   subscribed: boolean;
+}
+
+/**
+ * ⭐ **v2.6：我的配售申购**（`GET /config/placements/my`）
+ *
+ * 实测后端返回：
+ * ```json
+ * { "list": [], "stats": { "totalCount": 0, "pendingCount": 0,
+ *   "approvedCount": 0, "rejectedCount": 0,
+ *   "totalShares": 0, "totalAmount": 0, "lockedShares": 0 } }
+ * ```
+ */
+export interface ApiPlacementMine {
+  list: ApiPlacementSub[];
+  stats: {
+    totalCount: number;
+    pendingCount: number;
+    approvedCount: number;
+    rejectedCount: number;
+    totalShares: number;
+    totalAmount: number;
+    lockedShares: number;
+  };
+}
+
+/** ⭐ **v2.6**：单条配售申购记录 *
+ *
+ * ⚠️ **2026-11-12 实测** —— 后端返回的是：
+ * ```json
+ * { "id": 8, "code": "90002", "subCode": "", "name": "云图数据 锚定配售",
+ *   "market": "", "sector": "", "price": 15.6, "industryPe": 0,
+ *   "shares": 400000, "amount": 6240000, "subCount": 2,
+ *   "status": 0, "statusName": "待审核", "auditRemark": "",
+ *   "lockMonths": 6, "subscribedAt": 2026, "auditAt": 2026 }
+ * ```
+ * ⇒ `status` 是**数字**（0=待审核 / 1=已通过 / 2=已拒绝），**不是**字符串！
+ *   （前端原按 `'pending' | 'approved' | 'rejected'` 处理 ⇒ 永远落到兜底文案）
+ * ⇒ 另外 `subscribedAt` / `auditAt` 后端给的是**年份**（2026），不是时间戳。
+ */
+export interface ApiPlacementSub {
+  id?: string | number;
+  code: string;
+  name?: string;
+  market?: string;
+  subCode?: string;
+  price?: number;
+  /** 认购数量（股） */
+  shares?: number;
+  /** 认购金额 */
+  amount?: number;
+  /** 已认购次数 */
+  subCount?: number;
+  /**
+   * ⚠️ **数字状态** —— `0` 待审核 / `1` 已通过 / `2` 已拒绝。
+   * （兼容后端未来改成字符串，故联合类型。）
+   */
+  status?: number | string;
+  /** 后端已本地化的状态文案（如「待审核」） */
+  statusName?: string;
+  /** 审核备注 */
+  auditRemark?: string;
+  /** 认购时间（后端返回**年份**，非时间戳） */
+  subscribedAt?: number | string;
+  /** 审核时间（后端返回**年份**，非时间戳） */
+  auditAt?: number | string;
+  lockMonths?: number;
 }
 
 export interface ApiIpoItem {

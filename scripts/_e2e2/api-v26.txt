@@ -1,0 +1,112 @@
+ 
+ 
+ 
+ 
+ 
+ 华盛通 App v2.3 接口测试工具 
+ 
+ 
+ 
+ 
+ 
+ 华盛通 App v2.6 接口测试工具（共 - 项 · 参数与控制器 input 对齐） 
+
+ 
+ 基础参数（改动即全局生效，自动保存到本机） 
+ 
+ URL 地址（API 根） 
+ 用户名（邮箱） 
+ 登录密码 
+ 新登录密码（改密类接口用） 
+ 资金密码 
+ 机构码（点 1.0 自动领取，须为未绑定码） 
+ Token 
+ 股票代码（纯码/缩写/内部码均可） 
+ 币种 
+ 
+ 
+ 一键登录取 Token 
+ 清空 Token 
+ 　占位符：参数值里的 {email} {password} {newPassword} {fundPassword} {org} {token} {code} {currency} 会随基础参数联动；手改过的输入框不再被覆盖（刷新该框前先清空恢复联动）。修改/重置登录密码会让其他端下线，改完记得把「登录密码」同步成新值再一键登录。 
+ 
+ 
+
+ 
+ 展开全部 
+ 折叠全部 
+ 
+ 点击模块标题可折叠/展开，状态自动记忆 
+ 
+
+ 
+ ⭐ Socket 连接测试（协议对齐 socket.js 与 服务端 part\socket\SocketEvent） 
+ 🔌 展开 Socket 面板 
+ 联通（开=接口全走 socket，关=走 http）
+ 
+ 关(接口走http) 
+ 
+ 未连接 
+ 展开后右侧即 Socket 模块，左侧接口自动压缩；上传接口与关闭时走 http。 
+ 
+
+ 
+ 
+
+ 
+ 
+ Socket 模块 
+ 未连接 
+ × 
+ 
+ 
+ 
+ WS 地址（含应用路径，收K线推送须为 /api） 
+ Token（留空则取全局 Token） 
+ 发送 actions（路由 /xxx，或内置 sub/unsub/ping/bindUser） 
+ 请求方式（路由用；内置动作忽略） GET POST PUT DELETE 
+ 
+ 
+ 连接 
+ 断开 
+ 组装并发送 
+ 订阅推送组(api) 
+ 
+ 
+ data 载荷录入方式： 
+ 键值对（可增删） 
+ JSON 文本域 
+ 值支持 {code} {token} 占位联动；系统自动注入 token、linkId。 
+ 
+ 
+ + 添加一项 
+ 
+ 
+ 
+ 
+ 发送报文预览 
+
+ 
+
+ 
+ linkId： - 
+ user_id： - 
+ 
+ 当前发送报文 （尚未发送） 
+ 
+ 面板显示最近
+ 
+ 30 50 100 200 
+ 条
+ 
+ 导出JSON 
+ 清空 
+ 共 0 条 
+ 
+ 全部历史存于 JS 变量 window.s_history （控制台可查），面板仅为性能只渲染最近若干条。 
+ 
+ 
+ 
+ 
+
+ 
+ 

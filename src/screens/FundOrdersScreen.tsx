@@ -23,7 +23,7 @@ import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { useTheme } from '../theme/ThemeContext';
 import { cardShadowCss } from '../theme/shadows';
 import { NavBar } from '../components/ui';
-import type { DepositOrderItem, WithdrawOrderItem } from '../store/useAppStore';import { fmtMoney } from '../utils/format';
+import type { DepositOrderItem, WithdrawOrderItem } from '../store/useAppStore';import { fmtMoney, toMs } from '../utils/format';
 import { isAuditMode } from '../utils/audit';
 import * as api from '../api';
 import type {
@@ -89,7 +89,11 @@ function mapDepositStatus(raw: string): DepositOrderItem['status'] {
 
 /** 格式化时间：MM-DD HH:mm */
 function fmtTime(ts: number): string {
-  const d = new Date(ts);
+  /** ⚠️ 后端返回**秒级**时间戳 ⇒ 需归一到毫秒，否则显示 1970 年 */
+  const __ms = toMs(ts);
+  /** ⚠️ 后端时间戳异常（年份×1000 / 纯年份）⇒ 显示 `--` 而不是 1970 年 */
+  if (!__ms) return '--';
+  const d = new Date(__ms);
   const p = (n: number) => String(n).padStart(2, '0');
   return `${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
 }

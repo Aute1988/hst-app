@@ -46,7 +46,6 @@ export function DepositScreen() {
   const insets = useSafeAreaInsets();
   const { colors, fontScale } = useTheme();
   const { showToast } = useToast();
-  const user = useAppStore((s) => s.user);
   /** ⚠️ 用户需求 1：提交充值时生成充值订单 */
   const addDepositOrder = useAppStore((s) => s.addDepositOrder);
 
@@ -126,16 +125,39 @@ export function DepositScreen() {
    *    **不再回退静态 4 通道**（静态通道里是**原型虚构的银行账号**，
    *    用户照着转账会把钱打进不存在的账户 ⇒ 严重资金风险）。
    * ⇒ 后端为空 ⇒ 显示「暂无可用收款通道」，不展示任何账号。
+   *
+   * ⚠️ **2026-11-12 修复（P0）** —— 后端实测返回：
+   * ```json
+   * { "id": 1, "label": "银行转账（港元 HKD）", "bank": "中国银行（香港）",
+   *   "accountName": "华盛证券有限公司", "swift": "BKHKHKHH",
+   *   "supportedCurrencies": ["HKD"], "arrivalTime": "1~2 个工作日",
+   *   "accountNo": "012-345-678900-012-8800000012" }
+   * ```
+   *   ① `accountNo` 已是**完整账号** ⇒ 原实现又拼了一段 `-${org}88`
+   *      ⇒ 拼出 `012-345-678900-012-8800000012-000088`（**无效账号**，
+   *      用户照着转钱必然失败）⇒ 现在**直接显示后端账号**。
+   *   ② 到账时间字段是 **`arrivalTime`**（不是 `arrival`）
+   *      ⇒ 原实现读 `c.arrival` 恒为 `undefined` ⇒ 到账时间永远空白。
+   *   ③ 后端**忽略** `currency` 查询参数（实测返回全部 10 个通道）
+   *      ⇒ 现在按 `supportedCurrencies` 在前端过滤。
    */
-  const channels: DepositChannel[] = remoteChannels.map((c) => ({
-    id: c.id,
-    label: c.label,
-    bank: c.bank,
-    accountName: c.accountName,
-    accountPrefix: c.accountPrefix || c.accountNo,
-    swift: c.swift,
-    arrival: c.arrival,
-  }));
+  const channels: DepositChannel[] = remoteChannels
+    .filter((c) => {
+      const list = c.supportedCurrencies;
+      /** 后端没给 `supportedCurrencies` ⇒ 不过滤（保持原样） */
+      if (!list || !list.length) return true;
+      return list.includes(cur);
+    })
+    .map((c) => ({
+      id: String(c.id),
+      label: c.label,
+      bank: c.bank,
+      accountName: c.accountName,
+      /** ⚠️ 后端 `accountNo` 是**完整账号**，直接用，不再拼接 */
+      accountNo: c.accountNo || c.accountPrefix || '',
+      swift: c.swift,
+      arrival: c.arrivalTime || c.arrival || '',
+    }));
 
   const channel = useMemo(
     () => channels.find((c) => c.id === channelId) ?? channels[0],
@@ -389,17 +411,18 @@ export function DepositScreen() {
               <KeyValueRow label="收款银行" value={channel.bank} />
               <KeyValueRow label="账户名" value={channel.accountName} />
               {/**
-               * 原型：`${DP_ACC[onv('dpB')]||'012-875-0'}-${(S.org||'0000').slice(-4)}88`
-               * —— 完整账号 = 账号前缀 + `-` + 机构码后 4 位 + `88`
+               * ⚠️ **2026-11-12 修复（P0）** —— 原型这里是
+               *   `${DP_ACC[onv('dpB')]}-${(S.org||'0000').slice(-4)}88`
+               *   （账号前缀 + 机构码后 4 位 + `88`），
+               *   但**后端 `accountNo` 已经是完整账号**
+               *   （实测 `012-345-678900-012-8800000012`）
+               *   ⇒ 再拼 `-${org}88` 会得到**无效账号**，用户照着转账必然失败。
+               * ⇒ 现在**直接显示后端返回的账号**。
                *
                * ⚠️ 原型是 `<span class="num">` → letter-spacing .2px + tabular-nums，
                *    字号继承 `.kvr` 的 12.5px（**不是** 14px）。
                */}
-              <KeyValueRow
-                label="账号"
-                num
-                value={`${channel.accountPrefix}-${(user.org || '0000').slice(-4)}88`}
-              />
+              <KeyValueRow label="账号" num value={channel.accountNo} />
               <KeyValueRow label="SWIFT" num value={channel.swift} />
               <KeyValueRow label="币种" value={cur} />
               <KeyValueRow label="到账时间" value={channel.arrival} />

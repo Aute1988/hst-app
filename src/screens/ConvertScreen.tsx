@@ -25,8 +25,7 @@ import { Chip, FieldLabel, AmountInput, Note, SegRow, FCard } from '../component
 import { PrimaryButton } from '../components/hero';
 import { NUM_TEXT_STYLE } from '../theme/tokens';
 import {
-  WALLET,
-  WALLET_CUR,
+  walletAvailable,
   fxRate,
   type ExchangeCurrency,
 } from '../data/funds';
@@ -161,8 +160,8 @@ export function ConvertScreen() {
   const rate = remoteRate ?? rateMap[`${from}->${to}`] ?? fxRate(from, to);
   const amountNum = Number(amount) || 0;
   const receive = amountNum * rate;
-  /** ⚠️ USDT 复用 USD 钱包（原型 `walCur()`） */
-  const available = WALLET[WALLET_CUR(from)];
+  /** ⚠️ 后端给的是**独立的 USDT 钱包** ⇒ 不能读 `WALLET.USD` */
+  const available = walletAvailable(from);
 
   /**
    * ⚠️ **后端接入** —— 兑换记录（`GET /fund/exchanges`）。

@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useState, useSyncExternalStore } from 'react';
 import { StatusBar } from 'expo-status-bar';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
@@ -13,11 +13,104 @@ import {
   setRemoteQuoteFetcher,
   startRemotePolling,
   stopRemotePolling,
+  setLivePrices,
 } from './hooks/useLiveQuotes';
 import * as api from './api';
 import { safeQuotes } from './api/market';
 import { applyRemoteQuotes } from './api/remoteCache';
+import {
+  getBackendStockCodes,
+  subscribeUniverse,
+  getUniverseVersion,
+} from './data/backendUniverse';
+import { useAppStore } from './store/useAppStore';
 import { isAuditMode } from './utils/audit';
+
+/**
+ * ⭐ **v2.6：Socket 推送接入**（2026-11-12）
+ *
+ * ## 为什么需要
+ *
+ * v2.6 新增了 **Socket RPC**（`ws://host:2348/api`）与 `POST /user/sub`
+ * （触发后端 sina/tx 行情推送）。之前前端**完全没有接**，
+ * 只有 8 秒一次的 HTTP 轮询 ⇒ 行情更新有最多 8 秒延迟。
+ *
+ * ## 现在做什么
+ *
+ * 1. 连接 Socket（拿服务端下发的 `linkId`）；
+ * 2. 对**后端已返回的标的**调用 `POST /user/sub` 注册推送；
+ * 3. 收到推送消息时写入价格表（`setLivePrices`）。
+ *
+ * ⚠️ **降级策略** —— Socket 不可用时**自动退回 HTTP 轮询**
+ *    （轮询一直保留，两条通道并存，互为备份）。
+ */
+function SocketGate({ children }: { children: React.ReactNode }) {
+  /**
+   * ⚠️ 依赖**后端清单版本号** —— 清单是异步拉回来的，
+   *   Socket 连上时可能还一个标的都没有 ⇒ 清单就绪后要**重新订阅**。
+   */
+  const universeVersion = useSyncExternalStore(
+    subscribeUniverse,
+    getUniverseVersion,
+    getUniverseVersion,
+  );
+  /** 登录态 —— token 恢复后需要重新订阅（首次连接时 token 可能还没恢复） */
+  const logged = useAppStore((s) => s.user.logged);
+
+  useEffect(() => {
+    if (isAuditMode()) return;
+    let alive = true;
+
+    /**
+     * 推送消息 → 写入价格表。
+     *
+     * ⚠️ **2026-11-12 修复** —— 推送里的 `code` 是**后端格式**
+     *   （`gb_aapl` / `sh600519` / `00700`），而价格表用的是**前端纯代码**
+     *   （`AAPL` / `600519` / `00700`）⇒ 不转换的话**美股 / A 股推送全部写不进去**
+     *   （页面仍显示轮询的旧价）。
+     *   ⇒ 这里统一走 `toFront()` 归一化。
+     *
+     * ⚠️ 推送字段名后端不固定 ⇒ 依次尝试 `p` / `price` / `last` / `c`。
+     */
+    const offPush = api.socket.onSocketPush((m) => {
+      const d = m?.data as
+        | { code?: string; p?: number; price?: number; last?: number; c?: number }
+        | undefined;
+      if (!d?.code) return;
+      const p = d.p ?? d.price ?? d.last ?? d.c;
+      if (typeof p !== 'number' || !Number.isFinite(p)) return;
+      setLivePrices({ [api.toFront(d.code)]: p });
+    });
+
+    /** 连接建立 ⇒ 注册标的推送 */
+    const offStatus = api.socket.onSocketStatus((status) => {
+      if (status !== 'open' || !alive) return;
+      const codes = getBackendStockCodes();
+      if (!codes.length) return;
+      void api.socket.subscribeQuotePush(codes).catch(() => {});
+    });
+
+    api.socket.connectSocket();
+    return () => {
+      alive = false;
+      offPush();
+      offStatus();
+    };
+  }, []);
+
+  /**
+   * 清单就绪 / 登录态变化 ⇒ 重新订阅（补上之前漏掉的标的）。
+   */
+  useEffect(() => {
+    if (isAuditMode()) return;
+    if (!logged) return;
+    const codes = getBackendStockCodes();
+    if (!codes.length) return;
+    void api.socket.subscribeQuotePush(codes).catch(() => {});
+  }, [universeVersion, logged]);
+
+  return <>{children}</>;
+}
 
 /**
  * ⚠️ **后端接入（2026-11-12）** —— 接入**真实行情轮询**。
@@ -137,7 +230,9 @@ export default function App() {
                 <ErrorBoundary>
                   <BackendUniverseGate>
                     <LiveQuotesGate>
-                      <RootNavigator />
+                      <SocketGate>
+                        <RootNavigator />
+                      </SocketGate>
                     </LiveQuotesGate>
                   </BackendUniverseGate>
                 </ErrorBoundary>

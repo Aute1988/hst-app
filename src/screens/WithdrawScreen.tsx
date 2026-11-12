@@ -30,8 +30,7 @@ import { Chip, FieldLabel, AmountInput, KeyValueRow, FCard } from '../components
 import { ScalePressable } from '../components/press';
 import { PrimaryButton } from '../components/hero';
 import {
-  WALLET,
-  WALLET_CUR,
+  walletAvailable,
   USDT_WITHDRAW_FEE,
   USDT_WITHDRAW_MIN,
   USDT_NETWORKS,
@@ -109,8 +108,8 @@ export function WithdrawScreen() {
 
   const isUsdt = cur === 'USDT';
 
-  /** 原型 `wdAvail(c) = WAL()[walCur(c)] || 0` */
-  const available = WALLET[WALLET_CUR(cur)];
+  /** ⚠️ 后端给的是**独立的 USDT 钱包** ⇒ 不能读 `WALLET.USD` */
+  const available = walletAvailable(cur);
 
   /**
    * 原型 `defCard()` —— 默认银行卡（无卡时为空对象）

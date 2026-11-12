@@ -131,10 +131,18 @@ export function OptionBoardScreen() {
           <TblHead cols={COLS} />
           {rows.map((it) => {
             const c = it.changePct >= 0 ? up : down;
+            /**
+             * ⚠️ **2026-11-12 修复** —— 原型「未平仓量」Tab 的显示值是 `x.v*1.6`，
+             *   那是**原型演示数据**的换算；后端已直接给 `openInterest` 字段
+             *   （实测 `{volume:18.5, openInterest:12}`）⇒ 应显示 `openInterest`。
+             *   原实现读 `it.volume * 1.6` ⇒ 「未平仓量」Tab 显示的是**成交量**。
+             */
             const last =
               sort === '隐含波动率'
                 ? `${it.iv.toFixed(1)}%`
-                : `${(sort === '成交量' ? it.volume : it.volume * 1.6).toFixed(1)}万`;
+                : sort === '成交量'
+                  ? `${it.volume.toFixed(1)}万`
+                  : `${it.openInterest.toFixed(1)}万`;
             return (
               <TblRow
                 key={it.name}

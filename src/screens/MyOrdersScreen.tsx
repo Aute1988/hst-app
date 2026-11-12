@@ -48,7 +48,7 @@ import {
 } from '../store/useAppStore';
 import { useRemoteOrders } from '../hooks/useRemoteData';
 import * as api from '../api';
-import { fx, fmtMoney } from '../utils/format';
+import { fx, fmtMoney, toMs } from '../utils/format';
 import type { RootStackParamList } from '../navigation/routes';
 
 type Nav = NativeStackNavigationProp<RootStackParamList>;
@@ -495,14 +495,22 @@ export function MyOrdersScreen() {
 
 /** 原型 `hms(ts)` —— HH:MM:SS */
 function hms(ts: number): string {
-  const d = new Date(ts);
+  /** ⚠️ 后端返回**秒级**时间戳 ⇒ 需归一到毫秒，否则显示 1970 年 */
+  const __ms = toMs(ts);
+  /** ⚠️ 后端时间戳异常（年份×1000 / 纯年份）⇒ 显示 `--` 而不是 1970 年 */
+  if (!__ms) return '--';
+  const d = new Date(__ms);
   const p = (n: number) => String(n).padStart(2, '0');
   return `${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
 }
 
 /** 到账时间格式化 —— MM-DD HH:mm（用户需求 2） */
 function fmtDateTime(ts: number): string {
-  const d = new Date(ts);
+  /** ⚠️ 后端返回**秒级**时间戳 ⇒ 需归一到毫秒，否则显示 1970 年 */
+  const __ms = toMs(ts);
+  /** ⚠️ 后端时间戳异常（年份×1000 / 纯年份）⇒ 显示 `--` 而不是 1970 年 */
+  if (!__ms) return '--';
+  const d = new Date(__ms);
   const p = (n: number) => String(n).padStart(2, '0');
   return `${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
 }

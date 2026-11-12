@@ -9,6 +9,7 @@ import type {
   ApiEarningsRemindResult,
   ApiMessages,
   ApiPreferences,
+  ApiQuoteSubResult,
   ApiWatchItem,
 } from './types';
 
@@ -183,4 +184,29 @@ export function toggleEarningsReminder(
 /** 删除财报提醒（`DELETE /user/earnings-remind/{rid}`） */
 export function deleteEarningsReminder(rid: string): Promise<null> {
   return del<null>(`/user/earnings-remind/${encodeURIComponent(rid)}`);
+}
+
+/* ------------------------------------------------------------------ *
+ * 6.15 / 6.16 行情订阅
+ * ------------------------------------------------------------------ */
+
+/**
+ * ⭐ **v2.6：行情订阅 / 退订**（`POST /user/sub`）
+ *
+ * 触发后端向 sina / tx 行情源注册推送（实测返回 `type:"sina"`）。
+ *
+ * ⚠️ **2026-11-12 实测**：`codes` 必须是**真正的 JSON 数组**，
+ *   传字符串 `"[\"600519\"]"` 会被后端判为「code / codes 不能为空」。
+ *
+ * @param action `sub`（订阅） / `unsub`（退订）
+ * @param codes 标的代码（前端纯码即可，后端会自动归一）
+ */
+export function subscribeQuotes(
+  action: 'sub' | 'unsub',
+  codes: string[],
+): Promise<ApiQuoteSubResult> {
+  return post<ApiQuoteSubResult>('/user/sub', {
+    action,
+    codes: codes.map((c) => toBack(c)),
+  });
 }
