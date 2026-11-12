@@ -315,13 +315,16 @@ export function PasswordSheet({
       const r = await api.auth.sendCode(email, 'resetPassword');
       setCountdown(r?.resendAfter ?? 60);
       if (r?.testCode) {
-        setCode(r.testCode);
+        setCode(String(r.testCode));
         showToast(`验证码已发送：${r.testCode}`);
       } else {
         showToast('验证码已发送');
       }
     } catch (e) {
-      const msg = e instanceof api.ApiError ? e.message : '网络异常，请稍后重试';
+      const msg =
+        e instanceof api.ApiError
+          ? e.message
+          : `操作失败：${(e as Error)?.message || String(e)}`;
       showToast(msg);
     } finally {
       setSending(false);

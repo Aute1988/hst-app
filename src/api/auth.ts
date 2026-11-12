@@ -42,8 +42,20 @@ export function pickOrgCodes(
 
 export type CodeScene = 'login' | 'register' | 'resetPassword';
 
-export function sendCode(email: string, scene: CodeScene = 'login') {
-  return post<SendCodeResult>('/auth/send-code', { email, scene }, { auth: false });
+/**
+ * 发送邮箱验证码 —— **自动把 `testCode` 归一化成字符串**。
+ *
+ * ⚠️ 后端测试环境返回 `"testCode":256739`（**JSON 数字**）。
+ *   ⇒ 这里统一 `String()` 转成字符串，
+ *   避免调用方 `code.trim()` 抛 `TypeError`
+ *   （曾导致注册/找回密码报「网络异常，请稍后重试」且请求不发）。
+ */
+export async function sendCode(email: string, scene: CodeScene = 'login') {
+  const r = await post<SendCodeResult>('/auth/send-code', { email, scene }, { auth: false });
+  if (r?.testCode !== undefined && r?.testCode !== null) {
+    r.testCode = String(r.testCode);
+  }
+  return r;
 }
 
 /* ------------------------------------------------------------------ *

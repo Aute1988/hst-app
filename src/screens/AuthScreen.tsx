@@ -259,7 +259,20 @@ export function AuthScreen() {
       }
       close();
     } catch (e) {
-      const msg = e instanceof api.ApiError ? e.message : '网络异常，请稍后重试';
+      /**
+       * ⚠️ **别把编程错误伪装成「网络异常」**（2026-11-13）。
+       *
+       * 背景：`code.trim is not a function` 这类 `TypeError`
+       *   既不是 `ApiError`，也不是网络问题
+       *   ⇒ 旧代码统一兜底成「网络异常，请稍后重试」，把用户和排查都带偏了。
+       *
+       * ⇒ 现在：非 `ApiError` 时展示**真实错误信息**（简短），便于一眼定位；
+       *   `ApiError` 仍展示后端业务文案。
+       */
+      const msg =
+        e instanceof api.ApiError
+          ? e.message
+          : `操作失败：${(e as Error)?.message || String(e)}`;
       showToast(msg);
     } finally {
       setSubmitting(false);
@@ -283,13 +296,16 @@ export function AuthScreen() {
        *    正式环境该字段应为空。
        */
       if (r?.testCode) {
-        setCode(r.testCode);
+        setCode(String(r.testCode));
         showToast(`验证码已发送：${r.testCode}`);
       } else {
         showToast('验证码已发送');
       }
     } catch (e) {
-      const msg = e instanceof api.ApiError ? e.message : '网络异常，请稍后重试';
+      const msg =
+        e instanceof api.ApiError
+          ? e.message
+          : `操作失败：${(e as Error)?.message || String(e)}`;
       showToast(msg);
     } finally {
       setSending(false);
@@ -315,7 +331,10 @@ export function AuthScreen() {
         showToast('暂无可用机构码');
       }
     } catch (e) {
-      const msg = e instanceof api.ApiError ? e.message : '获取失败，请稍后重试';
+      const msg =
+        e instanceof api.ApiError
+          ? e.message
+          : `获取失败：${(e as Error)?.message || String(e)}`;
       showToast(msg);
     } finally {
       setPickingOrg(false);

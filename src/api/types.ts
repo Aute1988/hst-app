@@ -30,8 +30,16 @@ export interface SendCodeResult {
   expiresIn: number;
   /** 重发冷却（秒） */
   resendAfter: number;
-  /** ⚠️ 后端测试环境**直接返回验证码**（正式环境应移除） */
-  testCode?: string;
+  /**
+   * ⚠️ 后端测试环境**直接返回验证码**（正式环境应移除）。
+   *
+   * ⚠️ **类型是 `number`（不是 string）** —— 后端 JSON 实际返回
+   *   `"testCode":256739`（无引号）。
+   *   之前误写成 `string` ⇒ `setCode(testCode)` 把数字塞进 state
+   *   ⇒ 提交时 `code.trim()` 抛 `TypeError`
+   *   ⇒ 表单报「网络异常，请稍后重试」，且请求根本没发出。
+   */
+  testCode?: number | string;
 }
 
 export interface LoginResult {
