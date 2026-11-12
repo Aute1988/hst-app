@@ -108,6 +108,7 @@ import { useAppStore } from '../store/useAppStore';
 import { useWatchToggle } from '../hooks/useWatchToggle';
 import { fx, sign, fmtPercent, fmtVolume, fmtCompact } from '../utils/format';
 import { useLiveQuote, useMarketClock } from '../hooks/useLiveQuotes';
+import { marketStatusText } from '../utils/marketSession';
 import { useRemoteKline, useRemoteOrderBook } from '../hooks/useRemoteData';
 import { applyRemoteQuotes } from '../api/remoteCache';
 import { useFlash } from '../hooks/useAnimations';
@@ -1130,10 +1131,13 @@ export function DetailScreen() {
           {/**
            * 原型 L1808：
            *   `<div class="dt-st">${x.mkt==='US'?'已收盘 10-23 16:00:00 美东':'交易中 <span data-clock></span>'}</div>`
-           * ⇒ 美股是「已收盘 10-23 16:00:00 美东」（**没有「时间」二字**）。
+           *
+           * ⚠️ **2026-11-13**：原型是写死的「交易中」，
+           *   ⇒ 收盘后仍显示「交易中」（用户反馈的 bug）。
+           *   ⇒ 改为按真实交易时段判断（见 `src/utils/marketSession.ts`）。
            */}
           <Text style={[st.dtSt, { color: colors.t3, fontSize: 12 * fontScale }]}>
-            {q.mkt === 'US' ? '已收盘 10-23 16:00:00 美东' : `交易中 ${clock}`}
+            {marketStatusText(q.mkt === 'US' ? 'US' : q.mkt === 'HK' ? 'HK' : 'CN', clock)}
           </Text>
 
           {/**

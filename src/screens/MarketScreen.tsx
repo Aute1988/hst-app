@@ -41,6 +41,7 @@ import { ThinHScrollBar } from '../components/scrollbar';
 import { GradientText } from '../components/hero';
 import { useAppStore } from '../store/useAppStore';
 import { useMarketClock } from '../hooks/useLiveQuotes';
+import { marketStatusText } from '../utils/marketSession';
 import { useRemoteMarket, useRemoteIndices } from '../hooks/useRemoteData';
 import { useAccountGuard } from '../hooks/useAccountGuard';
 import { useWatchToggle } from '../hooks/useWatchToggle';
@@ -163,11 +164,17 @@ export function MarketScreen() {
    */
   const { refresh: refreshQuotes, list: backendQuotes } = useRemoteMarket(mkt);
 
-  /** 行情状态说明（对应原型 `mktStatus`） */
+  /**
+   * 行情状态说明（对应原型 `mktStatus`）。
+   *
+   * ⚠️ **2026-11-13**：原型是写死的「交易中 <clock>」，
+   *   ⇒ 收盘后仍显示「交易中」（用户反馈的 bug）。
+   *   ⇒ 改为按真实交易时段判断（见 `src/utils/marketSession.ts`）。
+   */
   const MKT_STATUS: Record<MarketKey, string> = {
-    CN: `交易中 ${clock}`,
-    HK: `交易中 ${clock}`,
-    US: '已收盘 10-23 16:00:00 美东时间',
+    CN: marketStatusText('CN', clock),
+    HK: marketStatusText('HK', clock),
+    US: marketStatusText('US', clock),
   };
 
   /**

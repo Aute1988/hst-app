@@ -39,6 +39,7 @@ import { findQuote } from '../data/quotes';
 import { useAppStore } from '../store/useAppStore';
 import { useToast } from '../components/toast';
 import { useMarketClock } from '../hooks/useLiveQuotes';
+import { marketStatusText } from '../utils/marketSession';
 import { useRemoteWatchlist, useRemoteIndices } from '../hooks/useRemoteData';
 import { Palette, Search, Trend, Phone, Gear, 自选空状态 } from '../icons/generated';
 import type { RootStackParamList } from '../navigation/routes';
@@ -251,10 +252,15 @@ export function WatchScreen() {
   /** 交易状态时钟（原型 `data-clock`，每秒跳动） */
   const clock = useMarketClock();
 
-  /** 各市场交易状态（原型 `mktStatus`） */
+  /**
+   * 各市场交易状态（原型 `mktStatus`）。
+   *
+   * ⚠️ **2026-11-13**：原型是写死的「交易中 <clock>」，
+   *   ⇒ 收盘后仍显示「交易中」（用户反馈的 bug）。
+   *   ⇒ 改为按真实交易时段判断（见 `src/utils/marketSession.ts`）。
+   */
   const mktStatus = useCallback(
-    (m: MarketKey) =>
-      m === 'US' ? '已收盘 10-23 16:00:00 美东时间' : `交易中 ${clock}`,
+    (m: MarketKey) => marketStatusText(m, clock),
     [clock],
   );
 
