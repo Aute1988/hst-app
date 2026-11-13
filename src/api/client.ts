@@ -11,7 +11,6 @@
  */
 import {
   API_BASE,
-  API_BASE_FALLBACK,
   API_TIMEOUT,
   AUTH_HEADER,
   CODE_OK,
@@ -94,136 +93,54 @@ export function setUnauthorizedHandler(fn: UnauthorizedHandler | null): void {
  * 请求
  * ------------------------------------------------------------------ */
 
-/**
- * ⚠️ **多地址回退** —— 主地址不可达时自动切到备用地址。
+/* ------------------------------------------------------------------ *
+ * ⚠️ **单地址直连**（2026-11-13 重构）
  *
- * 背景（2026-11-11）：主地址 `159.75.129.77`（后端确认的正式地址）全部接口可用；
- * 旧机 `195.75.129.77` 不通但同套接口在主地址上完全可用（`1111.html` 文档两处都能下）。
+ * ## 为什么删掉「探活 + 多地址回退」
  *
- * 规则：
- *   - 首选 `API_BASE`；**连接层失败**（超时 / DNS / 连接拒绝）⇒ 换下一个地址重试；
- *   - 一旦某地址成功 ⇒ **记住它**（`activeBase`），后续请求直接用它，
- *     避免每次都踩一次 10s 超时；
- *   - 业务错误码（`4xxxx` / `40100`）**不触发回退** —— 换地址也解决不了。
+ * 原设计（2026-11-11）：
+ *   - 首选 `API_BASE`；连接层失败（超时 / DNS / 拒绝）⇒ 换 `API_BASE_FALLBACK`；
+ *   - 启动时先探活 `/app/info`（**超时只有 3s**）探出可用地址。
  *
- * ⚠️ **并发安全** —— 回退必须按「**本次请求用的地址**」往后找，
- *   不能读全局 `activeBase`（否则 4 个并发请求会同时切到备用地址，
- *   后 3 个发现「没有下一个」就直接失败 ⇒ `/user/profile` 永远拿不到）。
- */
-let activeBase: string | null = null;
+ * 实际后果（**APK 上「注册/登录一直网络异常」的根因**）：
+ *   1. 移动网络下 `GET /app/info` **偶发超过 3s** ⇒ 主地址被拉进 `failedBases`；
+ *   2. 之后所有业务请求都回退到备用地址 `195.75.129.77` ——
+ *      **那个地址本身是打错的废弃旧机，TCP 89 100% 不通**；
+ *   3. ⇒ 请求必然超时失败 ⇒ 用户看到「网络异常，请稍后重试」，
+ *      而**主地址其实一直是好的**（服务器 access log 里能查到 okhttp 的 200）。
+ *
+ * ⇒ 现在：**只有一个地址，直接用**。
+ *   - 不探活 ⇒ 不会因为一次慢响应就拉黑主地址；
+ *   - 不回退 ⇒ 失败时抛出的错误**指向真实原因**（超时 / DNS / 明文被拦），
+ *     而不是被回退机制带进黑洞。
+ *   - 业务错误码（`4xxxx` / `40100`）本来也不该触发回退，行为不变。
+ * ------------------------------------------------------------------ */
 
 /**
- * ⚠️ **已确认不可达的地址**（连接层失败过）。
+ * ⚠️ **当前使用的地址** —— 单地址，直接返回 `API_BASE`。
  *
- * 背景（2026-11-11 实测）：旧机 `195.75.129.77` 不通，直连要 **10~15s** 才超时
- * ⇒ 若每个请求都先去踩一脚主地址，App 会「卡成假死」。
- *
- * ⇒ 用这个集合记住「已经确认挂了」的地址，后续请求**直接跳过**，
- *   不再重复付出超时代价（地址恢复后需手动清缓存 / 重启 App 才会重试）。
+ * 保留这个函数是为了让 `request()` 的结构不变（便于将来真要加回退时只改这里）。
  */
-const failedBases = new Set<string>();
-
-/** 候选地址列表（去重，备用地址在后） */
-function baseCandidates(): string[] {
-  const list = [API_BASE, API_BASE_FALLBACK].filter(
-    (b): b is string => typeof b === 'string' && b.length > 0,
-  );
-  return Array.from(new Set(list));
-}
-
-/**
- * 取出「从 `from` 往后」的下一个可用地址。
- *
- * ⚠️ **只看 `from` 之后** —— 保证并发请求各自从**自己用的地址**往后找，
- *   不会因为别人已经切走而找不到路。
- */
-function nextBase(from: string): string | null {
-  const list = baseCandidates();
-  const i = list.indexOf(from);
-  if (i < 0) {
-    /* `from` 不在候选里（理论上不会发生）⇒ 从头挑一个没挂的 */
-    return list.find((b) => !failedBases.has(b)) ?? null;
-  }
-  for (let k = i + 1; k < list.length; k++) {
-    if (!failedBases.has(list[k])) return list[k];
-  }
-  return null;
-}
-
-/** 取出当前应使用的地址（跳过已确认挂掉的） */
 function currentBase(): string {
-  if (activeBase && !failedBases.has(activeBase)) return activeBase;
-  const list = baseCandidates().filter((b) => !failedBases.has(b));
-  return list[0] ?? API_BASE;
+  return API_BASE;
 }
 
 /**
- * ⚠️ **启动探活** —— 先探一次主地址，不通就整体切到备用地址。
+ * ⚠️ **探活已移除**（2026-11-13）—— 现在**单地址直连**，不做任何前置探测。
  *
- * 背景（2026-11-11 实测）：
- *   - 主地址不可达时，**每个**请求都要先等它超时（Node ~10s / 浏览器 ~15s），
- *     而 App 启动时是**并发**发 4 个请求 ⇒ 白白卡 15s；
- *   - 探活一次只要 1 次往返，之后所有请求直接走可用地址。
- *
- * 探活接口用 `GET /app/info`（最轻量、无需鉴权）。
- *
- * @param timeoutMs 探活超时（毫秒）
+ * @deprecated 保留导出只为兼容旧调用点；**不再发起任何网络请求**。
  */
-export async function probeActiveBase(timeoutMs = 3000): Promise<string> {
-  if (activeBase && !failedBases.has(activeBase)) return activeBase;
-  const list = baseCandidates().filter((b) => !failedBases.has(b));
-  for (const base of list) {
-    const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), timeoutMs);
-    try {
-      const res = await fetch(`${base}/app/info`, {
-        method: 'GET',
-        headers: { Accept: 'application/json' },
-        signal: ctrl.signal,
-      });
-      clearTimeout(timer);
-      if (res.ok) {
-        activeBase = base;
-        return base;
-      }
-    } catch {
-      /* 探活失败 ⇒ 标记并试下一个 */
-    }
-    clearTimeout(timer);
-    failedBases.add(base);
-  }
-  return currentBase();
+export async function probeActiveBase(_timeoutMs = 3000): Promise<string> {
+  return API_BASE;
 }
 
 /**
- * ⚠️ **探活 Promise** —— 供业务请求「等探活结果」。
+ * ⚠️ **探活等待已移除**（2026-11-13）—— 直接返回可用地址，不再阻塞请求。
  *
- * 背景（2026-11-11 实测）：`useSessionBootstrap` 里的探活是**异步**的，
- *   而页面自己的 `useEffect` 会**并发**发请求（行情 / 板块 / 分布…）
- *   ⇒ 这些请求会在探活完成**之前**发出去，仍然踩主地址的超时。
- *
- * ⇒ 这里导出一个共享 Promise，业务请求 `await` 它一下即可。
- */
-let probePromise: Promise<string> | null = null;
-
-/**
- * 确保探活已完成（返回可用地址）。
- *
- * ⚠️ 业务请求在发出去之前调用它 ⇒ 不会重复踩主地址的超时。
+ * @deprecated 保留导出只为兼容旧调用点；**立即 resolve**，不产生任何网络请求。
  */
 export function ensureActiveBase(): Promise<string> {
-  if (activeBase && !failedBases.has(activeBase)) return Promise.resolve(activeBase);
-  if (!probePromise) {
-    probePromise = probeActiveBase().finally(() => {
-      /**
-       * ⚠️ **不要立刻置空** —— 否则并发请求各自都会再触发一次探活。
-       * 探活结束后地址已经确定（`activeBase` 已设）⇒ 后续走上面的快速路径。
-       * 只有**全部候选都挂了**（`activeBase` 仍为空）才需要重探。
-       */
-      if (!activeBase) probePromise = null;
-    });
-  }
-  return probePromise;
+  return Promise.resolve(API_BASE);
 }
 
 export interface RequestOptions {
@@ -251,12 +168,6 @@ export interface RequestOptions {
    * 不对外暴露语义，调用方不需要传。
    */
   _retried?: boolean;
-  /**
-   * ⚠️ **内部** —— 是否已尝试过备用地址（防止无限回退）。
-   *
-   * 不对外暴露语义，调用方不需要传。
-   */
-  _noFallback?: boolean;
 }
 
 /** 构造 query string */
@@ -337,27 +248,15 @@ export async function request<T>(
   }
 
   /**
-   * ⚠️ **等探活结果** —— 避免在探活完成前就把请求打到不可达的主地址。
+   * ⚠️ **不再等探活**（2026-11-13）—— 单地址直连，无需任何前置探测。
    *
-   * 背景（2026-11-11 实测）：页面在启动时**并发**发 4 个请求，
-   *   而 `useSessionBootstrap` 的探活是异步的 ⇒ 这些请求会先踩主地址超时（15s）。
-   *
-   * ⚠️ 递归调用（回退重试）时**不能**再等，否则死循环 ⇒ 用 `_noFallback` 判定。
+   * 旧逻辑会 `await ensureActiveBase()`，而探活只有 **3s 超时** ⇒
+   * 移动网络下偶发超时就把主地址拉黑 ⇒ 全站请求回退到（打错的）备用地址
+   * ⇒ 「注册/登录一直网络异常」。现在**直接发**。
    */
-  if (!opts._noFallback) {
-    await ensureActiveBase();
-  }
 
   /**
-   * ⚠️ **本次请求使用的地址** —— 必须记在**局部变量**里。
-   *
-   * 原因（2026-11-11 实测）：`currentBase()` 读的是**全局** `activeBase`，
-   *   而 4 个并发请求会共享它 ⇒ 请求 A 把全局切到备用地址后，
-   *   请求 B/C/D 再读 `currentBase()` 拿到的已经是**备用地址**，
-   *   `nextBase(备用)` 返回 `null` ⇒ **直接失败、不再重试**，
-   *   结果 `/user/profile` 等 3 个请求永久拿不到数据。
-   *
-   * ⇒ 这里快照本次用的地址，回退时按**快照**往后找。
+   * ⚠️ **本次请求使用的地址** —— 快照到局部变量（单地址，恒等于 `API_BASE`）。
    */
   const base = currentBase();
   const url = `${base}${path}${buildQuery(query)}`;
@@ -387,37 +286,14 @@ export async function request<T>(
   } catch (e) {
     clearTimeout(timer);
     /**
-     * ⚠️ **多地址回退** —— 连接层失败（超时 / DNS / 拒绝）时换下一个地址重试。
+     * ⚠️ **不再做多地址回退**（2026-11-13）—— 只有一个地址。
      *
-     * `nextBase()` 返回 `null` 表示已试完所有候选 ⇒ 直接抛错。
-     * 递归调用时用 `_noFallback` 标记，避免无限回退。
+     * 旧逻辑：连接层失败 ⇒ 换 `API_BASE_FALLBACK` 重试。
+     * 但那个备用地址（`195.75.129.77`）**本身是打错的废弃旧机**，永远不通
+     * ⇒ 回退只会把「一次失败」变成「一次失败 + 12s 超时」，毫无意义。
+     *
+     * ⇒ 现在直接走下面的错误分类，**如实告诉用户真实原因**。
      */
-    if (!opts._noFallback) {
-      /**
-       * ⚠️ 按**本次请求的地址**（快照）往后找，而不是读全局 `activeBase`
-       *   —— 否则并发请求会互相「抢走」回退机会（见上方 `base` 注释）。
-       */
-      const nb = nextBase(base);
-      if (nb) {
-        /**
-         * ⚠️ 记住「这个地址已经确认挂了」——
-         *   否则后续每个请求都要重新踩一次它的超时（浏览器里能到 80s+）。
-         */
-        failedBases.add(base);
-        activeBase = nb;
-        try {
-          return await request<T>(path, { ...opts, _noFallback: true });
-        } catch (err) {
-          /**
-           * ⚠️ **回退也失败** ⇒ 恢复默认顺序（下次重新从主地址试）。
-           * （只有回退**成功**时才保持 `activeBase = nb`，
-           *   否则会永久锁死在备用地址上。）
-           */
-          if (activeBase === nb) activeBase = null;
-          throw err;
-        }
-      }
-    }
     /**
      * ⚠️ **连接层失败** —— 区分「超时」「明文被系统拦截」「连不上」。
      *
@@ -449,14 +325,6 @@ export async function request<T>(
     throw new ApiError(-1, msg);
   }
   clearTimeout(timer);
-
-  /**
-   * ⚠️ **连接成功** ⇒ 记住这个地址，后续请求直接用它。
-   * （避免主地址不可达时每次请求都先踩一次 10s 超时。）
-   *
-   * ⚠️ 用**本次请求的地址**（快照）判断，不能用全局 `currentBase()`。
-   */
-  if (!failedBases.has(base)) activeBase = base;
 
   const text = await res.text();
   let env: ApiEnvelope<T> | null = null;

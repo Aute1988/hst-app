@@ -37,7 +37,13 @@ const STAMP = new Date().toISOString().slice(0, 10).replace(/-/g, '');
 const EXCLUDE_NAMES = new Set([
   '.git', '.expo', 'android', 'ios', 'dist', 'release',
   '.vscode', '.idea', '.DS_Store', 'Thumbs.db',
+  // 构建产物 / 派生目录（可由 npm run 重新生成，不入包）
+  'dist-web', 'dark', '20261102_files',
+  '.expo-shared', '.cache', 'coverage',
 ]);
+
+/** 单文件排除：私钥、日志、临时产物 */
+const EXCLUDE_FILE_RE = /\.(pem|key|p12|keystore|jks)$|^\.(serve|web|web3)\.(err|out)$|^\.audit-/;
 
 const args = process.argv.slice(2);
 const wantFull = args.length === 0 || args.includes('--full');
@@ -62,6 +68,7 @@ function topEntries({ includeNodeModules }) {
       if (n.startsWith('.tmp')) return false;
       if (n.endsWith('.log')) return false;
       if (n.endsWith('.zip')) return false;
+      if (EXCLUDE_FILE_RE.test(n)) return false;
       if (n === 'node_modules') return includeNodeModules;
       return true;
     })
