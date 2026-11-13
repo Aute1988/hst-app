@@ -60,6 +60,14 @@ function toQuote(q: ApiQuote): Quote {
     exch: exchToFront(q.exch) ?? guessExch(q.code, q.mkt),
     p: q.p,
     prev: q.prev,
+    /**
+     * ⚠️ **后端涨跌幅（%）透传**（2026-11-13）。
+     *
+     * 后端 `prev` 不可信（CN/HK 100% `p == prev`），
+     * 但 `change` 是正确的涨跌幅 % ⇒ 必须带上，
+     * 否则页面用 `p - prev` 自算会恒为 0（显示灰色）。
+     */
+    change: typeof q.change === 'number' && Number.isFinite(q.change) ? q.change : undefined,
     d: q.d,
     idx,
     live: q.live,

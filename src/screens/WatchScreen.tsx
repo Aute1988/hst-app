@@ -40,6 +40,7 @@ import { useAppStore } from '../store/useAppStore';
 import { useToast } from '../components/toast';
 import { useMarketClock } from '../hooks/useLiveQuotes';
 import { marketStatusText } from '../utils/marketSession';
+import { calcChange } from '../utils/format';
 import { useRemoteWatchlist, useRemoteIndices } from '../hooks/useRemoteData';
 import { Palette, Search, Trend, Phone, Gear, 自选空状态 } from '../icons/generated';
 import type { RootStackParamList } from '../navigation/routes';
@@ -320,8 +321,12 @@ export function WatchScreen() {
       const qb = findQuote(b);
       if (!qa || !qb) return 0;
       if (sortKey === 'pct') {
-        const pa = ((qa.p - qa.prev) / qa.prev) * 100;
-        const pb = ((qb.p - qb.prev) / qb.prev) * 100;
+        /**
+         * ⚠️ **2026-11-13** —— 涨跌幅优先用**后端 `change`**。
+         *   （后端 `prev` 对 CN/HK 不可信，自算会恒为 0 ⇒ 排序无意义）
+         */
+        const pa = calcChange(qa.p, qa.prev, qa.change).pct;
+        const pb = calcChange(qb.p, qb.prev, qb.change).pct;
         return (pb - pa) * dir;
       }
       if (sortKey === 'price') return (qb.p - qa.p) * dir;

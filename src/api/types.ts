@@ -208,6 +208,14 @@ export interface ApiQuote {
   exch: string;
   p: number;
   prev: number;
+  /**
+   * ⚠️ **后端涨跌幅（%）**（2026-11-13）
+   *
+   * ⚠️ 后端的 `prev`（昨收）字段**不可信**（CN/HK 100% `p == prev`），
+   *   但 `change` 是**正确的涨跌幅百分比**（已用盘口买一价交叉验证）。
+   * ⇒ 前端涨跌幅必须用这个字段，不能用 `p - prev` 自算。
+   */
+  change?: number;
   d: number;
   idx: boolean;
   live: boolean;

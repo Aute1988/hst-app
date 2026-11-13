@@ -21,7 +21,7 @@ import Svg, { Circle, Path } from 'react-native-svg';
 import { useTheme } from '../theme/ThemeContext';
 import { cardShadowCss, glowShadowCss } from '../theme/shadows';
 import { QUOTES, findQuote } from '../data/quotes';
-import { fx, fmtPercent, direction, sign } from '../utils/format';
+import { fx, fmtPercent, direction, sign, calcChange } from '../utils/format';
 import { useBarHeight, useMarquee, useFlash } from '../hooks/useAnimations';
 import { ScalePressable } from './press';
 import { useLiveQuote, useLivePriceMap, usePriceTick } from '../hooks/useLiveQuotes';
@@ -211,19 +211,18 @@ export function StockRow({
     : q;
   if (!q2) return null;
 
+  /**
+   * ⚠️ **2026-11-13** —— 涨跌幅**优先用后端 `change`**。
+   *
+   * `override` 场景（搜索结果）里 `override.prev` 同样不可信，
+   * 但静态表 `q.change`（来自后端 `/market/quotes` 覆盖）可信 ⇒ 优先用它。
+   */
   const pct = override
-    ? override.prev
-      ? ((override.p - override.prev) / override.prev) * 100
-      : 0
+    ? calcChange(override.p, override.prev, q?.change).pct
     : live.pct;
   const dir = override
-    ? override.p > override.prev
-      ? 'up'
-      : override.p < override.prev
-        ? 'down'
-        : 'flat'
-    : live.dir;
-  const c = dir === 'up' ? up : dir === 'down' ? down : colors.t3;
+    ? direction(calcChange(override.p, override.prev, q?.change).change)
+    : live.dir;  const c = dir === 'up' ? up : dir === 'down' ? down : colors.t3;
   /** ⚠️ **后端接入** —— 远端覆盖时用后端价格 */
   const price = override ? override.p : live.p;
 
@@ -443,8 +442,11 @@ export function Ticker({
             const q = QUOTES[code];
             if (!q) return null;
             const p = priceMap[code] ?? q.p;
-            const change = p - q.prev;
-            const pct = q.prev ? (change / q.prev) * 100 : 0;
+            /**
+             * ⚠️ **2026-11-13** —— 涨跌幅优先用**后端 `change`**。
+             *   （后端 `prev` 对 CN/HK 不可信，自算会恒为 0 ⇒ 跑马灯全灰）
+             */
+            const { change, pct } = calcChange(p, q.prev, q.change);
             const dir = direction(change);
             const c = dir === 'up' ? up : dir === 'down' ? down : colors.t3;
             return (
@@ -482,8 +484,11 @@ export function Ticker({
             const q = QUOTES[code];
             if (!q) return null;
             const p = priceMap[code] ?? q.p;
-            const change = p - q.prev;
-            const pct = q.prev ? (change / q.prev) * 100 : 0;
+            /**
+             * ⚠️ **2026-11-13** —— 涨跌幅优先用**后端 `change`**。
+             *   （后端 `prev` 对 CN/HK 不可信，自算会恒为 0 ⇒ 跑马灯全灰）
+             */
+            const { change, pct } = calcChange(p, q.prev, q.change);
             const dir = direction(change);
             const c = dir === 'up' ? up : dir === 'down' ? down : colors.t3;
             return (
@@ -662,7 +667,15 @@ export function SectorRow({
   leaderChange: number;
 }) {
   const { colors, up, down, fontScale } = useTheme();
-  const c = change >= 0 ? up : down;
+  /**
+   * ⚠️ **2026-11-13** —— 板块 `change` 后端给的是**小数**（`0.02` = 2%），
+   *   领涨股涨跌幅是**百分比**（`2.2` = 2.2%）⇒ **单位不同**，分别处理。
+   *
+   * 判定：`|change| <= 1` 且非 0 ⇒ 视为小数（×100）；否则视为已是百分比。
+   *   （真实板块涨跌幅不会超过 ±100%，而小数形态一定在 ±1 内）
+   */
+  const sectorPct = Math.abs(change) <= 1 && change !== 0 ? change * 100 : change;
+  const c = sectorPct >= 0 ? up : down;
   const lc = leaderChange >= 0 ? up : down;
 
   return (
@@ -671,7 +684,7 @@ export function SectorRow({
         {name}
       </Text>
       <Text style={[st.sectorPct, { color: c, fontSize: 19 * fontScale }]}>
-        {fmtPercent(change)}
+        {fmtPercent(sectorPct)}
       </Text>
       <Text style={[st.sectorLeader, { color: colors.t3, fontSize: 11.5 * fontScale }]}>
         {leader}

@@ -16,7 +16,7 @@ import {FieldLabel, HBar, SegRow} from '../components/forms';
 import { ScalePressable } from '../components/press';
 import { ALL_QUOTES } from '../data/quotes';
 import { useQuotesVersion } from '../hooks/useLiveQuotes';
-import { fx, fmtPercent, direction } from '../utils/format';
+import { fx, fmtPercent, direction, calcChange } from '../utils/format';
 import { cardShadowCss } from '../theme/shadows';
 import { isAuditMode } from '../utils/audit';
 import * as api from '../api';
@@ -330,8 +330,11 @@ export function FundFlowScreen() {
             {indexFlowList.map((it) => {
               const q = ALL_QUOTES[it.code];
               if (!q) return null;
-              const change = q.p - q.prev;
-              const pct = (change / q.prev) * 100;
+              /**
+               * ⚠️ **2026-11-13** —— 涨跌幅优先用**后端 `change`**。
+               *   （后端 `prev` 对 CN/HK 不可信，自算会恒为 0）
+               */
+              const { change, pct } = calcChange(q.p, q.prev, q.change);
               const dir = direction(change);
               const c = dir === 'up' ? up : dir === 'down' ? down : colors.t3;
               return (
@@ -438,8 +441,11 @@ export function FundFlowScreen() {
           {stockFlowList.map((it) => {
             const q = ALL_QUOTES[it.code];
             if (!q) return null;
-            const change = q.p - q.prev;
-            const pct = (change / q.prev) * 100;
+            /**
+             * ⚠️ **2026-11-13** —— 涨跌幅优先用**后端 `change`**。
+             *   （后端 `prev` 对 CN/HK 不可信，自算会恒为 0）
+             */
+            const { change, pct } = calcChange(q.p, q.prev, q.change);
             const dir = direction(change);
             const c = dir === 'up' ? up : dir === 'down' ? down : colors.t3;
             const main = it.main * factor;

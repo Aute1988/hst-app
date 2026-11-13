@@ -45,6 +45,7 @@ import { useTradePermGuard } from '../hooks/useTradePermGuard';
 import { useChevron, useCollapse } from '../hooks/useAnimations';
 import { ScalePressable } from '../components/press';
 import { useLiveQuote, useQuotesVersion } from '../hooks/useLiveQuotes';
+import { calcChange } from '../utils/format';
 import type { RootStackParamList } from '../navigation/routes';
 import { TABBAR_CONTENT_PADDING } from '../navigation/RootNavigator';
 
@@ -176,8 +177,16 @@ function HoldingRow({ h }: { h: Holding }) {
    * （昨收 `prev` 来自 `/market/quotes`）⇒ 不再使用写死的演示盈亏。
    */
   const prev = live.raw?.code ? live.prev : h.prev;
-  const dayPnl = (price - prev) * h.qty;
-  const dayPct = prev ? ((price - prev) / prev) * 100 : 0;
+  /**
+   * ⚠️ **2026-11-13** —— 当日涨跌幅优先用**后端 `change`**。
+   *   （后端 `prev` 对 CN/HK 不可信，自算会恒为 0）
+   */
+  const dayPct = live.raw?.code
+    ? calcChange(price, prev, live.raw?.change).pct
+    : prev
+      ? ((price - prev) / prev) * 100
+      : 0;
+  const dayPnl = prev ? (price - prev) * h.qty : 0;
   const c = dayPnl >= 0 ? up : down;
 
   return (

@@ -120,6 +120,13 @@ export function applyRemoteQuotes(list: Quote[]): number {
       exch: q.exch ?? base.exch,
       p: q.p,
       prev: q.prev,
+      /**
+       * ⚠️ **2026-11-13** —— **必须透传后端 `change`（涨跌幅 %）**。
+       *
+       * 后端 `prev` 不可信（CN/HK 100% `p == prev`），
+       * 涨跌幅只能靠 `change` ⇒ 漏了它页面涨跌幅会恒为 0（灰色）。
+       */
+      change: q.change,
       d: q.d ?? base.d,
       idx: q.idx ?? base.idx,
       live: q.live ?? base.live,

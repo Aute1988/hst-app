@@ -20,7 +20,7 @@
  */
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { QUOTES, findQuote } from '../data/quotes';
-import { direction } from '../utils/format';
+import { direction, calcChange } from '../utils/format';
 import type { Quote } from '../types/market';
 
 /** 实时价格表（覆盖静态 QUOTES.p） */
@@ -284,8 +284,11 @@ export function useLiveQuote(code: string): LiveQuote {
   const raw = findQuote(code);
   const p = prices[code] ?? raw?.p ?? 0;
   const prev = raw?.prev ?? p;
-  const change = p - prev;
-  const pct = prev ? (change / prev) * 100 : 0;
+  /**
+   * ⚠️ **2026-11-13** —— 涨跌幅优先用**后端 `change`**，不要用 `p - prev` 自算。
+   *   （后端 `prev` 对 CN/HK 是错的，自算会让涨跌幅恒为 0 ⇒ 显示灰色）
+   */
+  const { change, pct } = calcChange(p, prev, raw?.change);
   return {
     p,
     prev,

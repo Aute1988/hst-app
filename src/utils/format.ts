@@ -94,6 +94,44 @@ export function changePercent(prev: number, p: number): number {
   return ((p - prev) / prev) * 100;
 }
 
+/**
+ * ⚠️ **2026-11-13 新增** —— 计算涨跌额 / 涨跌幅，**优先用后端 `change` 字段**。
+ *
+ * ## 背景（实测取证）
+ *
+ * 后端 `/market/quotes` 返回的 `prev`（昨收）**不可信**：
+ * - **CN / HK**：**100%** `p == prev` ⇒ 用 `p - prev` 自算 ⇒ 涨跌**恒为 0**（页面显示灰色）
+ * - **US**：11 只里 5 只 `sign(p - prev)` 与 `sign(change)` **矛盾**
+ *
+ * 但后端的 `change` 是**正确的涨跌幅百分比**（已用美股盘口买一价交叉验证，
+ * 8/13 精确吻合到分位）。
+ * ⇒ **涨跌幅一律以后端 `change` 为准**，`p - prev` 只作兜底。
+ *
+ * 详见 `docs/三市场与同花顺差异对比-2026-11-13.md` 附录 B。
+ *
+ * @param p      最新价
+ * @param prev   昨收（后端值，可能不可信）
+ * @param change 后端涨跌幅（%），优先使用
+ */
+export function calcChange(
+  p: number,
+  prev: number,
+  change?: number,
+): { change: number; pct: number } {
+  /** 后端给了可信的涨跌幅 ⇒ 直接用 */
+  if (typeof change === 'number' && Number.isFinite(change)) {
+    const pct = change;
+    /** 由 % 反推涨跌额：涨跌额 = 最新价 × (pct/100) / (1 + pct/100) */
+    const denom = 1 + pct / 100;
+    const amt = denom !== 0 ? (p * (pct / 100)) / denom : 0;
+    return { change: amt, pct };
+  }
+  /** 兜底：用昨收自算（后端未提供 change 时） */
+  if (!prev) return { change: 0, pct: 0 };
+  const amt = p - prev;
+  return { change: amt, pct: (amt / prev) * 100 };
+}
+
 /** 价格小数位：港股/美股按整数或两位处理 */
 export function priceDecimals(code: string): number {
   return 2;

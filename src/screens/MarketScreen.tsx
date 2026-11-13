@@ -41,6 +41,7 @@ import { ThinHScrollBar } from '../components/scrollbar';
 import { GradientText } from '../components/hero';
 import { useAppStore } from '../store/useAppStore';
 import { useMarketClock } from '../hooks/useLiveQuotes';
+import { ALL_QUOTES } from '../data/quotes';
 import { marketStatusText } from '../utils/marketSession';
 import { useRemoteMarket, useRemoteIndices } from '../hooks/useRemoteData';
 import { useAccountGuard } from '../hooks/useAccountGuard';
@@ -340,6 +341,28 @@ export function MarketScreen() {
   const sectorItems = remoteSectors;
 
   /**
+   * ⚠️ **2026-11-13** —— 取「领涨股」的真实涨跌幅。
+   *
+   * 后端 `/market/sectors` 只返回 `{ name, change, leader }`，
+   * **没有领涨股的涨跌幅** ⇒ 之前前端写死 `leaderChange={20}`（假数据）。
+   *
+   * ⇒ 现在从**后端行情表**（`/market/quotes` 覆盖后的 `QUOTES`）里查该股的 `change`。
+   *
+   * ⚠️ 后端 `leader` 给的是**中文名**（如「英伟达」「贵州茅台」），
+   *   而行情表按**代码**索引 ⇒ 先按名字反查代码。
+   */
+  const sectorLeaderPct = useCallback(
+    (leaderName: string): number => {
+      if (!leaderName) return 0;
+      /** 按中文名反查代码（`ALL_QUOTES` 的 `name` 字段） */
+      const hit = Object.values(ALL_QUOTES).find((x) => x?.name === leaderName);
+      const chg = hit?.change;
+      return typeof chg === 'number' && Number.isFinite(chg) ? chg : 0;
+    },
+    [],
+  );
+
+  /**
    * 港股 IPO 卡的文字色 —— 原型 `.ipo .kv div{ color:#333 }`，
    * 暗夜主题 `20261102.html` L32622：
    *   `#app[data-theme=dark] :is(..., .ipo .kv div, ...){ color:#C9D6EA }`
@@ -549,16 +572,30 @@ export function MarketScreen() {
    * 之前用静态 `HOT_STOCKS`（含 mock 假标的）⇒ 热门列表会出现
    * 后端根本没有的「工商银行 / 中国移动 / 安踏体育 …」。
    *
-   * ⇒ 现在：从**当前市场的后端行情**里取前 N 只（按后端返回顺序），
-   *    并**剔除指数**（指数在上面的指数卡区已经展示）。
+   * ⇒ 现在：从**当前市场的后端行情**里取前 N 只，并**剔除指数**
+   *   （指数在上面的指数卡区已经展示）。
    *
    * 后端未就绪 ⇒ 空列表（不再用静态假标的兜底）。
+   *
+   * ⚠️ **2026-11-13：改为按涨跌幅降序**（原按后端返回顺序 = 静态表序，无意义）。
+   *
+   * 依据：后端 `prev` 不可信（CN/HK 100% `p == prev`），
+   *   ⇒ 排序键必须用**后端 `change`（涨跌幅 %）**，不能用 `p - prev` 自算。
+   *
+   * ⚠️ 注：后端 `/market/rank?type=gain` 在 **CN/HK 未排序**（排序键为 0），
+   *   US 才生效 ⇒ 这里统一用 `/market/quotes` 的 `change` 自己排，三市场行为一致。
    */
   const hotCodes = useMemo(() => {
     const fromBackend = backendQuotes
       .filter((q) => q.mkt === mkt && !q.idx)
-      .map((q) => q.code);
-    return fromBackend.slice(0, 10);
+      .map((q) => ({
+        code: q.code,
+        /** 涨跌幅（%）—— 后端给的，可信 */
+        pct: typeof q.change === 'number' && Number.isFinite(q.change) ? q.change : 0,
+      }));
+    /** 涨跌幅降序；同值时保持后端返回顺序（稳定） */
+    fromBackend.sort((a, b) => b.pct - a.pct);
+    return fromBackend.slice(0, 10).map((x) => x.code);
   }, [backendQuotes, mkt]);
 
   /** 热门列表标题 */
@@ -895,7 +932,19 @@ export function MarketScreen() {
                     name={sector.name}
                     change={sector.change}
                     leader={sector.leader}
-                    leaderChange={20}
+                    /**
+                     * ⚠️ **2026-11-13** —— 领涨股涨跌幅。
+                     *
+                     * 之前是**写死的 `20`**（假数据）⇒ 页面恒显示 `+20.00%`。
+                     *
+                     * 后端 `/market/sectors` **只返回板块 `change` 与领涨股 `leader` 名**，
+                     * **没有领涨股的涨跌幅** ⇒ 前端用行情表里该股的**真实涨跌幅**（后端 `change`）。
+                     *
+                     * ⚠️ 注意：板块 `change` 后端给的是**小数**（`0.02` = 2%），
+                     *   而领涨股涨跌幅是**百分比**（`2.2` = 2.2%）⇒ 两者单位不同，
+                     *   已在 `SectorRow` 内分别处理。
+                     */
+                    leaderChange={sectorLeaderPct(sector.leader)}
                   />
                 </ScalePressable>
               ))}

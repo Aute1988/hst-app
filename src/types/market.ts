@@ -45,6 +45,20 @@ export interface Quote {
   turnover?: number;
   /** 均价 */
   avg?: number;
+  /**
+   * ⚠️ **后端涨跌幅（%）**（2026-11-13 新增）
+   *
+   * 后端 `/market/quotes` 返回的 `change` 是**涨跌幅百分比**（已实测取证，
+   * 见 `docs/三市场与同花顺差异对比-2026-11-13.md` 附录 B）。
+   *
+   * ⚠️ **为什么必须有这个字段**：
+   *   后端 `prev`（昨收）字段**不可信** —— CN/HK 100% `p == prev`，
+   *   US 11 只里 5 只 `sign(p - prev)` 与 `sign(change)` 矛盾。
+   *   ⇒ 前端若用 `p - prev` 自算涨跌，A股/港股会**恒为 0**（显示灰色）。
+   *
+   * ⇒ 所以：**涨跌幅一律以后端 `change` 为准**，`p - prev` 只作为兜底。
+   */
+  change?: number;
   /** 所属行业板块 */
   sector?: string;
   /** 指数成分权重（%） */

@@ -34,7 +34,7 @@ import { SegRow } from '../components/forms';
 import { ScalePressable } from '../components/press';
 import { ALL_QUOTES, MARKET_RULES } from '../data/quotes';
 import { WALLET, HOLDINGS, type Currency } from '../data/funds';
-import { fx, fmtPercent } from '../utils/format';
+import { fx, fmtPercent, calcChange } from '../utils/format';
 import { useFlash } from '../hooks/useAnimations';
 import { useQuotesVersion, useLiveQuote } from '../hooks/useLiveQuotes';
 import { useAccountGuard } from '../hooks/useAccountGuard';
@@ -256,8 +256,12 @@ export function TradingHallScreen() {
       })
       .map((code) => {
         const q = ALL_QUOTES[code];
-        const change = q.p - q.prev;
-        return { code, q, change, pct: (change / q.prev) * 100 };
+        /**
+         * ⚠️ **2026-11-13** —— 涨跌幅优先用**后端 `change`**。
+         *   （后端 `prev` 对 CN/HK 不可信，自算会恒为 0）
+         */
+        const { change, pct } = calcChange(q.p, q.prev, q.change);
+        return { code, q, change, pct };
       });
 
     arr.sort((a, b) => {

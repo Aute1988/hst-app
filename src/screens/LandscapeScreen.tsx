@@ -56,7 +56,7 @@ import { ScalePressable } from '../components/press';
 import { findQuote } from '../data/quotes';
 import { useAppStore } from '../store/useAppStore';
 import { useRemoteKline, useBackendStockCodes } from '../hooks/useRemoteData';
-import { fx } from '../utils/format';
+import { fx, calcChange } from '../utils/format';
 import type { RootStackParamList } from '../navigation/routes';
 
 type Nav = NativeStackNavigationProp<RootStackParamList>;
@@ -429,6 +429,12 @@ export function LandscapeScreen() {
 
   const current = codes[Math.min(index, Math.max(0, codes.length - 1))];
   const q = current ? findQuote(current) : undefined;
+  /**
+   * ⚠️ **2026-11-13** —— 涨跌幅优先用**后端 `change`**。
+   *   （后端 `prev` 对 CN/HK 不可信，自算会恒为 0 ⇒ 横屏页涨跌也是 0）
+   */
+  const qPct = q ? calcChange(q.p, q.prev, q.change).pct : 0;
+  const qUp = qPct > 0.00001;
 
   /* ---------------------------------------------------------------- *
    * 锁定横屏 —— 原生端真正旋转设备；Web 端无此能力（自动降级）
@@ -609,7 +615,7 @@ export function LandscapeScreen() {
             style={[
               st.hdrPrice,
               {
-                color: q && q.p >= q.prev ? up : down,
+                color: q && qUp ? up : down,
                 fontSize: 19 * fontScale,
               },
             ]}
@@ -620,14 +626,12 @@ export function LandscapeScreen() {
             style={[
               st.hdrPct,
               {
-                color: q && q.p >= q.prev ? up : down,
+                color: q && qUp ? up : down,
                 fontSize: 13 * fontScale,
               },
             ]}
           >
-            {q
-              ? `${q.p >= q.prev ? '+' : ''}${((q.p - q.prev) / q.prev * 100).toFixed(2)}%`
-              : '--'}
+            {q ? `${qUp ? '+' : ''}${qPct.toFixed(2)}%` : '--'}
           </Text>
         </View>
       </View>

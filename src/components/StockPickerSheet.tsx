@@ -23,7 +23,7 @@ import { Search } from '../icons/generated';
 import { ALL_QUOTES } from '../data/quotes';
 import { useBackendStockCodes } from '../hooks/useRemoteData';
 import { useQuotesVersion } from '../hooks/useLiveQuotes';
-import { fx, fmtPercent, direction } from '../utils/format';
+import { fx, fmtPercent, direction, calcChange } from '../utils/format';
 import type { MarketKey } from '../types/market';
 
 type PickerTab = 'all' | MarketKey;
@@ -192,8 +192,11 @@ export function StockPickerSheet({
         keyboardShouldPersistTaps="handled"
       >
         {list.map((q) => {
-          const change = q.p - q.prev;
-          const pct = (change / q.prev) * 100;
+          /**
+           * ⚠️ **2026-11-13** —— 涨跌幅优先用**后端 `change`**。
+           *   （后端 `prev` 对 CN/HK 不可信，自算会恒为 0）
+           */
+          const { change, pct } = calcChange(q.p, q.prev, q.change);
           const dir = direction(change);
           const c = dir === 'up' ? up : dir === 'down' ? down : colors.t3;
           const active = selected === q.code;
