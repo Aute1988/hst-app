@@ -164,6 +164,16 @@ export interface RemoteIndex {
   p: number;
   prev: number;
   d: number;
+  /**
+   * ⚠️ **涨跌幅 %**（2026-11-14 实测）——
+   *   后端 `/market/indices` 的 `change` 是百分比（同条目另有 `change_price` 涨跌额）。
+   *
+   * ⚠️ 后端指数的 `prev` **也是坏的**（`p == prev`）
+   *   ⇒ 指数涨跌必须走 `calcChange(p, prev, change)` 的 % 分支。
+   */
+  change?: number;
+  /** ⚠️ **涨跌额**（后端仅美股指数填了；A/港股恒为 0） */
+  change_price?: number;
 }
 
 /**
@@ -418,6 +428,67 @@ export function useRemoteOrders(): {
 }
 
 /* ------------------------------------------------------------------ *
+ * 站内信未读数
+ * ------------------------------------------------------------------ */
+
+/**
+ * ⚠️ **2026-11-14 内测反馈 #1** —— 全站拉取站内信未读数。
+ *
+ * ## 为什么需要
+ *
+ * 角标（`MailButton`）出现在**市场 / 自选 / 我的**三个 Tab 的右上角，
+ * 但之前消息**只在打开「消息中心」页时才拉取**
+ * ⇒ 其它页面的角标用的是**持久化的旧数据**
+ * ⇒ 出现「没有信息却显示数字」「数字与内容对不上」。
+ *
+ * ## 实现
+ *
+ * 挂在 `RootNavigator`（应用级）⇒ 登录后**全局**拉一次，
+ * 角标随时是后端权威值（`GET /user/messages` 响应里的 `unreadCount`）。
+ *
+ * ⚠️ 未登录时后端返 401 ⇒ 忽略（角标保持 `null` ⇒ 不显示）。
+ * ⚠️ 审计模式跳过远端，避免污染静态基线。
+ */
+export function useRemoteUnreadCount(): void {
+  const logged = useAppStore((s) => s.user.logged);
+  const setUnreadCount = useAppStore((s) => s.setUnreadCount);
+
+  useEffect(() => {
+    if (AUDIT) return;
+    /** ⚠️ 未登录 ⇒ 不请求（避免 401 噪音），并清空计数 */
+    if (!logged) {
+      setUnreadCount(null);
+      return;
+    }
+    let alive = true;
+    api.user
+      .fetchMessages({ page: 1, pageSize: 1 })
+      .then(
+        (r) => {
+          if (!alive) return;
+          const uc = r?.unreadCount;
+          /**
+           * ⚠️ 后端给了权威未读数就用它；
+           * 没给（老后端）才退回前端自算。
+           */
+          if (typeof uc === 'number' && Number.isFinite(uc)) {
+            setUnreadCount(uc);
+          } else {
+            const list = r?.list ?? [];
+            setUnreadCount(list.filter((m) => !m.read).length);
+          }
+        },
+        () => {
+          /* 静默失败：保留上次计数 */
+        },
+      );
+    return () => {
+      alive = false;
+    };
+  }, [logged, setUnreadCount]);
+}
+
+/* ------------------------------------------------------------------ *
  * 自选
  * ------------------------------------------------------------------ */
 
@@ -617,9 +688,27 @@ export interface RemoteNewsItem {
   id: string;
 }
 
-/** 频道 → 后端 channel 参数 */
+/**
+ * 频道 → 后端 `channel` 参数。
+ *
+ * ⚠️ **2026-11-14 实测复核**：
+ *  - 后端 `GET /news/list` **只认 `channel` 这一个筛选参数**
+ *    （`cat` / `tag` / `type` / `category` / `filter` 等实测**全部无效**，
+ *    传什么都返回全量 6 条）。
+ *  - 频道名必须与后端**字面一致**（不是按 `tag` 字段匹配），
+ *    实测各频道返回：
+ *    ```
+ *    channel=要闻    → total=2（港股收评 / 美联储议息）
+ *    channel=财报站  → total=1（下周财报日历）★ 后端字面是「财报站」不是「财报」
+ *    channel=美股    → total=0（当前无匹配）
+ *    channel=港股    → total=1（腾讯回购）
+ *    channel=新股    → total=1（星海智能上市）
+ *    ```
+ *  - ⚠️ **旧映射漏了「财报站」** ⇒ 该 tab 永远拿不到后端数据。
+ */
 const CHANNEL_MAP: Record<string, string> = {
   要闻: '要闻',
+  财报站: '财报站',
   美股: '美股',
   港股: '港股',
   新股: '新股',

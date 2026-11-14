@@ -121,7 +121,11 @@ export function applyRemoteQuotes(list: Quote[]): number {
       p: q.p,
       prev: q.prev,
       /**
-       * ⚠️ **2026-11-13** —— **必须透传后端 `change`（涨跌幅 %）**。
+       * ⚠️ **2026-11-13** —— **必须透传后端 `change`**。
+       *
+       * ⚠️ 口径（2026-11-14 实测复核）：`/market/quotes` 的 `change`
+       *   在 **CN/HK 是涨跌幅 %**，**US 不可用** ⇒ 换算统一在
+       *   `src/utils/format.ts` 的 `calcChange()` 里做（页面勿直接用）。
        *
        * 后端 `prev` 不可信（CN/HK 100% `p == prev`），
        * 涨跌幅只能靠 `change` ⇒ 漏了它页面涨跌幅会恒为 0（灰色）。

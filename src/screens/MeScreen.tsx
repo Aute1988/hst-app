@@ -356,17 +356,27 @@ export function MeScreen() {
                       : colors.tint,
                     borderWidth: 1,
                     borderColor: isLightHeader ? 'rgba(0,0,0,0.06)' : 'rgba(255,255,255,0.3)',
+                    overflow: 'hidden',
                   },
                 ]}
               >
-                <Text
-                  style={[
-                    st.avatarText,
-                    { color: user.logged ? (isLightHeader ? colors.ac : '#FFFFFF') : colors.ac, fontSize: 25 },
-                  ]}
-                >
-                  {user.logged ? AVATAR_CH[avatarIndex] ?? '华' : '?'}
-                </Text>
+                {/**
+                 * ⚠️ **自定义图片头像**（2026-11-14）——
+                 *    后端 `PUT /user/profile/avatar` 只认索引 `0~5`，
+                 *    图片头像走本地持久化 ⇒ 有 `avatarUrl` 时优先渲染图片。
+                 */}
+                {user.logged && user.avatarUrl ? (
+                  <Image source={{ uri: user.avatarUrl }} style={st.avatarImg} />
+                ) : (
+                  <Text
+                    style={[
+                      st.avatarText,
+                      { color: user.logged ? (isLightHeader ? colors.ac : '#FFFFFF') : colors.ac, fontSize: 25 },
+                    ]}
+                  >
+                    {user.logged ? AVATAR_CH[avatarIndex] ?? '华' : '?'}
+                  </Text>
+                )}
               </View>
               <View style={{ flex: 1 }}>
                 {/**
@@ -715,6 +725,8 @@ const st = StyleSheet.create({
   },
   meUser: { flexDirection: 'row', alignItems: 'center', gap: 14, paddingHorizontal: 16 },
   avatar: { width: 60, height: 60, borderRadius: 30, alignItems: 'center', justifyContent: 'center' },
+  /** ⚠️ 自定义图片头像（2026-11-14）—— 铺满圆形容器 */
+  avatarImg: { width: '100%', height: '100%' },
   avatarText: { fontWeight: '700' },
   meName: { fontWeight: '600' },
   meSub: { marginTop: 4 },

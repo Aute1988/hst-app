@@ -8,7 +8,7 @@
  *   `组件/弹层/83_分享面板.html`  -> ShareSheet
  */
 import React, { useEffect, useMemo, useState } from 'react';
-import { View, Text, TextInput, StyleSheet } from 'react-native';
+import { View, Text, TextInput, StyleSheet, Image, ActivityIndicator } from 'react-native';
 import { useTheme } from '../theme/ThemeContext';
 import { FONT_SIZE } from '../theme/tokens';
 import { Sheet, SheetButton } from '../components/sheet';
@@ -16,6 +16,7 @@ import { ScalePressable } from '../components/press';
 import { useToast } from '../components/toast';
 import { 显示密码, 隐藏密码 } from '../icons/generated';
 import * as api from '../api';
+import { chooseImageSource } from '../utils/imagePicker';
 
 /* ------------------------------------------------------------------ *
  * 预设头像
@@ -38,18 +39,33 @@ export function AvatarSheet({
   visible,
   onClose,
   value,
+  avatarUrl,
   onChange,
+  onUpload,
 }: {
   visible: boolean;
   onClose: () => void;
   value?: number;
+  /**
+   * ⚠️ 当前已生效的**自定义图片头像** URL（后端暂不支持持久化，见
+   *    `src/api/auth.ts` 的 `updateAvatar` 注释）⇒ 弹层里回显「当前头像」。
+   */
+  avatarUrl?: string;
   onChange: (index: number) => void;
+  /**
+   * 自定义图片上传成功回调（`fileId` + 绝对 `url`）。
+   *
+   * 不传 ⇒ 「从相册选择」按钮隐藏（保持原型只选预设头像的观感）。
+   */
+  onUpload?: (payload: { fileId: string; url: string }) => void;
 }) {
   const { colors, fontScale } = useTheme();
   const { showToast } = useToast();
   const [picked, setPicked] = useState(value ?? 0);
   /** 头像网格容器宽度（用于让 6 个备选自适应排进同一行） */
   const [avpW, setAvpW] = useState(0);
+  /** 上传中（避免重复点击） */
+  const [uploading, setUploading] = useState(false);
 
   /**
    * 单个备选头像的边长。
@@ -77,6 +93,45 @@ export function AvatarSheet({
     onClose();
   };
 
+  /**
+   * ⚠️ **自定义图片头像** —— 走真实链路：
+   *   `expo-image-picker` 选图 → `POST /files/upload`（`scene=avatar`）
+   *   → `PUT /user/profile/avatar`（传 `avatarImageId`，后端修好后自动生效）。
+   *
+   * ⚠️ 后端实测：`PUT /user/profile/avatar` 目前**只认 `avatar` 索引**，
+   *    传 `avatarImageId` 会被静默忽略 ⇒ 图片 URL 由调用方**本地持久化**。
+   */
+  const doUpload = (uri: string) => {
+    setUploading(true);
+    (async () => {
+      try {
+        /** ① 上传（拿到 fileId + 绝对 URL） */
+        const info = await api.files.uploadFile(uri, 'avatar');
+        const fileId = info.fileId ?? '';
+        const url = info.url ?? '';
+        if (!url) throw new Error('上传返回缺少 url');
+
+        /** ② 按文档契约提交（后端当前会忽略 ⇒ 不阻断） */
+        try {
+          await api.auth.updateAvatarImage(fileId, url);
+        } catch {
+          /** 后端不支持也不阻断本地显示 */
+        }
+
+        /** ③ 本地生效 */
+        onUpload?.({ fileId, url });
+        showToast('头像已更新');
+        onClose();
+      } catch (e) {
+        const msg =
+          e instanceof api.ApiError ? e.message : '上传失败，请稍后重试';
+        showToast(msg);
+      } finally {
+        setUploading(false);
+      }
+    })();
+  };
+
   return (
     <Sheet
       visible={visible}
@@ -98,7 +153,7 @@ export function AvatarSheet({
         onLayout={(e) => setAvpW(e.nativeEvent.layout.width)}
       >
         {AVATARS.map((a, i) => {
-          const active = i === picked;
+          const active = i === picked && !avatarUrl;
           const size = avpSize;
           return (
             <ScalePressable
@@ -137,17 +192,41 @@ export function AvatarSheet({
         })}
       </View>
 
-      <ScalePressable
-        onPress={() => {
-          showToast('相册上传');
-          onClose();
-        }}
-        scale={0.97}
-        duration={120}
-        style={[s.uploadBtn, { backgroundColor: colors.ac }]}
-      >
-        <Text style={[s.uploadText, { color: colors.card }]}>从相册选择</Text>
-      </ScalePressable>
+      {/**
+       * ⚠️ 已上传图片头像 —— 在 6 个预设下面回显一个圆形缩略图（带「当前」角标）。
+       */}
+      {avatarUrl ? (
+        <View style={s.curRow}>
+          <View style={[s.curWrap, { borderColor: colors.ac }]}>
+            <Image source={{ uri: avatarUrl }} style={s.curImg} />
+          </View>
+          <Text style={[s.curText, { color: colors.t2 }]}>当前头像（自定义图片）</Text>
+        </View>
+      ) : null}
+
+      {onUpload ? (
+        <ScalePressable
+          onPress={() => {
+            if (uploading) return;
+            chooseImageSource(
+              (img) => doUpload(img.uri),
+              () => showToast('未选择图片'),
+            );
+          }}
+          scale={0.97}
+          duration={120}
+          style={[
+            s.uploadBtn,
+            { backgroundColor: colors.ac, opacity: uploading ? 0.6 : 1 },
+          ]}
+        >
+          {uploading ? (
+            <ActivityIndicator color={colors.card} size="small" />
+          ) : (
+            <Text style={[s.uploadText, { color: colors.card }]}>从相册选择</Text>
+          )}
+        </ScalePressable>
+      ) : null}
     </Sheet>
   );
 }
@@ -602,6 +681,25 @@ const s = StyleSheet.create({
     justifyContent: 'center',
   },
   uploadText: { fontSize: FONT_SIZE.bodyLg, fontWeight: '500' },
+
+  /** 已上传图片头像的回显行 */
+  curRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    marginTop: 16,
+  },
+  curWrap: {
+    width: 44,
+    height: 44,
+    borderRadius: 22,
+    borderWidth: 2,
+    overflow: 'hidden',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  curImg: { width: '100%', height: '100%' },
+  curText: { fontSize: FONT_SIZE.body },
 
   fi: {
     flexDirection: 'row',

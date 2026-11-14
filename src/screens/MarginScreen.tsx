@@ -64,10 +64,20 @@ import type { RootStackParamList } from '../navigation/routes';
 
 type Nav = NativeStackNavigationProp<RootStackParamList>;
 
+/**
+ * ⚠️ **2026-11-14 内测反馈 #8** —— Tab 文案「可融资标的」→「可融资」。
+ *
+ * 原型 L2036 的 seg 是 `['可融资标的','融券池','两融规则']`，
+ * 但内测反馈明确指出「可融资按钮目前显示为可融资标的」⇒ 以反馈为准。
+ *
+ * ⚠️ **注意**：这里只改**显示文案**（`label`），
+ *   内部 `Tab` 类型值保持 `可融资标的` 不变 —— 因为
+ *   `rows` / `buildMarginRows` / PRNG 种子都依赖它。
+ */
 type Tab = '可融资标的' | '融券池' | '两融规则';
 
 const TABS: { label: string; value: Tab }[] = [
-  { label: '可融资标的', value: '可融资标的' },
+  { label: '可融资', value: '可融资标的' },
   { label: '融券池', value: '融券池' },
   { label: '两融规则', value: '两融规则' },
 ];

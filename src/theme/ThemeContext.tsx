@@ -16,6 +16,37 @@ import {
 
 const STORAGE_KEY = 'hst.theme';
 
+/**
+ * ⚠️ **2026-11-14 实测接入** —— 把偏好同步到后端
+ * `PUT /user/preferences`。
+ *
+ * 实测结论：
+ *  - 后端**只接受**这 5 个字段：
+ *    `theme` / `riseFall` / `fontSizeLevel` / `pushEnabled` / `liveRefreshEnabled`
+ *  - 传别的字段 ⇒ `code=40001 没有可保存的偏好项`
+ *  - GET 时 `pushEnabled` / `liveRefreshEnabled` 返回**字符串** `"1"` / `"0"`，
+ *    PUT 时接受**布尔** ⇒ 读写方向不同（前端各自转换）
+ *  - PUT 返回的是**布尔**形态，GET 返回**字符串**形态 ⇒ 以 PUT 返回为准刷新本地
+ *
+ * ⚠️ 未登录时后端返 `40100` ⇒ 静默忽略（不打扰用户）。
+ * ⚠️ 本地 AsyncStorage 才是**主源**（离线可用），后端只是**同步副本**。
+ */
+async function syncPreferences(payload: {
+  theme?: ThemeName;
+  riseFall?: RiseFallMode;
+  fontSizeLevel?: FontSizeLevel;
+  pushEnabled?: boolean;
+  liveRefreshEnabled?: boolean;
+}): Promise<void> {
+  try {
+    // 动态 import 避免与 api 层产生循环依赖
+    const api = await import('../api/user');
+    await api.updatePreferences(payload);
+  } catch {
+    /* 未登录 / 网络失败 ⇒ 静默忽略（本地已有持久化） */
+  }
+}
+
 export interface ThemeState {
   /** 当前主题名 */
   name: ThemeName;
@@ -249,10 +280,77 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
     });
   }, []);
 
+  /**
+   * ⚠️ **2026-11-14 实测接入** —— 从后端拉偏好（`GET /user/preferences`）。
+   *
+   * 实测后端返回：
+   * ```json
+   * { "theme": "gold", "riseFall": "redUp", "fontSizeLevel": "large",
+   *   "pushEnabled": "1", "liveRefreshEnabled": "1" }
+   * ```
+   * ⇒ 后端是**跨设备同步**的偏好副本。
+   *
+   * ⚠️ 优先级：**本地 AsyncStorage 优先**（离线可用、响应快），
+   *   后端只在本地**没有**记录时用于首次同步 ⇒ 避免每次启动都被网络覆盖。
+   * ⚠️ 未登录时后端返 `40100` ⇒ 静默忽略。
+   */
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        const raw = await AsyncStorage.getItem(STORAGE_KEY);
+        // 本地已有记录 ⇒ 本地优先，不再用后端覆盖
+        if (raw) return;
+        const api = await import('../api/user');
+        const p = await api.fetchPreferences();
+        if (cancelled || !p) return;
+        const next: PersistedTheme = {
+          name: THEME_NAMES.includes(p.theme as ThemeName) ? (p.theme as ThemeName) : name,
+          riseFall:
+            p.riseFall === 'greenUp' || p.riseFall === 'redUp'
+              ? p.riseFall
+              : riseFall,
+          fontSizeLevel:
+            p.fontSizeLevel === 'small' ||
+            p.fontSizeLevel === 'normal' ||
+            p.fontSizeLevel === 'large'
+              ? p.fontSizeLevel
+              : fontSizeLevel,
+        };
+        setName(next.name);
+        setRiseFallState(next.riseFall);
+        setFontSizeLevelState(next.fontSizeLevel);
+        await AsyncStorage.setItem(STORAGE_KEY, JSON.stringify(next));
+      } catch {
+        /* 未登录 / 网络失败 ⇒ 保持本地默认 */
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  /**
+   * ⚠️ **2026-11-14 实测接入** —— 主题 / 涨跌色 / 字号同步到后端
+   * `PUT /user/preferences`。
+   *
+   * 实测后端接受的可写字段（逐个 PUT 验证）：
+   * ```
+   * { theme: 'dark' }        → code=0 ✅
+   * { riseFall: 'greenUp' }  → code=0 ✅
+   * { fontSizeLevel: 'large' } → code=0 ✅
+   * { pushEnabled: false }   → code=0 ✅
+   * { liveRefreshEnabled: false } → code=0 ✅
+   * { riseColor: 'red' }     → code=40001 「没有可保存的偏好项」❌（字段名不对）
+   * ```
+   * ⇒ 只有这 5 个字段可写，**其它字段一律 40001**。
+   */
   const setTheme = useCallback(
     (next: ThemeName) => {
       setName(next);
       persist({ name: next, riseFall, fontSizeLevel });
+      void syncPreferences({ theme: next });
     },
     [persist, riseFall, fontSizeLevel],
   );
@@ -270,6 +368,7 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
     (mode: RiseFallMode) => {
       setRiseFallState(mode);
       persist({ name, riseFall: mode, fontSizeLevel });
+      void syncPreferences({ riseFall: mode });
     },
     [persist, name, fontSizeLevel],
   );
@@ -278,6 +377,7 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
     (level: FontSizeLevel) => {
       setFontSizeLevelState(level);
       persist({ name, riseFall, fontSizeLevel: level });
+      void syncPreferences({ fontSizeLevel: level });
     },
     [persist, name, riseFall],
   );

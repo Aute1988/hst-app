@@ -21,6 +21,16 @@ export interface UserState {
   nickname?: string;
   /** 预设头像索引 0-5，未设置表示使用默认 */
   avatar?: number;
+  /**
+   * ⚠️ **自定义头像图片 URL**（2026-11-14）。
+   *
+   * 后端 `PUT /user/profile/avatar` 实测**只认 `avatar` 索引 0~5**，
+   *   传 `avatarImageId` / `avatarUrl` 会被**静默忽略并重置为 0**
+   *   ⇒ 图片头像只能**先本地持久化**（后端修好后自动生效）。
+   *
+   * 非空 ⇒ 全站头像位优先渲染这张图片。
+   */
+  avatarUrl?: string;
   /** 是否已设置登录密码 */
   hasPassword?: boolean;
   /**
@@ -280,6 +290,16 @@ export interface AppState {
   messages: AppMessage[];
   /** 已读消息 id 列表 */
   readMsgs: string[];
+  /**
+   * ⚠️ **2026-11-14 内测反馈 #1** —— 后端权威未读数。
+   *
+   * 后端 `GET /user/messages` 响应里带 `unreadCount`（见
+   * `docs/后端接口需求文档.md` 6.9）⇒ 角标**直接用它**，
+   * 不再由前端自己数（前端数会因为本地 `readMsgs` 与后端 `read` 不同步而算错）。
+   *
+   * ⚠️ `null` = **尚未拉取过** ⇒ 角标此时不显示（诚实空状态）。
+   */
+  unreadCount: number | null;
   /** 当前主 Tab */
   tab: 'market' | 'watch' | 'open' | 'news' | 'me';
   /** 渠道管理：每个 Tab 隐藏的频道 */
@@ -343,6 +363,10 @@ export interface AppState {
   pushMessage: (msg: Omit<AppMessage, 'id' | 'ts'>) => void;
   /** ⚠️ **后端接入** —— 用远端消息覆盖本地消息列表 */
   setMessages: (msgs: AppMessage[]) => void;
+  /**
+   * ⚠️ **2026-11-14** —— 写入后端权威未读数（`GET /user/messages` 的 `unreadCount`）。
+   */
+  setUnreadCount: (n: number | null) => void;
   /** 标记消息已读 */
   readMessage: (id: string) => void;
   /** 全部已读 */
@@ -390,6 +414,8 @@ export const useAppStore = create<AppState>()(
       depositOrders: defaultDepositOrders(),
       messages: defaultMessages(),
       readMsgs: [],
+      /** ⚠️ 2026-11-14：null = 尚未拉取过（角标不显示） */
+      unreadCount: null,
       tab: 'market',
       hiddenChannels: {},
       channelOrder: {},
@@ -622,26 +648,61 @@ export const useAppStore = create<AppState>()(
           ],
         })),
 
+      /**
+       * 标记单条已读。
+       *
+       * ⚠️ **2026-11-14** —— 同时：
+       *   - 把该条消息的 `read` 置 true（列表小红点立即消失）
+       *   - 递减后端未读数（角标立即减 1）
+       */
       readMessage: (id) =>
-        set((s) =>
-          s.readMsgs.includes(id) ? s : { readMsgs: [...s.readMsgs, id] },
-        ),
+        set((s) => {
+          const target = s.messages.find((m) => m.id === id);
+          /** 已经是已读 ⇒ 不重复递减 */
+          if (target?.read) return s;
+          return {
+            readMsgs: s.readMsgs.includes(id) ? s.readMsgs : [...s.readMsgs, id],
+            messages: s.messages.map((m) => (m.id === id ? { ...m, read: true } : m)),
+            unreadCount:
+              typeof s.unreadCount === 'number' ? Math.max(0, s.unreadCount - 1) : s.unreadCount,
+          };
+        }),
 
       /**
        * ⚠️ **后端接入** —— 用远端消息覆盖本地列表。
        *
-       * 保留本地已读状态（`readMsgs`）—— 后端 `read` 字段可能滞后。
+       * ⚠️ **2026-11-14 内测反馈 #1（数字与内容对不上）** ——
+       *   之前只保留本地 `readMsgs`（后端 `read` 字段被忽略），
+       *   ⇒ 前端判定的「未读」与后端不一致 ⇒ 角标数字与消息列表对不上。
+       *
+       * ⇒ 现在：**以���端 `read` 为准**，同时把后端已读的消息同步进 `readMsgs`
+       *   （本地已读但后端说未读的，仍按后端算 —— 后端才是权威）。
        */
       setMessages: (msgs) =>
         set((s) => ({
           messages: msgs.map((m) => ({
             ...m,
-            read: m.read || s.readMsgs.includes(m.id),
+            read: m.read === true,
           })),
+          /** 后端已读 ⇒ 同步进本地已读表 */
+          readMsgs: Array.from(
+            new Set([...s.readMsgs.filter((id) => !msgs.some((m) => m.id === id)), ...msgs.filter((m) => m.read).map((m) => m.id)]),
+          ),
         })),
 
+      /**
+       * ⚠️ **2026-11-14** —— 写入后端权威未读数。
+       */
+      setUnreadCount: (n) => set({ unreadCount: n }),
+
       readAllMessages: () =>
-        set((s) => ({ readMsgs: s.messages.map((m) => m.id) })),
+        set((s) => ({
+          readMsgs: s.messages.map((m) => m.id),
+          /** ⚠️ 2026-11-14：全部标记已读 */
+          messages: s.messages.map((m) => ({ ...m, read: true })),
+          /** 全部已读 ⇒ 后端未读数归零 */
+          unreadCount: 0,
+        })),
 
       setTab: (tab) => set({ tab }),
 
@@ -674,6 +735,10 @@ export const useAppStore = create<AppState>()(
        * 退出登录 —— ⚠️ 用户需求：
        *   **开户绑定账户**，退出登录后自然回到「未开户」状态。
        * ⇒ 同时清空交易权限（权限也绑定账户）。
+       *
+       * ⚠️ **2026-11-14 内测反馈 #1（没有信息却显示数字）** ——
+       *   之前**不清空消息** ⇒ 退出登录后角标仍显示上一账号的未读数。
+       * ⇒ 现在一并清空 `messages` / `readMsgs` / `unreadCount`。
        */
       logout: () =>
         set((s) => ({
@@ -686,6 +751,10 @@ export const useAppStore = create<AppState>()(
             accountNo: undefined,
             tradePerms: { CN: 'none', HK: 'none', US: 'none' },
           },
+          /** ⚠️ 消息与账号绑定 ⇒ 退出即清空 */
+          messages: [],
+          readMsgs: [],
+          unreadCount: null,
         })),
 
       addCard: (card) =>
@@ -837,6 +906,10 @@ export const useAppStore = create<AppState>()(
         depositOrders: s.depositOrders,
         messages: s.messages,
         readMsgs: s.readMsgs,
+        /**
+         * ⚠️ **2026-11-14** —— `unreadCount` **不持久化**。
+         *   它必须每次从后端拉取（否则退出登录后残留旧账号的未读数）。
+         */
         hiddenChannels: s.hiddenChannels,
         channelOrder: s.channelOrder,
       }),

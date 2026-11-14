@@ -8,7 +8,7 @@
  * 3. 风险测评：3 题，按钮式三列选项 + 资金密码
  * 4. 完成：显示账户号、证件类型与「银行 · 支行 尾号」，3 秒后自动进入资产页
  */
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   View,
   Text,
@@ -17,7 +17,7 @@ import {
   StyleSheet,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { useNavigation, useRoute } from '@react-navigation/native';
+import { useNavigation, useRoute, useFocusEffect } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import type { RouteProp } from '@react-navigation/native';
 import { useTheme } from '../theme/ThemeContext';
@@ -280,26 +280,55 @@ export function OpenAccountScreen() {
     return n.slice(-4) || '----';
   }, [bankCard]);
 
-  /** 步骤 4：3 秒倒计时后自动进入**交易大厅**（原型 `oaFinish()` → `openFeat('交易大厅')`） */
-  useEffect(() => {
-    if (step !== 3) return;
-    const timer = setInterval(() => {
-      setCountdown((c) => {
-        if (c <= 1) {
-          clearInterval(timer);
-          return 0;
-        }
-        return c - 1;
-      });
-    }, 1000);
-    const jump = setTimeout(() => {
-      navigation.navigate('TradingHall');
-    }, 3000);
-    return () => {
-      clearInterval(timer);
-      clearTimeout(jump);
-    };
-  }, [step, navigation]);
+  /**
+   * 步骤 4：3 秒倒计时后自动进入**交易大厅**（原型 `oaFinish()` → `openFeat('交易大厅')`）
+   *
+   * ⚠️ **2026-11-14 修复「从交易大厅返回完成页会跳一下交易大厅」**
+   *
+   * 原实现用 `useEffect` + `setTimeout`：
+   *   `navigate('TradingHall')` 是**前进**（push）⇒ 开户完成页**仍挂载**在栈里
+   *   ⇒ 定时器不会触发 cleanup ⇒ 用户从交易大厅点返回回到完成页时，
+   *   **旧定时器再次触发** ⇒ 又被推一次交易大厅（表现为「跳一下」）。
+   *
+   * 修复（两处）：
+   *   ① 改用 `useFocusEffect` —— 页面**失焦**（跳去交易大厅）时立即清理定时器；
+   *   ② `jumpedRef` 一次性守卫 —— 自动跳转只允许发生一次，
+   *      返回后倒计时文字不再触发跳转（用户可手动点「立即进入交易大厅」）。
+   */
+  const jumpedRef = useRef(false);
+  useFocusEffect(
+    useCallback(() => {
+      if (step !== 3) return undefined;
+      /** 已经自动跳转过一次 ⇒ 不再重复（用户手动点按钮仍可用） */
+      if (jumpedRef.current) return undefined;
+
+      /** 聚焦 ⇒ 重新开始 3 秒倒计时（原型 `renderOA()` 每次都重置 `n=3`） */
+      setCountdown(3);
+
+      const timer = setInterval(() => {
+        setCountdown((c) => {
+          if (c <= 1) {
+            clearInterval(timer);
+            return 0;
+          }
+          return c - 1;
+        });
+      }, 1000);
+      const jump = setTimeout(() => {
+        jumpedRef.current = true;
+        navigation.navigate('TradingHall');
+      }, 3000);
+      return () => {
+        clearInterval(timer);
+        clearTimeout(jump);
+        /**
+         * 失焦（跳去交易大厅 / 用户手动返回）⇒ 倒计时文案不再挂着，
+         * 避免回到本页还显示「2 秒后自动进入交易大厅」却永远不会跳。
+         */
+        setCountdown(0);
+      };
+    }, [step, navigation]),
+  );
 
   /**
    * ⚠️ **后端接入** —— 提交中（防重复提交）
@@ -929,7 +958,14 @@ export function OpenAccountScreen() {
           ]}
         >
           <ScalePressable
-            onPress={() => navigation.navigate('TradingHall')}
+            onPress={() => {
+              /**
+               * ⚠️ 手动进入交易大厅 ⇒ 同样标记「已跳转」，
+               *    避免从交易大厅返回后又被自动跳转弹一次。
+               */
+              jumpedRef.current = true;
+              navigation.navigate('TradingHall');
+            }}
             scale={0.97}
             duration={120}
             style={st.primaryBtnWrap}

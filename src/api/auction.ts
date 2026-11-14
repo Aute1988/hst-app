@@ -76,22 +76,39 @@ export interface AuctionRealtime {
   mirror?: unknown;
 }
 
-/** 涨停检测结果 */
+/**
+ * 涨停检测结果。
+ *
+ * ⚠️ **2026-11-14 实测** —— **只有 A 股返回完整字段**：
+ * ```
+ * GET /trade/limit-up/check?code=sh600519&market=CN
+ *   { "isLimitUp":false,"isLimitDown":false,"currentPrice":1435.26,
+ *     "prevClose":1435.26,"change":0,"limitUpPrice":1578.79,
+ *     "limitDownPrice":1291.73,"tip":"" }
+ * GET /trade/limit-up/check?code=hk00700&market=HK
+ *   { "isLimitUp":false,"tip":"" }        ← ⚠️ 只有 2 个字段
+ * GET /trade/limit-up/check?code=gb_aapl&market=US
+ *   { "isLimitUp":false,"tip":"" }        ← ⚠️ 只有 2 个字段
+ * ```
+ * ⇒ 非 A 股时其余字段**缺失**（不是 0）⇒ 类型必须允许 `undefined`。
+ *
+ * ⚠️ 另：该接口**需要登录**（未登录返 `40100`）。
+ */
 export interface LimitUpCheck {
   /** 是否涨停 */
   isLimitUp: boolean;
-  /** 是否跌停 */
-  isLimitDown: boolean;
-  /** 当前价 */
-  currentPrice: number;
-  /** 昨收 */
-  prevClose: number;
-  /** 涨跌额 */
-  change: number;
-  /** 涨停价 */
-  limitUpPrice: number;
-  /** 跌停价 */
-  limitDownPrice: number;
+  /** 是否跌停（⚠️ 非 A 股时后端不返回） */
+  isLimitDown?: boolean;
+  /** 当前价（⚠️ 非 A 股时后端不返回） */
+  currentPrice?: number;
+  /** 昨收（⚠️ 非 A 股时后端不返回） */
+  prevClose?: number;
+  /** 涨跌额（⚠️ 非 A 股时后端不返回） */
+  change?: number;
+  /** 涨停价（⚠️ 非 A 股时后端不返回） */
+  limitUpPrice?: number;
+  /** 跌停价（⚠️ 非 A 股时后端不返回） */
+  limitDownPrice?: number;
   /** 提示文案 */
   tip: string;
 }

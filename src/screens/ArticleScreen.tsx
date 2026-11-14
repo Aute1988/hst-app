@@ -26,7 +26,7 @@ import { ScalePressable } from '../components/press';
 import { useToast } from '../components/toast';
 import { useWatchToggle } from '../hooks/useWatchToggle';
 import { ALL_QUOTES } from '../data/quotes';
-import { fx, fmtPercent, calcChange } from '../utils/format';
+import { fx, fxOrDash, fmtPercent, calcChange } from '../utils/format';
 import { isAuditMode } from '../utils/audit';
 import * as api from '../api';
 import type { ApiNewsItem } from '../api/types';
@@ -120,7 +120,7 @@ export function ArticleScreen() {
         typeof r.price === 'number' && r.price > 0
           ? fx(r.price, q?.d ?? 2)
           : q
-            ? fx(q.p, q.d)
+            ? fxOrDash(q.p, q.d)
             : '--';
       const pctNum =
         typeof r.changePct === 'number' && r.changePct !== 0

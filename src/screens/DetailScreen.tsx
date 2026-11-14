@@ -106,7 +106,7 @@ import { findQuote } from '../data/quotes';
 import { type Constituent } from '../api/market';
 import { useAppStore } from '../store/useAppStore';
 import { useWatchToggle } from '../hooks/useWatchToggle';
-import { fx, sign, fmtPercent, fmtVolume, fmtCompact } from '../utils/format';
+import { fx, fxOrDash, sign, fmtPercent, fmtVolume, fmtCompact } from '../utils/format';
 import { useLiveQuote, useMarketClock } from '../hooks/useLiveQuotes';
 import { marketStatusText } from '../utils/marketSession';
 import { useRemoteKline, useRemoteOrderBook } from '../hooks/useRemoteData';
@@ -1117,14 +1117,24 @@ export function DetailScreen() {
                 },
               ]}
             >
-              {fx(live.p, q.d)}
+              {/**
+               * ⚠️ **2026-11-14 全接口实测** —— 后端美股个股全部返回 `p = 0`
+               *   ⇒ 显示 `--`（诚实空状态），而不是误导性的 `0.00`。
+               */}
+              {fxOrDash(live.p, q.d)}
             </Animated.Text>
             <Text style={[st.dtChange, { color: c, fontSize: 14 * fontScale, fontWeight: '600' }]}>
-              {sign(change)}
-              {fx(change, q.d)}
-              {' '}
-              {sign(pct)}
-              {fx(pct)}%
+              {live.p > 0 ? (
+                <>
+                  {sign(change)}
+                  {fx(change, q.d)}
+                  {' '}
+                  {sign(pct)}
+                  {fx(pct)}%
+                </>
+              ) : (
+                '--'
+              )}
             </Text>
           </View>
 

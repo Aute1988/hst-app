@@ -89,6 +89,13 @@ export function useSessionBootstrap(onUnauthorized?: () => void): void {
             nickname: p.nickname,
             avatar: p.avatar,
             /**
+             * ⚠️ **自定义图片头像**（2026-11-14）——
+             *    后端 `GET /user/profile` 当前**不下发** `avatarUrl`
+             *    （只返回索引 `avatar`），故这里不覆盖本地已保存的图片头像。
+             *    后端支持后（见缺陷清单 B-31）会自动下发并生效。
+             */
+            ...(p.avatarUrl ? { avatarUrl: p.avatarUrl } : {}),
+            /**
              * ⚠️ **后端接入（1111）** —— 登录密码 / 资金密码设置状态。
              *
              * 后端 `GET /user/profile` 直接下发 `hasPassword` / `hasFundPassword`；
@@ -107,9 +114,33 @@ export function useSessionBootstrap(onUnauthorized?: () => void): void {
         try {
           const st = await api.account.fetchAccountStatus();
           if (!alive || !st) return;
+          /**
+           * ⚠️ **2026-11-14 实测修正** —— **不能用后端 `openStep` 覆盖本地进度**。
+           *
+           * 实测证据：
+           * ```
+           * 提交实名认证后 GET /account/status:
+           *   identitySubmitted: true
+           *   auditStatus: "pending"
+           *   openStep: 0          ← ⚠️ 后端没有推进！
+           * ```
+           * ⇒ 若直接用 `st.openStep` 覆盖，App 重启后用户被**打回第 0 步**，
+           *   再次提交实名 ⇒ 后端返 `40302 实名认证资料审核中，请勿重复提交`
+           *   ⇒ **用户卡死在开户第一步**。
+           *
+           * ⇒ 改为**自行推导**步骤（与本地写入口径一致）：
+           *   已开户 → 3；有银行卡 → 2；已提交实名 → 1；否则 0。
+           */
+          const derivedStep = st.opened
+            ? 3
+            : (st.cards?.length ?? 0) > 0
+              ? 2
+              : st.identitySubmitted
+                ? 1
+                : (st.openStep ?? 0);
           setAccount({
             opened: !!st.opened,
-            openStep: st.openStep ?? 0,
+            openStep: derivedStep,
             accountType: (st.accountType as 'cn' | 'hk' | 'us' | undefined) ?? undefined,
             accountNo: st.accountNo ?? '',
             realName: st.realName,

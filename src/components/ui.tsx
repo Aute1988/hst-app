@@ -635,9 +635,22 @@ export function MailButton({
   size?: number;
   onPress?: () => void;
 }) {
-  const messages = useAppStore((s) => s.messages);
-  const readMsgs = useAppStore((s) => s.readMsgs);
-  const unread = messages.filter((m) => !readMsgs.includes(m.id)).length;
+  /**
+   * ⚠️ **2026-11-14 内测反馈 #1** —— 角标用**后端权威未读数**。
+   *
+   * 之前的问题：
+   * - 只数本地 `readMsgs`，**忽略**后端每条消息的 `read` 字段
+   *   ⇒ 「数字与消息内容对不上」；
+   * - `readMsgs` 与 `messages` 都被持久化 ⇒ 退出登录后仍显示旧角标
+   *   ⇒ 「没有信息却显示数字」。
+   *
+   * ⇒ 现在直接用 `GET /user/messages` 响应里的 `unreadCount`
+   *   （文档 6.9 明确提供该字段）⇒ 后端说了算。
+   *
+   * ⚠️ `unreadCount === null` 表示**还没拉过** ⇒ 不显示角标（诚实空状态）。
+   */
+  const unreadCount = useAppStore((s) => s.unreadCount);
+  const unread = typeof unreadCount === 'number' && unreadCount > 0 ? unreadCount : 0;
 
   return (
     <HeaderIcon onPress={onPress} accessibilityLabel="消息">

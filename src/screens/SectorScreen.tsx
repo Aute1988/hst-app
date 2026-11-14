@@ -43,7 +43,7 @@ import { HeroCard } from '../components/hero';
 import { FCard } from '../components/forms';
 import { TblHead, TblRow, TblText, TblNum, TblBold } from '../components/table';
 import { type SectorDef } from '../data/features';
-import { fmtPercent } from '../utils/format';
+import { fmtPercent, fxOrDash } from '../utils/format';
 import { isAuditMode } from '../utils/audit';
 import * as api from '../api';
 import type { ApiSector, ApiSectorDetail } from '../api/types';
@@ -227,7 +227,8 @@ function SectorDetail({
                 {/* 普通文本 */}
                 <TblText>{s.name}</TblText>
                 {/* `<b class="num">` */}
-                <TblNum>{s.price.toFixed(2)}</TblNum>
+                {/* ⚠️ **2026-11-14 实测** —— 后端美股成分股 `price = 0` ⇒ 显示 `--` */}
+                <TblNum>{fxOrDash(s.price)}</TblNum>
                 {/* `pc()` = `<b class="u|d">` —— 不带 `.num` */}
                 <TblBold color={sc}>{fmtPercent(s.change)}</TblBold>
               </TblRow>

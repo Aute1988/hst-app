@@ -58,10 +58,11 @@ export function MessagesScreen() {
   const { colors, fontScale, up } = useTheme();
 
   const messages = useAppStore((s) => s.messages);
-  const readMsgs = useAppStore((s) => s.readMsgs);
   const readMessage = useAppStore((s) => s.readMessage);
   const readAllMessages = useAppStore((s) => s.readAllMessages);
   const setMessages = useAppStore((s) => s.setMessages);
+  /** ⚠️ **2026-11-14** —— 后端权威未读数 */
+  const setUnreadCount = useAppStore((s) => s.setUnreadCount);
 
   const [tab, setTab] = useState<Tab>('all');
 
@@ -73,6 +74,9 @@ export function MessagesScreen() {
    * 显示的是**编造的消息**。
    * ⇒ 现在：后端返回什么就显示什么（空 ⇒ 空状态）。
    * ⚠️ 未登录时后端返 401 ⇒ 忽略（保持空）。
+   *
+   * ⚠️ **2026-11-14 内测反馈 #1** —— 同时写入后端返回的 `unreadCount`
+   *   （文档 6.9），供全站角标使用。
    *
    * ⚠️ 审计模式跳过远端，避免污染静态基线。
    */
@@ -93,20 +97,37 @@ export function MessagesScreen() {
             read: m.read,
           })),
         );
+        /**
+         * ⚠️ **2026-11-14** —— 后端给了权威未读数就用它；
+         * 没给（老后端）才退回前端自算。
+         */
+        const uc = r?.unreadCount;
+        if (typeof uc === 'number' && Number.isFinite(uc)) {
+          setUnreadCount(uc);
+        } else {
+          setUnreadCount(list.filter((m) => !m.read).length);
+        }
       },
       () => {},
     );
     return () => {
       alive = false;
     };
-  }, [setMessages]);
+  }, [setMessages, setUnreadCount]);
 
   const list = useMemo(
     () => (tab === 'all' ? messages : messages.filter((m) => m.cat === tab)),
     [messages, tab],
   );
 
-  const unreadCount = messages.filter((m) => !readMsgs.includes(m.id)).length;
+  /**
+   * ⚠️ **2026-11-14 内测反馈 #1** —— 未读判定**以��端 `read` 字段为准**。
+   *
+   * 之前用本地 `readMsgs` 判定 ⇒ 与后端不同步 ⇒ 小红点与角标数字对不上。
+   * 现在 `setMessages` 已把后端 `read` 写进 `m.read` ⇒ 直接用它。
+   */
+  const isUnread = (m: (typeof messages)[number]): boolean => !m.read;
+  const unreadCount = messages.filter(isUnread).length;
 
   /**
    * ⚠️ **后端接入** —— 「全部已读」同步到后端（`POST /user/messages/read-all`）。
@@ -151,7 +172,8 @@ export function MessagesScreen() {
         ) : (
           <FCard>
             {list.map((m, mi) => {
-              const unread = !readMsgs.includes(m.id);
+              /** ⚠️ 2026-11-14：以��端 `read` 为准 */
+              const unread = isUnread(m);
               return (
                 <ScalePressable
                   key={m.id}

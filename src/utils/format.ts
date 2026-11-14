@@ -45,6 +45,26 @@ export function fx(n: number, d = 2): string {
   return n.toFixed(d);
 }
 
+/**
+ * ⚠️ **2026-11-14 全接口实测新增** —— 价格「缺失」时显示 `--`。
+ *
+ * ## 实测背景
+ *
+ * `GET /market/quotes?market=US` 现在**所有 12 只美股个股**都返回：
+ * ```
+ * gb_aapl  p=0 prev=0 change=0 open=0 high=0 low=0 volume=0 amount=0 avg=0
+ * ```
+ * ⇒ `fx(0)` 会渲染成 `0.00`，看起来像「有报价但值为零」⇒ **误导**。
+ * ⇒ 统一改成 `--`（与页面其它「后端未提供字段」的处理一致）。
+ *
+ * ⚠️ **注意**：指数 `YM / IXIC / SPX` 的 `p` 是**真实值**（52323 / 25136 / 7561），
+ *    不受影响；只有个股 `p === 0` 才判定为「无报价」。
+ */
+export function fxOrDash(n: number, d = 2): string {
+  if (!Number.isFinite(n) || n <= 0) return '--';
+  return n.toFixed(d);
+}
+
 /** 带千分位的金额显示：两位小数 */
 export function fmtMoney(n: number, d = 2): string {
   if (!Number.isFinite(n)) return '0.00';
@@ -95,41 +115,89 @@ export function changePercent(prev: number, p: number): number {
 }
 
 /**
- * ⚠️ **2026-11-13 新增** —— 计算涨跌额 / 涨跌幅，**优先用后端 `change` 字段**。
+ * ⚠️ **2026-11-13 新增** —— 计算涨跌额 / 涨跌幅。
  *
- * ## 背景（实测取证）
+ * ## 后端字段口径（**2026-11-14 全接口实测取证**）
  *
- * 后端 `/market/quotes` 返回的 `prev`（昨收）**不可信**：
- * - **CN / HK**：**100%** `p == prev` ⇒ 用 `p - prev` 自算 ⇒ 涨跌**恒为 0**（页面显示灰色）
- * - **US**：11 只里 5 只 `sign(p - prev)` 与 `sign(change)` **矛盾**
+ * 实测接口：`GET /market/quotes` / `/market/rank` / `/market/indices`
+ *         `/market/sectors/{name}/detail` / `/market/kline`
  *
- * 但后端的 `change` 是**正确的涨跌幅百分比**（已用美股盘口买一价交叉验证，
- * 8/13 精确吻合到分位）。
- * ⇒ **涨跌幅一律以后端 `change` 为准**，`p - prev` 只作兜底。
+ * | 字段 | 口径 | 取证 |
+ * |---|---|---|
+ * | `/market/indices` 的 `change` | **涨跌幅 %** | 同条目另有 `change_price`（涨跌额）：`IXIC change=-0.91, change_price=-229.82`，而 `-229.82 / 25136.27 * 100 = -0.9143%` ⇒ `change` 必是 % |
+ * | `/market/rank` 的 `change` | **涨跌幅 %** | 与「板块成分股 `change`」逐条比对，39/39 完全一致；而板块成分股 `change` 已由「成分股均值 == 板块 change」自证为 % |
+ * | `/market/sectors` 的 `change` | **涨跌幅 %** | 11 个板块的 `change` 与其成分股 `change` 均值逐一吻合 |
+ * | `/market/quotes` 的 `change` | **CN/HK = %；US 不可用** | 见下方「美股特例」 |
  *
- * 详见 `docs/三市场与同花顺差异对比-2026-11-13.md` 附录 B。
+ * ## ⚠️ 美股特例（US）—— `change` 与真实涨跌**完全对不上**
+ *
+ * 实测（同一时刻，`prev` 在 US 是**可信**的 ⇒ 真值可算）：
+ * ```
+ * gb_nvda  quotes.change = -4.86   真涨跌幅 = +0.082%   真涨跌额 = +0.135
+ * gb_jnj  quotes.change = +1.01   真涨跌幅 = -0.039%   真涨跌额 = -0.110
+ * ```
+ * ⇒ 11/11 个美股标的的 `change` **既不等于 % 也不等于涨跌额**
+ *   （与真% 差 0.16~4.99，与真额 差 0.10~5.00）⇒ **美股直接忽略 `change`**。
+ *
+ * ## 三级优先级
+ *
+ * 1. **`prev` 可信**（`prev !== 0 && prev !== p`）⇒ 直接自算 `p - prev`。
+ *    —— 实测美股 `/market/rank.change`（= %）与自算值**精确吻合**
+ *    （aapl -0.02 / nvda 0.08 / meta 0.02 …）⇒ 这条最准。
+ * 2. **`prev` 坏了**（`p === prev`，CN/HK 后端把昨收写成最新价）
+ *    但给了 `change`（= %）⇒ 反推昨收：`prev' = p / (1 + change/100)`，
+ *    涨跌幅 = `change`（**直接就是 %**，无需再算）。
+ *    —— 实测 A股反推昨收 **16/16** 落在 `[low, high]` 区间内，数值自洽。
+ * 3. 都没有 ⇒ 平盘（0）
+ *
+ * ## ⚠️ 绝不能把 `change` 当「涨跌额」用
+ *
+ * 旧实现（2026-11-14 之前）把 `quotes.change` 当涨跌额 ⇒ CN/HK 反推出
+ * `prev' = p - change` ⇒ 涨跌幅**偏差极大**（腾讯 `-0.76%` 实为 `-2.959%`；
+ * 宁德时代 `-0.40%` 实为 `-0.96%`）。
  *
  * @param p      最新价
- * @param prev   昨收（后端值，可能不可信）
- * @param change 后端涨跌幅（%），优先使用
+ * @param prev   昨收（后端值；CN/HK 不可信，US 可信）
+ * @param change 后端 `change`（CN/HK = **涨跌幅 %**；US 不可用）
  */
 export function calcChange(
   p: number,
   prev: number,
   change?: number,
 ): { change: number; pct: number } {
-  /** 后端给了可信的涨跌幅 ⇒ 直接用 */
-  if (typeof change === 'number' && Number.isFinite(change)) {
-    const pct = change;
-    /** 由 % 反推涨跌额：涨跌额 = 最新价 × (pct/100) / (1 + pct/100) */
-    const denom = 1 + pct / 100;
-    const amt = denom !== 0 ? (p * (pct / 100)) / denom : 0;
-    return { change: amt, pct };
+  /**
+   * ① **昨收可信**（`prev !== 0 && prev !== p`）⇒ 直接自算。
+   *
+   * 这是最准的一条：实测美股 `/market/rank` 的 `change`（= 涨跌幅 %）
+   * 与这里的自算值**精确吻合**（aapl -0.02 / msft 0 / nvda 0.08 …）。
+   */
+  if (prev && prev !== p) {
+    const amt = p - prev;
+    return { change: amt, pct: (amt / prev) * 100 };
   }
-  /** 兜底：用昨收自算（后端未提供 change 时） */
-  if (!prev) return { change: 0, pct: 0 };
-  const amt = p - prev;
-  return { change: amt, pct: (amt / prev) * 100 };
+
+  /**
+   * ② **昨收坏了**（`p === prev`）⇒ 用后端 `change`（= 涨跌幅 %）反推昨收。
+   *
+   * ⚠️ 后端 `change` 已是百分比 ⇒ 涨跌幅**直接取它**，不要二次换算。
+   * 反推昨收仅用于内部校验（必须为正、且与 `p` 同量级）。
+   */
+  if (typeof change === 'number' && Number.isFinite(change) && change !== 0) {
+    const prevGuess = p / (1 + change / 100);
+    /**
+     * 反推昨收合法性校验：
+     * - `prevGuess > 0`（价格为正）
+     * - `|prevGuess - p| / p < 50%`（单日涨跌不可能超 50%，
+     *   用它挡住明显异常的 `change`）
+     */
+    const sane = prevGuess > 0 && p > 0 && Math.abs(prevGuess - p) / p < 0.5;
+    if (sane) {
+      return { change: prevGuess * (change / 100), pct: change };
+    }
+  }
+
+  /** ③ 都没有 ⇒ 平盘 */
+  return { change: 0, pct: 0 };
 }
 
 /** 价格小数位：港股/美股按整数或两位处理 */

@@ -43,6 +43,7 @@ import { useAppStore } from '../store/useAppStore';
 import { useMarketClock } from '../hooks/useLiveQuotes';
 import { ALL_QUOTES } from '../data/quotes';
 import { marketStatusText } from '../utils/marketSession';
+import { calcChange } from '../utils/format';
 import { useRemoteMarket, useRemoteIndices } from '../hooks/useRemoteData';
 import { useAccountGuard } from '../hooks/useAccountGuard';
 import { useWatchToggle } from '../hooks/useWatchToggle';
@@ -164,6 +165,21 @@ export function MarketScreen() {
    * 页面里原有的 `QUOTES[code]` / `findQuote(code)` **零改动**即拿到真实数据。
    */
   const { refresh: refreshQuotes, list: backendQuotes } = useRemoteMarket(mkt);
+
+  /**
+   * ⚠️ **2026-11-14** —— 跑马灯需要**三市场**的指数行情。
+   *
+   * 跑马灯（`.ticker`）展示 CN + HK + US 全部指数，
+   * 但 `useRemoteMarket(mkt)` 只拉**当前 Tab 的市场** ⇒
+   * 切到「A股」Tab 时，跑马灯里的港股/美股指数没有行情数据 ⇒ **显示空白**。
+   *
+   * ⇒ 这里**额外**拉一次**全部市场**行情（`market = undefined`），
+   *   写入同一张静态表（`applyRemoteQuotes`）⇒ 跑马灯三市场都有数据。
+   *
+   * ⚠️ `useRemoteMarket` 内部有 `loading` 状态切换，会触发一次额外渲染，
+   *   但不会影响页面（`list` 未被使用）。
+   */
+  useRemoteMarket(undefined);
 
   /**
    * 行情状态说明（对应原型 `mktStatus`）。
@@ -346,18 +362,23 @@ export function MarketScreen() {
    * 后端 `/market/sectors` 只返回 `{ name, change, leader }`，
    * **没有领涨股的涨跌幅** ⇒ 之前前端写死 `leaderChange={20}`（假数据）。
    *
-   * ⇒ 现在从**后端行情表**（`/market/quotes` 覆盖后的 `QUOTES`）里查该股的 `change`。
+   * ⇒ 现在从**后端行情表**（`/market/quotes` 覆盖后的 `QUOTES`）里查该股的涨跌，
+   *   用 `calcChange()` 换算成**百分比**。
    *
    * ⚠️ 后端 `leader` 给的是**中文名**（如「英伟达」「贵州茅台」），
    *   而行情表按**代码**索引 ⇒ 先按名字反查代码。
+   *
+   * ⚠️ **口径提醒（2026-11-14 实测）**：`/market/quotes` 的 `change`
+   *   在 CN/HK 是**涨跌幅 %**、US 不可用 ⇒ 一律经 `calcChange()` 换算，
+   *   不要直接当百分比用。
    */
   const sectorLeaderPct = useCallback(
     (leaderName: string): number => {
       if (!leaderName) return 0;
       /** 按中文名反查代码（`ALL_QUOTES` 的 `name` 字段） */
       const hit = Object.values(ALL_QUOTES).find((x) => x?.name === leaderName);
-      const chg = hit?.change;
-      return typeof chg === 'number' && Number.isFinite(chg) ? chg : 0;
+      if (!hit) return 0;
+      return calcChange(hit.p, hit.prev, hit.change).pct;
     },
     [],
   );
@@ -580,18 +601,24 @@ export function MarketScreen() {
    * ⚠️ **2026-11-13：改为按涨跌幅降序**（原按后端返回顺序 = 静态表序，无意义）。
    *
    * 依据：后端 `prev` 不可信（CN/HK 100% `p == prev`），
-   *   ⇒ 排序键必须用**后端 `change`（涨跌幅 %）**，不能用 `p - prev` 自算。
+   *   ⇒ 排序键必须用 `calcChange()`（它会用后端 `change` 反推涨跌幅），
+   *   **不能**用 `p - prev` 自算。
    *
-   * ⚠️ 注：后端 `/market/rank?type=gain` 在 **CN/HK 未排序**（排序键为 0），
-   *   US 才生效 ⇒ 这里统一用 `/market/quotes` 的 `change` 自己排，三市场行为一致。
+   * ⚠️ **不能直接拿 `q.change` 当百分比排**（2026-11-14 实测复核）：
+   *   实测 A股 `quotes.change = 1.77` 本身就是**涨跌幅 %**（不是涨跌额）；
+   *   而美股 `gb_nvda` 的 `quotes.change = -4.86` 则**不可用**
+   *   （真实涨跌幅是 `+0.08%`）⇒ 直接排会把美股排反。
+   *
+   * ⚠️ 注：后端 `/market/rank?type=gain` 在 **CN/HK 未排序**（排序键恒 0），
+   *   US 才生效 ⇒ 这里统一用 `/market/quotes` 自己排，三市场行为一致。
    */
   const hotCodes = useMemo(() => {
     const fromBackend = backendQuotes
       .filter((q) => q.mkt === mkt && !q.idx)
       .map((q) => ({
         code: q.code,
-        /** 涨跌幅（%）—— 后端给的，可信 */
-        pct: typeof q.change === 'number' && Number.isFinite(q.change) ? q.change : 0,
+        /** 涨跌幅（%）—— 由 `calcChange` 按市场分流换算 */
+        pct: calcChange(q.p, q.prev, q.change).pct,
       }));
     /** 涨跌幅降序；同值时保持后端返回顺序（稳定） */
     fromBackend.sort((a, b) => b.pct - a.pct);

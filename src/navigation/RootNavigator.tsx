@@ -9,6 +9,7 @@ import {
 } from '@react-navigation/native';
 import { createNativeStackNavigator } from '@react-navigation/native-stack';
 import { useTheme } from '../theme/ThemeContext';
+import { useRemoteUnreadCount } from '../hooks/useRemoteData';
 import { BottomTabBar } from './BottomTabBar';
 import { MarketScreen } from '../screens/MarketScreen';
 import { WatchScreen } from '../screens/WatchScreen';
@@ -243,6 +244,15 @@ export function RootNavigator() {
   const { colors, isDark } = useTheme();
   const navRef = useRef<NavigationContainerRef<RootStackParamList>>(null);
   useWebDeepLink();
+
+  /**
+   * ⚠️ **2026-11-14 内测反馈 #1** —— 全局拉取站内信未读数。
+   *
+   * 角标在「市场 / 自选 / 我的」三个 Tab 的右上角，
+   * 若只在消息页拉取 ⇒ 其它页面显示的是**持久化的旧数据**
+   * ⇒ 「没有信息却显示数字 / 数字与内容对不上」。
+   */
+  useRemoteUnreadCount();
 
   const navTheme = {
     ...(isDark ? DarkTheme : DefaultTheme),

@@ -19,6 +19,15 @@ export interface UserProfile {
   nickname: string;
   /** 头像索引 0~5 */
   avatar: number;
+  /**
+   * ⚠️ **自定义图片头像 URL**（2026-11-14）
+   *
+   * ⚠️ 后端 `GET /user/profile` **当前不下发**此字段（只返回 `avatar` 索引），
+   *   ⇒ 前端图片头像暂走**本地持久化**（`useAppStore.user.avatarUrl`）。
+   *
+   * 后端支持后（见缺陷清单 B-31），此字段可直接使用。
+   */
+  avatarUrl?: string;
   hasPassword: boolean;
   hasFundPassword: boolean;
   createdAt: number;
@@ -125,6 +134,30 @@ export interface AccountStatus {
   usdtAddrs: UsdtAddress[];
   /** ⚠️ 后端已实现 */
   tradePerms: Record<'CN' | 'HK' | 'US', TradePermStatus>;
+  /* ------------------------------------------------------------------ *
+   * ⚠️ **2026-11-14 全接口实测新增字段**（前端原类型全缺）
+   * ------------------------------------------------------------------ */
+  /**
+   * ⚠️ **是否已提交实名认证**（实测 `GET /account/status` 返回）。
+   *
+   * ⚠️ **后端 `openStep` 不会因为提交实名而推进** ——
+   *   实测：提交实名后 `identitySubmitted: true` / `auditStatus: "pending"`，
+   *   但 `openStep` **仍是 0**。
+   *   ⇒ 前端若直接用 `st.openStep` 覆盖本地进度，
+   *     App 重启后用户会被**打回第 0 步（重新实名）**，
+   *     而后端此时会返 `40302 实名认证资料审核中，请勿重复提交` ⇒ **死循环**。
+   *
+   * ⇒ 前端必须用 `identitySubmitted` / `cards` / `opened` **自行推导**步骤。
+   */
+  identitySubmitted?: boolean;
+  /** ⚠️ 审核状态：`none` / `pending` / `approved` / `rejected`（实测值） */
+  auditStatus?: 'none' | 'pending' | 'approved' | 'rejected' | (string & {});
+  /** ⚠️ 审核状态码（`-1` = 未提交 / `0` = 待审） */
+  auditStatusCode?: number;
+  /** ⚠️ 审核备注 / 驳回原因 */
+  auditRemark?: string;
+  /** ⚠️ 审核时间戳（实测未审核时为 `0`） */
+  auditTime?: number;
 }
 
 export interface IdentityResult {
@@ -209,11 +242,23 @@ export interface ApiQuote {
   p: number;
   prev: number;
   /**
-   * ⚠️ **后端涨跌幅（%）**（2026-11-13）
+   * ⚠️ **后端 `change`**（2026-11-14 全接口实测复核）
    *
-   * ⚠️ 后端的 `prev`（昨收）字段**不可信**（CN/HK 100% `p == prev`），
-   *   但 `change` 是**正确的涨跌幅百分比**（已用盘口买一价交叉验证）。
-   * ⇒ 前端涨跌幅必须用这个字段，不能用 `p - prev` 自算。
+   * ## 实测口径：**CN/HK = 涨跌幅 %；US 不可用**
+   *
+   * | 取证 | 结论 |
+   * |---|---|
+   * | `/market/indices` 同条目另有 `change_price`（涨跌额）：`IXIC change=-0.91, change_price=-229.82`，`-229.82/25136.27*100 = -0.9143%` | `change` = **%** |
+   * | 板块成分股 `change` 与 `/market/rank.change` **逐条一致**（39/39） | 那两者 = **%** |
+   * | A股 `change` 按 **%** 反推昨收 → **16/16** 落在 `[low, high]` 区间内 | A股 = **%** |
+   * | 美股 `change` 与真实值**完全对不上**（`gb_nvda -4.86` vs 真 `+0.082%`） | **US 忽略** |
+   *
+   * ⚠️ **为什么必须有这个字段**：
+   *   后端 `prev`（昨收）字段**坏了** —— CN/HK 100% `p == prev`，
+   *   ⇒ 前端若用 `p - prev` 自算涨跌，A股/港股会**恒为 0**（显示灰色）。
+   *
+   * ⇒ ⚠️ **绝不要直接当涨跌额用**（旧代码踩过坑）。
+   *   统一走 `src/utils/format.ts` 的 `calcChange()`。
    */
   change?: number;
   d: number;
@@ -224,6 +269,14 @@ export interface ApiQuote {
   low: number;
   volume: number;
   amount: number;
+  /**
+   * ⚠️ **2026-11-14 实测新增** —— 均价。
+   * ```
+   * 600519 avg = 1425.29   （与 `p` / `open` 同量级，合理）
+   * gb_aapl avg = 0        （美股后端未填）
+   * ```
+   */
+  avg?: number;
   marketCap: number;
   /** 格式化市值文本 */
   mktCap: string;
@@ -240,6 +293,18 @@ export interface ApiIndex {
   p: number;
   prev: number;
   d: number;
+  /**
+   * ⚠️ **涨跌幅 %**（2026-11-14 实测）。
+   *
+   * 取证：`/market/indices` 同条目另有 `change_price`（涨跌额）：
+   * ```
+   * IXIC  change = -0.91   change_price = -229.82
+   *        -229.82 / 25136.27 * 100 = -0.9143%   ← change 是 %
+   * ```
+   */
+  change?: number;
+  /** ⚠️ **涨跌额**（仅美股指数后端填了；A/港股恒为 0） */
+  change_price?: number;
 }
 
 export interface ApiConstituent {
@@ -302,19 +367,47 @@ export interface ApiDistribution {
   items: { label: string; count: number }[];
 }
 
+/**
+ * ⚠️ **2026-11-14 全接口实测** —— 板块 `change` 的口径。
+ *
+ * 实测（`GET /market/sectors`）：
+ * ```
+ * {"name":"半导体","change":0.02,"leader":"英伟达"}
+ * {"name":"医药","change":-0.01,"leader":"恒瑞医药"}
+ * ```
+ * 板块 `change` 与其成分股 `change` **同单位（涨跌幅 %）**：
+ * 半导体 `change=0.02`，成分股均值 = 0.0233 ★一致。
+ *
+ * ⚠️ **旧实现把它当小数**（`Math.abs(change) <= 1` 时 `* 100`）
+ *   ⇒ `0.02%` 被放大成 `2.00%`（**100 倍误差**）⇒ 已修正为直接使用。
+ *
+ * ⚠️ **后端不返回 `leaderChange`**（领涨股涨跌幅）⇒
+ *   前端需自己从行情表里查领涨股代码算（见 `MarketScreen.tsx`）。
+ */
 export interface ApiSector {
   name: string;
+  /** ⚠️ **涨跌幅 %**（不是小数！） */
   change: number;
+  /** 领涨股**名称**（无涨跌幅字段） */
   leader: string;
 }
 
+/**
+ * 板块详情（`GET /market/sectors/{name}/detail`）。
+ *
+ * ⚠️ **2026-11-14 实测** —— `stocks[].change` 是**涨跌幅 %**
+ * （`gb_nvda` = `0.08`，与 `/market/rank` 完全一致），
+ * **不是**涨跌额。
+ */
 export interface ApiSectorDetail {
   name: string;
+  /** ⚠️ **涨跌幅 %** */
   change: number;
   leader: string;
   up: number;
   down: number;
   inflow: string;
+  /** ⚠️ `change` 是**涨跌幅 %** */
   stocks: { code: string; name: string; price: number; change: number }[];
 }
 
@@ -450,6 +543,21 @@ export interface ApiOrderCalc {
   lotSize: number;
   referencePrice: number;
   maxAmount: number;
+  /**
+   * ⚠️ **2026-11-14 实测新增** —— 预估手续费。
+   * ```json
+   * { "availableCash":0, ..., "maxAmount":0, "estimatedFee":0, "feeItems":[] }
+   * ```
+   */
+  estimatedFee?: number;
+  /** ⚠️ **2026-11-14 实测新增** —— 分项费用明细 */
+  feeItems?: {
+    name: string;
+    amount: number;
+    rate?: number;
+    note?: string;
+    [k: string]: unknown;
+  }[];
 }
 
 /* ================================================================== *
@@ -561,7 +669,19 @@ export type DepositStatus = 'reviewing' | 'arrived';
 export type WithdrawStatus = 'reviewing' | 'arrived' | 'cancelled';
 
 export interface ApiDepositOrder {
-  id: string;
+  /**
+   * ⚠️ **2026-11-14 实测：后端返回的是数字**（`id: 30`），不是字符串。
+   * ⇒ 类型放宽为 `string | number`（前端只做展示 / 列表 key，不做算术）。
+   */
+  id: string | number;
+  /**
+   * ⚠️ **2026-11-14 实测新增** —— `POST /fund/deposits` 会返回**订单号**，
+   *   但 `GET /fund/deposits` **不返回**（只有 POST 有）。
+   * ```json
+   * { "id": 30, "orderSn": "C2026111406473175920b8a92ba00b48", ... }
+   * ```
+   */
+  orderSn?: string;
   currency: string;
   amount: number;
   /** ⚠️ v2.1 快照字段（后端已实现） */
@@ -579,12 +699,16 @@ export interface ApiDepositOrder {
   network?: string;
   voucherImageId?: string;
   status: DepositStatus;
-  createdAt: number;
-  arrivedAt: number | null;
+  /**
+   * ⚠️ **2026-11-14 实测** —— `POST /fund/deposits` 返回时**没有** `createdAt` /
+   *   `arrivedAt`（只有 `GET` 列表有）⇒ 可选。
+   */
+  createdAt?: number;
+  arrivedAt?: number | null;
 }
 
 export interface ApiWithdrawOrder {
-  id: string;
+  id: string | number;
   currency: string;
   amount: number;
   amountCNY?: number;
@@ -614,7 +738,8 @@ export interface ApiWithdrawOrder {
  */
 export interface ApiFundRecords {
   items: {
-    id: string;
+    /** ⚠️ **2026-11-14 实测：后端返回的是数字**（`id: 30`） */
+    id: string | number;
     /**
      * ⚠️ 后端实际字段是 **`kind`**（`deposit` / `withdraw`）。
      * `type` 是兼容别名（部分接口用 `type`）。
@@ -679,6 +804,10 @@ export interface ApiWatchItem {
   p: number;
   prev: number;
   d: number;
+  /**
+   * ⚠️ **2026-11-14 实测**：后端返回的是**年份**（`2026000`），不是时间戳
+   *   ⇒ 展示时会被 `toMs()` 判为无效 ⇒ 显示 `--`（可接受，不要当时间戳用）。
+   */
   addedAt: number;
 }
 
@@ -1014,6 +1143,24 @@ export interface ApiPlacementSub {
   lockMonths?: number;
 }
 
+/**
+ * ⚠️ **2026-11-14 全接口实测** —— `GET /ipo/list` 的字段类型与文档不一致。
+ *
+ * 实测返回：
+ * ```json
+ * { "code":"02718","name":"星海智能","market":"HK","price":"32.80","lot":200,
+ *   "fee":"6,626.13","end":"10-29 12:00","list":"11-03","status":"可认购",
+ *   "gain":null,"oversub":null }
+ * { "code":"07638", ... "status":"可认购", "oversub":"850倍" }   ← ⚠️ 是**字符串**
+ * { "code":"02512", ... "status":"首日收盘 +32.5", "oversub":"1180倍" }  ← ⚠️ status 不是枚举
+ * ```
+ *
+ * ⚠️ **两处接错**：
+ *  1. `oversub` 是**字符串**（`"850倍"` / `null`），**不是** `number`。
+ *     ⇒ 前端 `${i.oversub}倍` 会渲染成「850倍倍」。
+ *  2. `status` 除 `可认购` / `待上市` 外，还有**首日表现文案**（`首日收盘 +32.5`）。
+ *     ⇒ 前端 `i.st === '已上市'` 的筛选**永远筛不出已上市的新股**。
+ */
 export interface ApiIpoItem {
   code: string;
   name: string;
@@ -1023,9 +1170,13 @@ export interface ApiIpoItem {
   fee: string;
   end: string;
   list: string;
-  status: '可认购' | '待上市' | '已上市';
+  /**
+   * ⚠️ **实测值不止三种** —— 还可能是首日表现文案（`首日收盘 +32.5`）。
+   */
+  status: '可认购' | '待上市' | '已上市' | (string & {});
   gain: number | null;
-  oversub: number | null;
+  /** ⚠️ **实测是字符串**（`"850倍"`）或 `null` —— 不是数字 */
+  oversub: string | number | null;
 }
 
 export interface ApiIpoList {

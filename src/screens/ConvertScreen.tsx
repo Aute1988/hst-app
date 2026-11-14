@@ -240,12 +240,15 @@ export function ConvertScreen() {
             />
           )}
           <FCard padded>
-            {/* 原型 `<div class="fsh">卖出</div>` */}
-            <FieldLabel>卖出</FieldLabel>
+            {/* 原型 `<div class="fsh">卖出</div>`
+                ⚠️ **2026-11-14 内测反馈 #3**：货币兑换**不该用「买入/卖出」**
+                （那是股票交易的措辞，货币兑换没有买卖行为）
+                ⇒ 改为「转出 / 转入」。 */}
+            <FieldLabel>转出</FieldLabel>
             <View style={st.chipRow}>
               {/**
-               * ⚠️ 用户需求 2：卖出方向**不含 USDT**
-               *   （USDT 是兑换的买入目标，不能再作为卖出源）。
+               * ⚠️ 用户需求 2：转出方向**不含 USDT**
+               *   （USDT 是兑换的转入目标，不能再作为转出源）。
                */}
               {CUR_OPTIONS.filter((o) => o.value !== 'USDT').map((o) => (
                 <Chip
@@ -263,10 +266,12 @@ export function ConvertScreen() {
                 ⚠️ CSS 外边距合并：前一个兄弟 `.amt` 的 `margin-bottom:10px`
                 与本元素 `margin-top:8px` **合并**为 max(10,8)=10px。
                 RN 不合并 → 这里 marginTop 传 0，由 AmountInput 的
-                marginBottom:10 承担（与 Deposit 页同样处理）。 */}
-            <FieldLabel>买入</FieldLabel>
+                marginBottom:10 承担（与 Deposit 页同样处理）。
+
+                ⚠️ **2026-11-14 内测反馈 #3**：「买入」→「转入」。 */}
+            <FieldLabel>转入</FieldLabel>
             <View style={st.chipRow}>
-              {/* ⚠️ 用户需求 2：买入方向**包含 USDT** —— 可以兑换成 USDT */}
+              {/* ⚠️ 用户需求 2：转入方向**包含 USDT** —— 可以兑换成 USDT */}
               {CUR_OPTIONS.map((o) => (
                 <Chip
                   key={o.value}

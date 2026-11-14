@@ -56,7 +56,7 @@ import { ScalePressable } from '../components/press';
 import { findQuote } from '../data/quotes';
 import { useAppStore } from '../store/useAppStore';
 import { useRemoteKline, useBackendStockCodes } from '../hooks/useRemoteData';
-import { fx, calcChange } from '../utils/format';
+import { fx, fxOrDash, calcChange } from '../utils/format';
 import type { RootStackParamList } from '../navigation/routes';
 
 type Nav = NativeStackNavigationProp<RootStackParamList>;
@@ -620,7 +620,7 @@ export function LandscapeScreen() {
               },
             ]}
           >
-            {q ? fx(q.p, q.d) : '--'}
+            {q ? fxOrDash(q.p, q.d) : '--'}
           </Text>
           <Text
             style={[

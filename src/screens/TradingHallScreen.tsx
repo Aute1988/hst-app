@@ -34,7 +34,7 @@ import { SegRow } from '../components/forms';
 import { ScalePressable } from '../components/press';
 import { ALL_QUOTES, MARKET_RULES } from '../data/quotes';
 import { WALLET, HOLDINGS, type Currency } from '../data/funds';
-import { fx, fmtPercent, calcChange } from '../utils/format';
+import { fx, fxOrDash, fmtPercent, calcChange } from '../utils/format';
 import { useFlash } from '../hooks/useAnimations';
 import { useQuotesVersion, useLiveQuote } from '../hooks/useLiveQuotes';
 import { useAccountGuard } from '../hooks/useAccountGuard';
@@ -138,7 +138,11 @@ function TradeRow({
             { color: c, fontSize: 14 * fontScale, fontWeight: '600', opacity: flash },
           ]}
         >
-          {fx(live.p, q.d)}
+          {/**
+           * ⚠️ **2026-11-14 全接口实测** —— 后端美股个股全部返回 `p = 0`
+           *   ⇒ 显示 `--`（诚实空状态），而不是误导性的 `0.00`。
+           */}
+          {fxOrDash(live.p, q.d)}
         </Animated.Text>
       </View>
 

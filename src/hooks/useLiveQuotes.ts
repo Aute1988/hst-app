@@ -285,7 +285,7 @@ export function useLiveQuote(code: string): LiveQuote {
   const p = prices[code] ?? raw?.p ?? 0;
   const prev = raw?.prev ?? p;
   /**
-   * ⚠️ **2026-11-13** —— 涨跌幅优先用**后端 `change`**，不要用 `p - prev` 自算。
+   * ⚠️ **2026-11-13** —— 涨跌幅用 `calcChange()`（**优先后端 `change` 涨跌额**）。
    *   （后端 `prev` 对 CN/HK 是错的，自算会让涨跌幅恒为 0 ⇒ 显示灰色）
    */
   const { change, pct } = calcChange(p, prev, raw?.change);

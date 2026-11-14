@@ -76,7 +76,7 @@
  * 见本文件 `useNoFocusRing()`。
  */
 import React, { useEffect, useState } from 'react';
-import { View, Text, ScrollView, StyleSheet, Animated, Platform } from 'react-native';
+import { View, Text, ScrollView, StyleSheet, Animated, Platform, Image } from 'react-native';
 import { LinearGradient } from 'expo-linear-gradient';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useNavigation } from '@react-navigation/native';
@@ -233,10 +233,16 @@ export function SettingsScreen() {
   /**
    * ⚠️ **后端接入** —— 读取偏好（`GET /user/preferences`）。
    *
-   * ⚠️ **后端当前 500**：`10500 method not exist:think\db\Query->smrzInfo`
-   *   （后端 bug，不是前端问题）⇒ 拉取失败时保留本地默认值。
+   * ⚠️ **2026-11-14 实测复核**：后端 GET **已正常**（`code=0`），
+   *   旧注释说的 `10500 method not exist:…smrzInfo`（500）**已不存在**。
    *
-   * ⚠️ 后端 GET 返回的是**字符串** `"1"` / `"0"`（不是布尔）⇒ 需转换。
+   * ⚠️ 实测 GET 返回：
+   *   ```json
+   * { "theme": "white", "riseFall": "redUp", "fontSizeLevel": "normal",
+   *   "pushEnabled": "1", "liveRefreshEnabled": "1" }
+   * ```
+   *   ⚠️ `pushEnabled` / `liveRefreshEnabled` 是**字符串** `"1"` / `"0"`
+   *   （不是布尔）⇒ 需转换；`theme` / `riseFall` / `fontSizeLevel` 是字符串。
    */
   useEffect(() => {
     if (isAuditMode()) return;
@@ -397,14 +403,23 @@ export function SettingsScreen() {
               {/**
                * 原型 `avHtml(40)`：`background:linear-gradient(135deg,C1,C2)`。
                * `start:{x:0,y:0} end:{x:1,y:1}` = 135°（左上 → 右下）✅
+               *
+               * ⚠️ **自定义图片头像**（2026-11-14）—— 后端只存索引，
+               *    图片走本地持久化 ⇒ 有 `avatarUrl` 时渲染图片。
                */}
-              <LinearGradient
-                colors={preset.colors}
-                start={{ x: 0, y: 0 }}
-                end={{ x: 1, y: 1 }}
-                style={StyleSheet.absoluteFill}
-              />
-              <Text style={st.avxText}>{preset.ch}</Text>
+              {user.avatarUrl ? (
+                <Image source={{ uri: user.avatarUrl }} style={StyleSheet.absoluteFill} />
+              ) : (
+                <>
+                  <LinearGradient
+                    colors={preset.colors}
+                    start={{ x: 0, y: 0 }}
+                    end={{ x: 1, y: 1 }}
+                    style={StyleSheet.absoluteFill}
+                  />
+                  <Text style={st.avxText}>{preset.ch}</Text>
+                </>
+              )}
             </View>
             {/* 原型 `<span class="fr" style="color:#C0C6D0">›</span>` */}
             <Text style={{ color: '#C0C6D0', fontSize: 13 * fontScale, textAlign: 'right' }}>
@@ -693,6 +708,7 @@ export function SettingsScreen() {
         visible={avatarVisible}
         onClose={() => setAvatarVisible(false)}
         value={avatarIndex}
+        avatarUrl={user.avatarUrl}
         onChange={async (i) => {
           setUser({ avatar: i });
           /**
@@ -707,6 +723,15 @@ export function SettingsScreen() {
             const msg = e instanceof api.ApiError ? e.message : '同步失败，请稍后重试';
             showToast(msg);
           }
+        }}
+        onUpload={async ({ fileId, url }) => {
+          /**
+           * ⚠️ **自定义图片头像** —— 后端 `PUT /user/profile/avatar` 实测
+           *    只认索引 `0~5`，传 `avatarImageId` 会被**静默忽略并重置为 0**
+           *    ⇒ 这里**本地持久化** URL（后端修好后自动生效，无需改 UI）。
+           */
+          setUser({ avatarUrl: url });
+          showToast('头像已更新');
         }}
       />
       <NicknameSheet

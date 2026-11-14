@@ -158,7 +158,8 @@ export function FundOrdersScreen() {
   const depList = useMemo<DepositOrderItem[]>(
     () =>
       remote.deposits.map((d) => ({
-        id: d.id,
+        /** ⚠️ **2026-11-14 实测** —— 后端 `id` 是**数字**，前端 key 用字符串 */
+        id: String(d.id),
         currency: (d.currency ?? 'HKD') as DepositOrderItem['currency'],
         amount: d.amount ?? 0,
         fee: d.fee ?? 0,
@@ -180,7 +181,8 @@ export function FundOrdersScreen() {
   const wdrList = useMemo<WithdrawOrderItem[]>(
     () =>
       remote.withdrawals.map((w) => ({
-        id: w.id,
+        /** ⚠️ **2026-11-14 实测** —— 后端 `id` 是**数字**，前端 key 用字符串 */
+        id: String(w.id),
         currency: (w.currency ?? 'HKD') as WithdrawOrderItem['currency'],
         amount: w.amount ?? 0,
         fee: w.fee ?? 0,
@@ -203,7 +205,8 @@ export function FundOrdersScreen() {
     if (!remote.records.length) return [];
     return remote.records
       .map((r) => ({
-        id: r.id,
+        /** ⚠️ **2026-11-14 实测** —— 后端 `id` 是**数字**，前端 key 用字符串 */
+        id: String(r.id),
         /**
          * ⚠️ **后端接入（2026-11-12 实测）** —— 区分出入金的字段是 **`kind`**，
          *   不是 `type`（`GET /fund/records` 合并视图的实测返回）。

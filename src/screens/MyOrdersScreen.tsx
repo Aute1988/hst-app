@@ -43,12 +43,10 @@ import { useToast } from '../components/toast';
 import {
   useAppStore,
   type OrderItem,
-  type WithdrawStatus,
-  type WithdrawOrderItem,
 } from '../store/useAppStore';
 import { useRemoteOrders } from '../hooks/useRemoteData';
 import * as api from '../api';
-import { fx, fmtMoney, toMs } from '../utils/format';
+import { fx, toMs } from '../utils/format';
 import type { RootStackParamList } from '../navigation/routes';
 
 type Nav = NativeStackNavigationProp<RootStackParamList>;
@@ -61,10 +59,12 @@ type Nav = NativeStackNavigationProp<RootStackParamList>;
  *   `seg('odSeg',['全部','待成交','已成交','已撤单','待审核'],t,'odTab')`
  *   —— 5 档，含「待审核」。
  *
- * ⚠️ 同时保留上一轮的「提现订单」分页（用户需求 4 的另一半）：
- *   交易订单 5 档 + 「提现订单」1 档 = 共 6 档。
+ * ⚠️ **2026-11-14 内测反馈 #4** —— 移除「提现订单」分页。
+ *   原型 L1722 的 seg 只有 **5 档**（无「提现订单」）⇒ 以原型为准。
+ *   ⇒ 提现单在**「资金提取 / 资金记录」**页（`FundOrdersScreen`）查看，
+ *     「我的订单」只放**交易订单**。
  */
-type Filter = '全部' | '待成交' | '已成交' | '已撤单' | '待审核' | '提现订单';
+type Filter = '全部' | '待成交' | '已成交' | '已撤单' | '待审核';
 
 const FILTERS: { label: string; value: Filter }[] = [
   { label: '全部', value: '全部' },
@@ -73,7 +73,6 @@ const FILTERS: { label: string; value: Filter }[] = [
   { label: '已撤单', value: '已撤单' },
   /** ⚠️ 用户需求 4：按原型补回「待审核」 */
   { label: '待审核', value: '待审核' },
-  { label: '提现订单', value: '提现订单' },
 ];
 
 /**
@@ -81,8 +80,6 @@ const FILTERS: { label: string; value: Filter }[] = [
  * —— 只有「待成交」映射到内部状态「已报」，其余同名。
  *
  * ⚠️ 用户需求 4：「待审核」映射到内部状态 `reviewing`。
- *
- * ⚠️ 「提现订单」不是交易订单的状态，单独处理（见下方分支）。
  */
 const FILTER_TO_STATUS: Record<Filter, OrderItem['status'] | undefined> = {
   全部: undefined,
@@ -90,7 +87,6 @@ const FILTER_TO_STATUS: Record<Filter, OrderItem['status'] | undefined> = {
   已成交: 'filled',
   已撤单: 'cancelled',
   待审核: 'reviewing',
-  提现订单: undefined,
 };
 
 /** 原型 `.od-st` 的显示文案 */
@@ -120,26 +116,6 @@ function statusColor(o: OrderItem, ac: string, down: string): string {
   }
 }
 
-/* ------------------------------------------------------------------ *
- * 提现订单 —— 用户需求 4
- *
- * 三个状态：**已取消 / 待审核 / 已到账**
- * ------------------------------------------------------------------ */
-
-/** 提现状态 → 文案 */
-const WD_STATUS_TEXT: Record<WithdrawStatus, string> = {
-  cancelled: '已取消',
-  reviewing: '待审核',
-  arrived: '已到账',
-};
-
-/** 提现状态 → 配色（已到账=绿 / 待审核=橙 / 已取消=灰） */
-function wdStatusColor(s: WithdrawStatus, ac: string, down: string): string {
-  if (s === 'arrived') return down;
-  if (s === 'reviewing') return '#E8A33A';
-  return '#A3ABBA';
-}
-
 export function MyOrdersScreen() {
   const navigation = useNavigation<Nav>();
   const insets = useSafeAreaInsets();
@@ -148,22 +124,15 @@ export function MyOrdersScreen() {
 
   const orders = useAppStore((s) => s.orders);
   const cancelOrder = useAppStore((s) => s.cancelOrder);
-  /** ⚠️ 用户需求 4：提现订单 */
-  const withdrawOrders = useAppStore((s) => s.withdrawOrders);
-  const cancelWithdrawOrder = useAppStore((s) => s.cancelWithdrawOrder);
   const [filter, setFilter] = useState<Filter>('全部');
 
-  /** 是否在「提现订单」分页 */
-  const isWithdrawTab = filter === '提现订单';
-
   const list = useMemo(() => {
-    if (isWithdrawTab) return [];
     const m = FILTER_TO_STATUS[filter];
     return m ? orders.filter((o) => o.status === m) : orders;
-  }, [orders, filter, isWithdrawTab]);
+  }, [orders, filter]);
 
   /**
-   * ⚠️ **后端接入** —— 拉取真实订单 / 提现订单。
+   * ⚠️ **后端接入** —— 拉取真实交易订单。
    */
   const { refresh: refreshOrders } = useRemoteOrders();
 
@@ -206,19 +175,6 @@ export function MyOrdersScreen() {
    * ⚠️ 之前只改本地 store ⇒ **后端仍在处理中**，用户会看到「已取消」但钱没退回来。
    * 现在改为：先调后端，成功后再改本地；失败则提示并刷新列表。
    */
-  const handleCancelWithdraw = async (o: WithdrawOrderItem) => {
-    try {
-      await api.fund.cancelWithdraw(o.id);
-      cancelWithdrawOrder(o.id);
-      showToast('已取消提现');
-      refreshOrders();
-    } catch (e) {
-      const msg = e instanceof api.ApiError ? e.message : '取消失败，请稍后重试';
-      showToast(msg);
-      refreshOrders();
-    }
-  };
-
   /** 撤单（原型 `odCancel`：仅「已报 / 待审核」可撤）—— **走真实后端** */
   const handleCancel = async (o: OrderItem) => {
     if (o.status !== 'pending' && o.status !== 'reviewing') return;
@@ -247,97 +203,7 @@ export function MyOrdersScreen() {
         {/* `.seg#odSeg` —— 在 `.fbody` 内 */}
         <SegRow options={FILTERS} value={filter} onChange={setFilter} />
 
-        {isWithdrawTab ? (
-          /**
-           * ⚠️ 用户需求 4：「提现订单」分页
-           *   —— 展示提现单列表，状态为 **已取消 / 待审核 / 已到账**。
-           */
-          withdrawOrders.length === 0 ? (
-            <View
-              style={[
-                st.empty,
-                { backgroundColor: colors.isDark ? colors.card : 'transparent' },
-              ]}
-            >
-              <Text
-                style={{
-                  color: colors.isDark ? colors.t1 : colors.t3,
-                  fontSize: 13.5 * fontScale,
-                  textAlign: 'center',
-                }}
-              >
-                暂无提现订单
-              </Text>
-              <Text
-                style={{
-                  color: colors.isDark ? colors.t1 : colors.t3,
-                  fontSize: 12 * fontScale,
-                  textAlign: 'center',
-                }}
-              >
-                在「资金提取」页提交提现申请后可在此查看
-              </Text>
-            </View>
-          ) : (
-            <View
-              style={[
-                st.fcard,
-                { backgroundColor: colors.card, boxShadow: cardShadowCss(colors.isDark) },
-              ]}
-            >
-              {withdrawOrders.map((o, idx) => {
-                const first = idx === 0;
-                const c = wdStatusColor(o.status, colors.ac, down);
-                const isUsdtWd = o.method === 'usdt';
-                return (
-                  <View
-                    key={o.id}
-                    style={[st.frow, { borderTopColor: colors.line }, first && { borderTopWidth: 0 }]}
-                  >
-                    <View style={st.nm}>
-                      <Text style={[st.nmTitle, { color: colors.t1, fontSize: 14 * fontScale }]}>
-                        <Text style={[st.sdTag, { backgroundColor: colors.ac }]}>
-                          {isUsdtWd ? '链上提现' : '提现'}
-                        </Text>
-                        {o.currency}
-                        {isUsdtWd && o.network ? ` · ${o.network}` : ''}
-                      </Text>
-                      <Text style={[st.nmSub, { color: '#98A1B2', fontSize: 11 * fontScale }]}>
-                        {hms(o.createdAt)}
-                        {o.fee > 0 ? ` · 手续费 ${o.fee} ${o.currency}` : ' · 手续费免费'}
-                      </Text>
-                      {/* ⚠️ 用户需求 2：提现订单显示「到账时间」（已到账时才有） */}
-                      {o.arrivedAt ? (
-                        <Text style={[st.nmSub, { color: '#98A1B2', fontSize: 11 * fontScale }]}>
-                          到账时间 {fmtDateTime(o.arrivedAt)}
-                        </Text>
-                      ) : null}
-                    </View>
-
-                    <View style={st.fr}>
-                      <Text style={[st.frMain, { color: colors.t1, fontSize: 13 * fontScale }]}>
-                        {fmtMoney(o.amount)} {o.currency}
-                      </Text>
-                      <Text style={[st.odSt, { color: c, fontSize: 10.5 * fontScale }]}>
-                        {WD_STATUS_TEXT[o.status]}
-                      </Text>
-                    </View>
-
-                    {/* ⚠️ 仅「待审核」可取消 */}
-                    {o.status === 'reviewing' ? (
-                      <ShiftPressable
-                        onPress={() => handleCancelWithdraw(o)}
-                        style={[st.mini, { borderColor: colors.ac }]}
-                      >
-                        <Text style={{ color: colors.ac, fontSize: 11.5 * fontScale }}>取消</Text>
-                      </ShiftPressable>
-                    ) : null}
-                  </View>
-                );
-              })}
-            </View>
-          )
-        ) : list.length === 0 ? (
+        {list.length === 0 ? (
           /* 原型 `'<div class="empty">暂无订单<br><small style="font-size:12px">…</small></div>'` */
           <View
             style={[
@@ -502,17 +368,6 @@ function hms(ts: number): string {
   const d = new Date(__ms);
   const p = (n: number) => String(n).padStart(2, '0');
   return `${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
-}
-
-/** 到账时间格式化 —— MM-DD HH:mm（用户需求 2） */
-function fmtDateTime(ts: number): string {
-  /** ⚠️ 后端返回**秒级**时间戳 ⇒ 需归一到毫秒，否则显示 1970 年 */
-  const __ms = toMs(ts);
-  /** ⚠️ 后端时间戳异常（年份×1000 / 纯年份）⇒ 显示 `--` 而不是 1970 年 */
-  if (!__ms) return '--';
-  const d = new Date(__ms);
-  const p = (n: number) => String(n).padStart(2, '0');
-  return `${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
 }
 
 const st = StyleSheet.create({

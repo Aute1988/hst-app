@@ -194,6 +194,50 @@ export function updateNickname(nickname: string) {
   return put<{ nickname: string }>('/user/profile/nickname', { nickname });
 }
 
+/**
+ * 修改头像（`PUT /user/profile/avatar`）。
+ *
+ * ## ⚠️ 后端实测契约（2026-11-14）
+ *
+ * 后端**只认 `avatar` 数字索引 `0~5`**：
+ *
+ * | 请求体 | 后端响应 | 结论 |
+ * |---|---|---|
+ * | `{ avatar: 2 }` | `{ avatar: 2 }` | ✅ 生效 |
+ * | `{ avatar: 6 }` / `{ avatar: -1 }` | `40001 头像索引需在0~5之间` | ✅ 校验生效 |
+ * | `{ avatarImageId: "OSS_..." }` | `{ avatar: 0 }` | ❌ **静默忽略并重置为 0** |
+ * | `{ avatarUrl: "http://..." }` | `{ avatar: 0 }` | ❌ 同上 |
+ * | `{ url: "..." }` / `{ avatarFileId }` / `{ imageId }` | `{ avatar: 0 }` | ❌ 同上 |
+ *
+ * ⇒ 文档 9.1 表格中「用户头像 → `avatarImageId` → `PUT /user/profile/avatar`」
+ *    **后端未实现**，详见 `docs/后端接口缺陷清单-E2E实测-2026-11-13.md`（B-31）。
+ *
+ * ⇒ 前端策略：**预设索引走本接口**；**自定义图片**走
+ *    `POST /files/upload`（`scene=avatar`）+ 本地持久化兜底（后端修好后
+ *    再把 `avatarImageId` 一并传上即可，无需改 UI）。
+ *
+ * @param avatar 预设头像索引 `0~5`
+ */
 export function updateAvatar(avatar: number) {
   return put<{ avatar: number }>('/user/profile/avatar', { avatar });
+}
+
+/**
+ * 修改头像 —— **自定义图片**（后端暂不支持，见 `updateAvatar` 注释）。
+ *
+ * ⚠️ 后端实测：`PUT /user/profile/avatar` 传 `avatarImageId` 会被**静默忽略**，
+ *    响应仍返回 `{ avatar: 0 }` ⇒ **不能依赖后端持久化图片头像**。
+ *
+ * ⇒ 这里**照文档契约**把 `avatarImageId` 一并提交（后端修好后自动生效），
+ *    同时把图片 URL 返回给调用方，由调用方**本地持久化**（zustand persist），
+ *    保证在当前版本下用户也能看到自己上传的头像。
+ *
+ * @param fileId 上传接口返回的 `fileId`
+ * @param url 上传接口返回的绝对 URL（本地兜底展示用）
+ */
+export function updateAvatarImage(fileId: string, url: string) {
+  return put<{ avatar: number }>('/user/profile/avatar', {
+    avatarImageId: fileId,
+    avatarUrl: url,
+  });
 }

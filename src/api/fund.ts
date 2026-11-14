@@ -115,11 +115,18 @@ export interface DepositPayload {
 /**
  * 创建充值单。
  *
- * ⚠️ **后端 P0 bug（2026-11-09 实测）**：
- *   只要带了**合法的** `voucherImageId`（刚上传成功拿到的 `OSS_xxxxx`），
- *   后端就返回 **HTTP 500**（HTML 错误页，非 JSON）；
- *   去掉 `voucherImageId` 则正常返回 `40001 请先上传转账凭证`。
- *   ⇒ 与 `GET /files/{fid}` 500 同源（上传后未写入文件记录表）。
+ * ⚠️ **2026-11-14 实测复核 —— 后端已修复**：
+ * ```
+ * POST /fund/deposits { currency:'CNY', amount:50, method:'bank', channelId:1,
+ *                       voucherImageId:'OSS_00000097' }
+ * → HTTP 200 code=0
+ *   { "id":31, "orderSn":"C2026111406553696105176b0dde6c0d", "currency":"CNY",
+ *     "amount":50, "amountCNY":50, "fxRate":1, "fxTime":1794610536,
+ *     "voucherImageId":"OSS_00000097", "status":"reviewing" }
+ * ```
+ * ⇒ 旧注释里的「带合法 `voucherImageId` 必返 HTTP 500」**已不复存在**。
+ *
+ * ⚠️ **注意**：USDT 充值**必须**带凭证，否则返 `40001 请先上传转账凭证`。
  */
 export async function submitDeposit(
   payload: DepositPayload,

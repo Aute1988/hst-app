@@ -23,7 +23,7 @@ import { Search } from '../icons/generated';
 import { ALL_QUOTES } from '../data/quotes';
 import { useBackendStockCodes } from '../hooks/useRemoteData';
 import { useQuotesVersion } from '../hooks/useLiveQuotes';
-import { fx, fmtPercent, direction, calcChange } from '../utils/format';
+import { fx, fxOrDash, fmtPercent, direction, calcChange } from '../utils/format';
 import type { MarketKey } from '../types/market';
 
 type PickerTab = 'all' | MarketKey;
@@ -234,7 +234,7 @@ export function StockPickerSheet({
                     { color: c, fontSize: 14 * fontScale, fontVariant: ['tabular-nums'], letterSpacing: 0.2 },
                   ]}
                 >
-                  {fx(q.p, q.d)}
+                  {fxOrDash(q.p, q.d)}
                 </Text>
                 <Text
                   style={[

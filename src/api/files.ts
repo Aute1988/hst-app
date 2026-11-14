@@ -43,11 +43,16 @@ export function fetchFileInfo(fileId: string): Promise<ApiFileInfo> {
 /**
  * ⚠️ **后端接入** —— 文件元数据**软校验**（`GET /files/{fid}`）。
  *
- * ⚠️ **后端缺陷（2026-11-11 实测）**：
- *   - `GET /files/1`（数字 ID）→ `200 {code:40400 文件不存在}` —— **正常**
- *   - `GET /files/OSS_00000028`（上传返回的 fileId）→ **HTTP 500**（HTML 错误页）
- *   ⇒ 后端上传后**未写入文件记录表**，
- *     与 `POST /fund/deposits` 带 `voucherImageId` 返 500 **同源**。
+ * ⚠️ **2026-11-14 实测复核 —— 后端已修复**：
+ * ```
+ * POST /files/upload  → { "fileId":"OSS_00000097", "url":"http://.../storage/upload/xxx.png",
+ *                         "width":1,"height":1,"size":70,"mimeType":"image/png" }
+ * GET  /files/OSS_00000097 → HTTP 200
+ *   { "fileId":"OSS_00000097", "url":"http://.../storage/upload/xxx.png", "createdAt":1794610536000 }
+ * POST /fund/deposits { voucherImageId:"OSS_00000097" } → HTTP 200 code=0
+ *   { "id":31, "orderSn":"C2026111406553696105176b0dde6c0d", ... }
+ * ```
+ * ⇒ 旧的「上传后 `GET /files/{fid}` 返 500 ⇒ 充值必 500」**已不复存在**。
  *
  * ⚠️ 这里**不抛错**，只返回 `null` ⇒ 由调用方决定提示文案
  *   （避免把一个「诊断性」请求变成阻断流程的失败）。

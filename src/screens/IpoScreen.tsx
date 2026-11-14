@@ -102,6 +102,13 @@ interface ProtoIpo {
   list: string;
   x: string;
   st: '可认购' | '待上市' | '已上市';
+  /**
+   * ⚠️ **2026-11-14 实测新增** —— 状态**展示文案**。
+   *
+   * 后端已上市的新股把首日表现塞在 `status` 里（如 `首日收盘 +32.5`），
+   * ⇒ 归类用 `st`（`已上市`），展示用 `stText`（原文案）。
+   */
+  stText?: string;
   gain?: string;
 }
 
@@ -110,6 +117,46 @@ interface ProtoIpo {
  * 之前后端 `/ipo/list` 为空时回退这份**假新股清单**。
  * ⇒ 现在新股列表**只来自后端**。
  */
+
+/* ------------------------------------------------------------------ *
+ * ⚠️ **2026-11-14 全接口实测修正**
+ * ------------------------------------------------------------------ */
+
+/**
+ * 超购倍数（`oversub`）→ 展示文案。
+ *
+ * ⚠️ **后端实测返回的是字符串**（`"850倍"` / `null`），**不是数字**。
+ * ⇒ 旧代码 `${i.oversub}倍` 会渲染成「850倍倍」。
+ *
+ * 兼容三种形态：字符串（带「倍」后缀）/ 裸数字 / `null`。
+ */
+export function formatOversub(v: string | number | null | undefined): string {
+  if (v === null || v === undefined || v === '') return '—';
+  const s = String(v).trim();
+  if (!s) return '—';
+  return s.endsWith('倍') ? s : `${s}倍`;
+}
+
+/**
+ * 后端 `status` → 前端分组（`可认购` / `待上市` / `已上市`）。
+ *
+ * ⚠️ **实测（2026-11-14）**：后端已上市的新股返回的是**首日表现文案**
+ *   （`首日收盘 +32.5` / `首日收盘 -5.20` / `首日收盘 +18.6`），
+ *   而不是 `'已上市'` ⇒ 旧代码按 `i.st === '已上市'` 筛选**永远筛不出来**。
+ *
+ * 判定顺序：
+ *  1. 已是三个标准值之一 ⇒ 原样返回
+ *  2. 含「首日」/「已上市」⇒ `已上市`
+ *  3. 含「待上」⇒ `待上市`
+ *  4. 兜底 `可认购`
+ */
+export function ipoStatusBucket(status: string): ProtoIpo['st'] {
+  const s = (status ?? '').trim();
+  if (s === '可认购' || s === '待上市' || s === '已上市') return s;
+  if (s.includes('首日') || s.includes('已上市')) return '已上市';
+  if (s.includes('待上')) return '待上市';
+  return '可认购';
+}
 
 /** 原型 `ipoSub` 的认购方式选项 */
 const LOTS_OPTIONS = ['1', '2', '5', '10', '20'];
@@ -268,8 +315,20 @@ export function IpoScreen() {
       fee: i.fee,
       end: i.end,
       list: i.list,
-      x: i.oversub != null ? `${i.oversub}倍` : '—',
-      st: i.status,
+      /**
+       * ⚠️ **2026-11-14 实测修正** —— `oversub` 后端返回的是**字符串**
+       *   （`"850倍"` / `null`），**不是数字**。
+       * ⇒ 旧代码 `${i.oversub}倍` 会渲染成「850倍倍」。
+       */
+      x: formatOversub(i.oversub),
+      /**
+       * ⚠️ **2026-11-14 实测修正** —— `status` 除了 `可认购` / `待上市`，
+       *   已上市的标的返回的是**首日表现文案**（如 `首日收盘 +32.5`），
+       *   而不是 `'已上市'` ⇒ 旧代码按 `i.st === '已上市'` 筛选永远筛不出来。
+       */
+      st: ipoStatusBucket(i.status),
+      /** ⚠️ **2026-11-14 实测** —— 状态徽标展示**后端原文案** */
+      stText: i.status,
       gain: i.gain != null ? `${i.gain >= 0 ? '+' : ''}${i.gain.toFixed(2)}%` : undefined,
     }));
   }, [remoteIpos]);
@@ -553,7 +612,7 @@ export function IpoScreen() {
                   </Text>
                   <Text style={[st.ihCode, { color: '#98A1B2', fontSize: 11 * fontScale }]}>{ipo.c}</Text>
                   <Text style={[st.ihStatus, { color: colors.ac, backgroundColor: colors.tint, fontSize: 11 * fontScale }]}>
-                    {ipo.st}
+                    {ipo.stText ?? ipo.st}
                   </Text>
                 </View>
 

@@ -61,11 +61,23 @@ function toQuote(q: ApiQuote): Quote {
     p: q.p,
     prev: q.prev,
     /**
-     * ⚠️ **后端涨跌幅（%）透传**（2026-11-13）。
+     * ⚠️ **`change` 透传**（2026-11-14 全接口实测复核）。
      *
-     * 后端 `prev` 不可信（CN/HK 100% `p == prev`），
-     * 但 `change` 是正确的涨跌幅 % ⇒ 必须带上，
-     * 否则页面用 `p - prev` 自算会恒为 0（显示灰色）。
+     * ## 实测口径（**CN/HK = 涨跌幅 %；US 不可用**）
+     *
+     * | 取证 | 结论 |
+     * |---|---|
+     * | `/market/indices` 同条目另有 `change_price`（涨跌额）：`IXIC change=-0.91, change_price=-229.82`，`-229.82/25136.27*100 = -0.9143%` | `change` = **%** |
+     * | 板块成分股 `change` 与 `/market/rank.change` **逐条一致**（39/39）；板块 `change` 又与其成分股均值吻合 | 那两者 = **%** |
+     * | A股 `change` 按 **%** 反推昨收 → **16/16** 落在 `[low, high]` 区间内 | A股 `change` = **%** |
+     * | 港股 `change` 按 **%** 反推 → 8/11 落区间（按额仅 7/11） | 港股更接近 **%** |
+     * | 美股 `change` 与真实值**完全对不上**（`gb_nvda change=-4.86` vs 真 `+0.082%` / 额 `+0.135`） | **US 忽略 `change`** |
+     *
+     * ⚠️ 后端 `prev` 不可信（CN/HK 100% `p == prev`）
+     * ⇒ 必须带上 `change`，否则页面用 `p - prev` 自算会恒为 0（显示灰色）。
+     *
+     * ⚠️ **口径换算统一在 `src/utils/format.ts` 的 `calcChange()` 里做**
+     *    （美股走 `prev` 分支、CN/HK 走 `%` 分支）⇒ 页面不要直接用此字段。
      */
     change: typeof q.change === 'number' && Number.isFinite(q.change) ? q.change : undefined,
     d: q.d,
@@ -76,6 +88,8 @@ function toQuote(q: ApiQuote): Quote {
     low: q.low,
     volume: q.volume,
     amount: q.amount,
+    /** ⚠️ **2026-11-14 实测** —— 后端行情快照带 `avg`（均价），此前被丢弃 */
+    avg: q.avg,
     marketCap: q.marketCap,
     mktCap: q.mktCap,
     pe: q.pe,
@@ -131,6 +145,12 @@ export interface IndexQuote {
   p: number;
   prev: number;
   d: number;
+  /**
+   * ⚠️ **涨跌幅 %**（2026-11-14 实测，见 `ApiIndex.change` 的取证）。
+   */
+  change?: number;
+  /** ⚠️ **涨跌额**（后端仅美股指数填了；A/港股恒为 0） */
+  change_price?: number;
 }
 
 export async function fetchIndices(): Promise<IndexQuote[]> {

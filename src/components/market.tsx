@@ -21,7 +21,7 @@ import Svg, { Circle, Path } from 'react-native-svg';
 import { useTheme } from '../theme/ThemeContext';
 import { cardShadowCss, glowShadowCss } from '../theme/shadows';
 import { QUOTES, findQuote } from '../data/quotes';
-import { fx, fmtPercent, direction, sign, calcChange } from '../utils/format';
+import { fx, fxOrDash, fmtPercent, direction, sign, calcChange } from '../utils/format';
 import { useBarHeight, useMarquee, useFlash } from '../hooks/useAnimations';
 import { ScalePressable } from './press';
 import { useLiveQuote, useLivePriceMap, usePriceTick } from '../hooks/useLiveQuotes';
@@ -141,7 +141,15 @@ export function IndexCard({
             },
           ]}
         >
-          {fx(live.p, q.d)}
+          {/**
+           * ⚠️ **2026-11-14** —— 后端没给价时**诚实显示 `--`**。
+           *
+           * 实测：港股 4 个指数（`HSI` / `HSTECH` / `HSCEI` / `HSI2611`）
+           * 与美股 `YM`（道指）的 `p` 都是 **0**（后端没取到行情）。
+           * ⇒ 直接 `fx(0)` 会显示成 `0.00`，像是有真实报价但值为零 ⇒ 误导。
+           * ⇒ 这里显示 `--`（与页面其它「后端未提供字段」的处理一致）。
+           */}
+          {live.p > 0 ? fx(live.p, q.d) : '--'}
         </Animated.Text>
         <Text
           style={[
@@ -150,7 +158,14 @@ export function IndexCard({
           ]}
         >
           {/* 原型 `.icard .c` 显示「涨跌额 + 涨跌幅」，如 `+46.59 +1.27%` */}
-          {sign(live.change)} {fx(live.change, q.d)} {fmtPercent(pct)}
+          {live.p > 0 ? (
+            <>
+              {sign(live.change)} {fx(live.change, q.d)} {fmtPercent(pct)}
+            </>
+          ) : (
+            /** 后端没给价 ⇒ 涨跌幅也无从谈起 ⇒ 诚实显示 `--` */
+            '--'
+          )}
         </Text>
       </LinearGradient>
     </ScalePressable>
@@ -177,6 +192,9 @@ export function StockRow({
    *
    * 用于搜索结果：后端返回的标的可能不在本地静态行情表里
    * （如美股 `gb_msft`），此时用后端的名称 / 价格 / 精度渲染。
+   *
+   * ⚠️ `change` = 后端**涨跌额**（`/market/quotes` 口径），
+   *   用于反推涨跌幅（后端 `prev` 对 CN/HK 不可信）。
    */
   override,
 }: {
@@ -189,8 +207,16 @@ export function StockRow({
   mode?: 'watch' | 'hot';
   first?: boolean;
   showSpark?: boolean;
-  /** 远端行情覆盖（名称 / 最新价 / 昨收 / 小数位 / 市场） */
-  override?: { name: string; p: number; prev: number; d: number; mkt: string };
+  /** 远端行情覆盖（名称 / 最新价 / 昨收 / 小数位 / 市场 / 涨跌额） */
+  override?: {
+    name: string;
+    p: number;
+    prev: number;
+    d: number;
+    mkt: string;
+    /** 后端涨跌额（`/market/quotes` 口径） */
+    change?: number;
+  };
 }) {
   const { colors, up, down, fontScale } = useTheme();
   /** 原型 `.icard:active / .srow:active { transform: translateY(1px) scale(.98) }` */
@@ -212,17 +238,19 @@ export function StockRow({
   if (!q2) return null;
 
   /**
-   * ⚠️ **2026-11-13** —— 涨跌幅**优先用后端 `change`**。
+   * ⚠️ **2026-11-14 实测复核** —— 涨跌幅用 `calcChange()`
+   *   （后端 `change` 在 CN/HK = %，US 不可用；口径由 `calcChange` 内部分流）。
    *
    * `override` 场景（搜索结果）里 `override.prev` 同样不可信，
-   * 但静态表 `q.change`（来自后端 `/market/quotes` 覆盖）可信 ⇒ 优先用它。
+   * ⇒ 优先用 `override.change`（若提供），否则退回静态表的 `q.change`
+   * （后者同样来自后端 `/market/quotes` 覆盖）。
    */
-  const pct = override
-    ? calcChange(override.p, override.prev, q?.change).pct
-    : live.pct;
-  const dir = override
-    ? direction(calcChange(override.p, override.prev, q?.change).change)
-    : live.dir;  const c = dir === 'up' ? up : dir === 'down' ? down : colors.t3;
+  const overrideCalc = override
+    ? calcChange(override.p, override.prev, override.change ?? q?.change)
+    : null;
+  const pct = overrideCalc ? overrideCalc.pct : live.pct;
+  const dir = overrideCalc ? direction(overrideCalc.change) : live.dir;
+  const c = dir === 'up' ? up : dir === 'down' ? down : colors.t3;
   /** ⚠️ **后端接入** —— 远端覆盖时用后端价格 */
   const price = override ? override.p : live.p;
 
@@ -276,7 +304,13 @@ export function StockRow({
           { color: c, fontSize: 15 * fontScale, fontVariant: ['tabular-nums'], letterSpacing: 0.2, opacity: flash },
         ]}
       >
-        {fx(price, q2.d)}
+        {/**
+         * ⚠️ **2026-11-14 全接口实测** —— 后端美股 12 只个股**全部**返回
+         *   `p = 0`（`gb_aapl` / `gb_msft` / `gb_nvda` …），A 股 / 港股正常。
+         * ⇒ `fx(0)` 会渲染成 `0.00`，看起来像「有报价但值为零」⇒ **误导**。
+         * ⇒ 统一显示 `--`（诚实空状态）。
+         */}
+        {fxOrDash(price, q2.d)}
       </Animated.Text>
 
       {mode === 'watch' ? (
@@ -443,12 +477,14 @@ export function Ticker({
             if (!q) return null;
             const p = priceMap[code] ?? q.p;
             /**
-             * ⚠️ **2026-11-13** —— 涨跌幅优先用**后端 `change`**。
+             * ⚠️ **2026-11-13 / 2026-11-14** —— 涨跌幅用 `calcChange()`。
              *   （后端 `prev` 对 CN/HK 不可信，自算会恒为 0 ⇒ 跑马灯全灰）
              */
             const { change, pct } = calcChange(p, q.prev, q.change);
             const dir = direction(change);
             const c = dir === 'up' ? up : dir === 'down' ? down : colors.t3;
+            /** ⚠️ 后端没给价（港股 4 指数 / 美股 YM 实测 `p = 0`）⇒ 诚实显示 `--` */
+            const hasPrice = p > 0;
             return (
               <ScalePressable
                 key={code}
@@ -462,7 +498,7 @@ export function Ticker({
                 </Text>
                 <TickerPrice
                   code={code}
-                  price={p}
+                  price={hasPrice ? p : 0}
                   digits={q.d}
                   color={tkPriceColor}
                   fontScale={fontScale}
@@ -473,7 +509,7 @@ export function Ticker({
                     { color: c, fontSize: 11 * fontScale, fontVariant: ['tabular-nums'], letterSpacing: 0.2 },
                   ]}
                 >
-                  {fmtPercent(pct)}
+                  {hasPrice ? fmtPercent(pct) : '--'}
                 </Text>
               </ScalePressable>
             );
@@ -485,12 +521,14 @@ export function Ticker({
             if (!q) return null;
             const p = priceMap[code] ?? q.p;
             /**
-             * ⚠️ **2026-11-13** —— 涨跌幅优先用**后端 `change`**。
+             * ⚠️ **2026-11-13 / 2026-11-14** —— 涨跌幅用 `calcChange()`。
              *   （后端 `prev` 对 CN/HK 不可信，自算会恒为 0 ⇒ 跑马灯全灰）
              */
             const { change, pct } = calcChange(p, q.prev, q.change);
             const dir = direction(change);
             const c = dir === 'up' ? up : dir === 'down' ? down : colors.t3;
+            /** ⚠️ 后端没给价（港股 4 指数 / 美股 YM 实测 `p = 0`）⇒ 诚实显示 `--` */
+            const hasPrice = p > 0;
             return (
               <ScalePressable
                 key={code}
@@ -504,7 +542,7 @@ export function Ticker({
                 </Text>
                 <TickerPrice
                   code={code}
-                  price={p}
+                  price={hasPrice ? p : 0}
                   digits={q.d}
                   color={tkPriceColor}
                   fontScale={fontScale}
@@ -515,7 +553,7 @@ export function Ticker({
                     { color: c, fontSize: 11 * fontScale, fontVariant: ['tabular-nums'], letterSpacing: 0.2 },
                   ]}
                 >
-                  {fmtPercent(pct)}
+                  {hasPrice ? fmtPercent(pct) : '--'}
                 </Text>
               </ScalePressable>
             );
@@ -668,13 +706,20 @@ export function SectorRow({
 }) {
   const { colors, up, down, fontScale } = useTheme();
   /**
-   * ⚠️ **2026-11-13** —— 板块 `change` 后端给的是**小数**（`0.02` = 2%），
-   *   领涨股涨跌幅是**百分比**（`2.2` = 2.2%）⇒ **单位不同**，分别处理。
+   * ⚠️ **2026-11-14 全接口实测复核** —— 板块 `change` 就是**涨跌幅 %**。
    *
-   * 判定：`|change| <= 1` 且非 0 ⇒ 视为小数（×100）；否则视为已是百分比。
-   *   （真实板块涨跌幅不会超过 ±100%，而小数形态一定在 ±1 内）
+   * 取证（11 个板块逐一比对「板块 `change`」与「其成分股 `change` 的均值」）：
+   * ```
+   * 半导体  sector.change = 0.02   成分股均值 = 0.0233   ★一致
+   * 医药    sector.change = -0.01  成分股均值 = -0.0133  ★一致
+   * 零售    sector.change = -0.02  成分股均值 = -0.0200  ★一致
+   * ```
+   * ⇒ 后端板块 `change` **无需换算**，直接当百分比用。
+   *
+   * ⚠️ **旧实现（2026-11-13）把它当小数 ×100** ⇒ 半导体会显示成 `+2.00%`
+   *   （真实 `+0.02%`）⇒ **放大 100 倍**，现已修正。
    */
-  const sectorPct = Math.abs(change) <= 1 && change !== 0 ? change * 100 : change;
+  const sectorPct = change;
   const c = sectorPct >= 0 ? up : down;
   const lc = leaderChange >= 0 ? up : down;
 

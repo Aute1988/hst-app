@@ -53,12 +53,16 @@ export function fetchChannels(scope = 'news'): Promise<ApiChannels> {
 /**
  * 6.6 保存频道顺序
  *
- * ⚠️ **后端约束（2026-11-09 实测）**：`order` 必须是**默认频道集合的排列**，
+ * ⚠️ **后端约束（2026-11-14 实测复核）**：`order` 必须是**默认频道集合的排列**，
  *   否则返 `40001 order 必须与默认频道集合一致（仅调整顺序）`。
  *   ⇒ 只能调顺序，**不能增删频道**。
  *
- * ⚠️ 后端默认集合是 `['要闻','财报','美股','港股','新股']`，
- *   注意第二项是「**财报**」而不是前端的「财报站」。
+ * ⚠️ **后端默认集合是 `['要闻','财报站','美股','港股','新股']`**（2026-11-14 实测）。
+ *   注意第二项是「**财报站**」（3 个字）而不是「财报」。
+ *   ⇒ 实测：`PUT order = [...,'财报',...]` → `40001`；
+ *           `PUT order = [...,'财报站',...]` → `code: 0` ✅
+ *
+ * ⚠️ **前后端同名 ⇒ 原样透传**（映射见 `ChannelManageScreen.tsx`）。
  */
 export function updateChannels(scope: string, order: string[]) {
   return put<ApiChannels>('/user/channels', { scope, order });

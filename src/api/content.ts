@@ -27,6 +27,16 @@ import type {
  * 7.1 ~ 7.3 新闻
  * ------------------------------------------------------------------ */
 
+/**
+ * 新闻列表（`GET /news/list`）。
+ *
+ * ⚠️ **2026-11-14 实测** —— 后端**只认 `channel` 这一个筛选参数**：
+ *  - `cat` / `tag` / `type` / `category` / `channels` / `filter` 等
+ *    实测**全部无效**（传什么都返回全量）。
+ *  - `channel` 的值必须与后端**字面一致**（`要闻` / `财报站` / `美股` / `港股` / `新股`）。
+ *  - `page` / `pageSize` **生效**（`page=2&pageSize=3` 返回第 4~6 条）；
+ *    `limit` **无效**。
+ */
 export function fetchNewsList(
   query: { channel?: string; page?: number; pageSize?: number } = {},
 ): Promise<{ list: ApiNewsItem[]; total: number }> {

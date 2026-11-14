@@ -30,12 +30,23 @@ export const CHANNEL_SETS: Record<string, string[]> = {
 };
 
 /**
- * ⚠️ **后端接入** —— 前后端频道名不一致：
- *   前端用「财报站」，后端默认集合用「财报」。
- *   ⇒ 展示层统一用前端名，提交时映射回后端名。
+ * ⚠️ **后端接入** —— 前后端频道名**实测已一致**（2026-11-14 复核）。
+ *
+ * 实测证据（`GET /user/channels?scope=news` + `PUT /user/channels`）：
+ * ```
+ * GET  → order = ["要闻","财报站","美股","港股","新股"]     ← 后端字面就是「财报站」
+ * PUT  order = ["要闻","财报站","美股","港股","新股"] → code=0 ✅
+ * PUT  order = ["要闻","财报",  "美股","港股","新股"] → code=40001
+ *            「order 必须与默认频道集合一致（仅调整顺序）」
+ * ```
+ *
+ * ⚠️ **旧实现把映射写反了**（前端名「财报站」→ 提交「财报」）
+ *   ⇒ 每次「上移」保存频道顺序必然 40001 ⇒ **频道顺序永远存不下去**。
+ *
+ * ⇒ 现在：**前后端同名，原样透传**（保留空映射以兼容后端万一改回「财报」）。
  */
-const BACK_TO_FRONT: Record<string, string> = { 财报: '财报站' };
-const FRONT_TO_BACK: Record<string, string> = { 财报站: '财报' };
+const BACK_TO_FRONT: Record<string, string> = { 财报站: '财报站', 财报: '财报站' };
+const FRONT_TO_BACK: Record<string, string> = { 财报站: '财报站', 财报: '财报' };
 
 /** 后端 → 前端 */
 function toFrontNames(list: string[]): string[] {

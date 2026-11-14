@@ -16,7 +16,7 @@ import {FieldLabel, HBar, SegRow} from '../components/forms';
 import { ScalePressable } from '../components/press';
 import { ALL_QUOTES } from '../data/quotes';
 import { useQuotesVersion } from '../hooks/useLiveQuotes';
-import { fx, fmtPercent, direction, calcChange } from '../utils/format';
+import { fx, fxOrDash, fmtPercent, direction, calcChange } from '../utils/format';
 import { cardShadowCss } from '../theme/shadows';
 import { isAuditMode } from '../utils/audit';
 import * as api from '../api';
@@ -354,7 +354,7 @@ export function FundFlowScreen() {
                   </Text>
                   <View style={st.idxQuote}>
                     <Text style={{ color: c, fontSize: 11 * fontScale, fontVariant: ['tabular-nums'], letterSpacing: 0.2 }}>
-                      {fx(q.p, q.d)}
+                      {fxOrDash(q.p, q.d)}
                     </Text>
                     <Text style={{ color: c, fontSize: 11 * fontScale, fontVariant: ['tabular-nums'], letterSpacing: 0.2 }}>
                       {fmtPercent(pct)}
@@ -478,7 +478,7 @@ export function FundFlowScreen() {
                     fontVariant: ['tabular-nums'], letterSpacing: 0.2,
                   }}
                 >
-                  {fx(q.p, q.d)}
+                  {fxOrDash(q.p, q.d)}
                 </Text>
                 <Text
                   style={{
