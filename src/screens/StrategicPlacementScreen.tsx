@@ -45,7 +45,7 @@ import { useToast } from '../components/toast';
 import { NUM_TEXT_STYLE } from '../theme/tokens';
 import { isAuditMode } from '../utils/audit';
 import { fmtMoney } from '../utils/format';
-import { placementFlow3, type Flow3 } from '../utils/flow3';
+import { placementFlow3, toSubWord, type Flow3 } from '../utils/flow3';
 import * as api from '../api';
 import type {
   ApiPlacement,
@@ -552,7 +552,7 @@ export function StrategicPlacementScreen() {
                *   以区分「待认缴」与「**认缴中**」这一中间档。
                */
               const f3 = placementFlow3(s.status, s.statusName, s.canPay, s.fundState);
-              const stText = s.statusName ?? f3.text;
+              const stText = toSubWord(s.statusName ?? f3.text);
               return (
                 <View
                   key={`${s.code}-${i}`}

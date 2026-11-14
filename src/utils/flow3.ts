@@ -135,6 +135,22 @@ const PAY_TEXT: Record<PayState, string> = {
   forfeit: '逾期未认缴',
 };
 
+/**
+ * ⭐ **「认购」→「申购」文案归一**（2026-11-15 用户需求）。
+ *
+ * > 「所有的认购文案都改成申购」
+ *
+ * ⚠️ **后端文案不改**（我们不动后端代码）⇒ 后端返回的
+ *   `statusName`（如「已认购待审核」）、`status`（新股列表的「可认购」）、
+ *   `stats` 键名（`可认购`）里都带「认购」⇒ 前端**展示时统一替换**。
+ *
+ * ⇒ 只改**用户可见文案**，内部枚举值（`'可认购'` 等）保持不变，
+ *   否则会与后端返回值对不上。
+ */
+export function toSubWord(text: string): string {
+  return text.replace(/认购/g, '申购');
+}
+
 /** 三态的 Tab 文案 */
 export const FLOW3_TABS: readonly Flow3Info['tabLabel'][] = ['申购状态', '认缴状态', '完成状态'];
 
@@ -151,7 +167,7 @@ const IPO_FLOW_MAP: Record<string, Flow3Info> = {
   /** 未中签 */
   lost: { flow: 'subscribe', text: '未中签', tone: 'no', tabLabel: '申购状态', canCancel: false, canPay: false, payState: 'none', payText: '' },
   /** 认购无效 */
-  rejected: { flow: 'subscribe', text: '认购无效', tone: 'no', tabLabel: '申购状态', canCancel: false, canPay: false, payState: 'none', payText: '' },
+  rejected: { flow: 'subscribe', text: '申购无效', tone: 'no', tabLabel: '申购状态', canCancel: false, canPay: false, payState: 'none', payText: '' },
   /**
    * ⭐ **2026-11-15** —— `forfeit`（逾期未认缴）**归入「认缴状态」**
    * （它本身就是认缴环节的失败结果，不再塞进「申购状态」）。
@@ -200,10 +216,10 @@ export function ipoFlow3(
       canPay: true,
       payState: 'unpaid',
       payText: PAY_TEXT.unpaid,
-      text: statusName ?? '已中签待认缴',
+      text: toSubWord(statusName ?? '已中签待认缴'),
     };
   }
-  return { ...base, text: statusName ?? base.text };
+  return { ...base, text: toSubWord(statusName ?? base.text) };
 }
 
 /* ------------------------------------------------------------------ *
@@ -277,14 +293,14 @@ export function placementFlow3(
       canPay: true,
       payState: 'unpaid',
       payText: PAY_TEXT.unpaid,
-      text: statusName ?? '已中签待认缴',
+      text: toSubWord(statusName ?? '已中签待认缴'),
     };
   }
   return {
     ...base,
     payState,
     payText: PAY_TEXT[payState],
-    text: statusName ?? base.text,
+    text: toSubWord(statusName ?? base.text),
   };
 }
 

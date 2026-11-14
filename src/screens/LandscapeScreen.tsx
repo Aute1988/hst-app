@@ -34,7 +34,7 @@
  *   d. 「有一些没有实心柱」⇒ K 线实体原本**涨时用背景色填充**（空心），
  *      ⇒ 本轮统一为**实心**（涨跌都用各自颜色填充）。
  */
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   View,
   Text,
@@ -42,11 +42,7 @@ import {
   StyleSheet,
   Platform,
   useWindowDimensions,
-  type NativeScrollEvent,
-  type NativeSyntheticEvent,
-  type ScrollViewInstance,
 } from 'react-native';
-import Svg, { Line, Rect, Polyline } from 'react-native-svg';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useNavigation } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
@@ -55,334 +51,36 @@ import { useTheme } from '../theme/ThemeContext';
 import { ScalePressable } from '../components/press';
 import { findQuote } from '../data/quotes';
 import { useAppStore } from '../store/useAppStore';
-import { useRemoteKline, useBackendStockCodes } from '../hooks/useRemoteData';
+import { useBackendStockCodes } from '../hooks/useRemoteData';
+import { KLineChart } from '../components/KLineChart';
+import { FiveDayChart } from '../components/FiveDayChart';
+import { PeriodDropdown } from '../components/PeriodDropdown';
 import { fx, fxOrDash, calcChange } from '../utils/format';
 import type { RootStackParamList } from '../navigation/routes';
 
 type Nav = NativeStackNavigationProp<RootStackParamList>;
 
-/** 周期（与个股详情页保持一致） */
-const PERIODS = ['分时', '日K', '周K', '月K'] as const;
-type Period = (typeof PERIODS)[number];
-
-/** 右侧价格轴留白（px） */
-const PAD_R = 56;
-/** 底部时间轴留白（px） */
-const PAD_B = 26;
-/** 顶部留白（px） */
-const PAD_T = 10;
-
-/* ------------------------------------------------------------------ *
- * 底部时间 / 日期轴标签
- * ------------------------------------------------------------------ */
-const MONTHS = ['1月', '2月', '3月', '4月', '5月', '6月', '7月', '8月', '9月', '10月', '11月', '12月'];
-
-/** 补零 */
-const pad2 = (n: number) => (n < 10 ? `0${n}` : String(n));
+/**
+ * ⭐ **周期（与个股详情页完全一致）**（2026-11-15 用户需求）。
+ *
+ * > 「现在要把我们做的K线，放进去横屏K线。这样就直接解决问题了。」
+ *
+ * ⇒ 横屏页直接复用**详情页那套** K 线（`KLineChart` + `FiveDayChart`），
+ *   周期档位也完全对齐（分时 / 五日 / 日K / 周K / 月K + 分钟级下拉）。
+ */
+const PERIODS = ['分时', '五日', '日K', '周K', '月K'] as const;
 
 /**
- * 生成底部时间轴标签（5 个，均匀分布）。
+ * ⭐ **分钟级周期下拉项**（2026-11-14 用户要求）。
  *
- * - 分时 → `09:30 / 10:30 / 11:30 / 14:00 / 15:00`
- * - 日K  → 最近 n 个**交易日**的 `MM-DD`
- * - 周K  → 最近 n 个**周**的 `MM-DD`
- * - 月K  → 最近 n 个**月**的 `M月`
+ * ⚠️ 后端**没有**分钟级 period ⇒ 统一用 `fiveDay`（5 分钟粒度）前端聚合。
  */
-function timeAxisLabels(period: Period, n: number): string[] {
-  if (period === '分时') return ['09:30', '10:30', '11:30', '14:00', '15:00'];
-
-  const out: string[] = [];
-  const now = new Date();
-
-  if (period === '月K') {
-    const d = new Date(now.getFullYear(), now.getMonth(), 1);
-    for (let i = 0; i < n; i += 1) {
-      out.unshift(MONTHS[d.getMonth()]);
-      d.setMonth(d.getMonth() - 1);
-    }
-    return out;
-  }
-
-  if (period === '周K') {
-    const d = new Date(now);
-    for (let i = 0; i < n; i += 1) {
-      out.unshift(`${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`);
-      d.setDate(d.getDate() - 7);
-    }
-    return out;
-  }
-
-  /** 日K —— 跳过周末 */
-  const d = new Date(now);
-  let guard = 0;
-  while (out.length < n && guard < n * 3) {
-    guard += 1;
-    const wd = d.getDay();
-    if (wd !== 0 && wd !== 6) out.unshift(`${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`);
-    d.setDate(d.getDate() - 1);
-  }
-  return out;
-}
-
-/* ------------------------------------------------------------------ *
- * K 线图
- *
- * ⚠️ **viewBox 与实际像素 1:1**（不再用 `preserveAspectRatio="none"`）：
- *    非等比拉伸会让 SVG 文字（纵轴价格、底部时间）变形发糊 ——
- *    这是用户反馈「字体特别模糊、K 线也模糊」的根因之一。
- *
- * ⚠️ **坐标轴文字改用 RN `<Text>` 覆盖层**（不再用 `<SvgText>`）：
- *    SVG 内的文字会随整个 SVG 图层一起被栅格化；
- *    而本页面在 Web 端是**整体旋转 90°** 的，
- *    图层内文字在旋转后更容易发糊。
- *    ⇒ 纵轴价格 / 底部时间改用**绝对定位的原生 `<Text>`**，
- *      由 React Native 走 DOM 文本渲染路径 ⇒ 字体始终锐利。
- * ------------------------------------------------------------------ */
-function KLineChart({
-  code,
-  period,
-  height,
-  width,
-}: {
-  code: string;
-  period: Period;
-  /** 图表高度（px） */
-  height: number;
-  /** 图表宽度（px）—— 必须显式传，旋转容器里 `width:'100%'` 会解析成 0 */
-  width: number;
-}) {
-  const { colors, up, down } = useTheme();
-
-  const n = period === '日K' ? 60 : period === '周K' ? 52 : period === '月K' ? 36 : 48;
-  /**
-   * ⚠️ **后端 K 线接入** —— 只用真实 K 线（`GET /market/kline`），
-   * 没有数据就显示诚实空状态。
-   */
-  const { series: remoteSeries, loading } = useRemoteKline(code, period);
-  /**
-   * ⚠️ **2026-11-12：只用后端真实 K 线** ——
-   * 之前回退到 `seriesFor()`（LCG 伪随机）⇒ 横屏页显示的是**假 K 线**。
-   */
-  const s = useMemo(() => remoteSeries ?? [], [remoteSeries]);
-
-  /** 绘图区尺寸（像素） */
-  const plotW = Math.max(20, width - PAD_R);
-  const plotH = Math.max(40, height - PAD_T - PAD_B);
-  /** 价格区 / 成交量区比例 */
-  const volBandH = Math.round(plotH * 0.2);
-  const priceH = plotH - volBandH;
-
-  const vals = s.length ? s.flatMap((a) => [a.h, a.l]) : [0, 0];
-  const mx = s.length ? Math.max(...vals) : 0;
-  const mn = s.length ? Math.min(...vals) : 0;
-  const rng = mx - mn || 1;
-  const Y = (v: number) => PAD_T + ((mx - v) / rng) * priceH;
-
-  const bw = plotW / Math.max(1, s.length);
-
-  /**
-   * K 线实体 —— ⚠️ 用户需求（本轮）：**全部实心**
-   * （此前涨用 `colors.card` 填充 ⇒ 视觉上是空心柱）。
-   */
-  const candles = s.map((a, i) => {
-    const rise = a.c >= a.o;
-    const c = rise ? up : down;
-    const cx = i * bw + bw / 2;
-    const bodyTop = Y(Math.max(a.o, a.c));
-    const bodyH = Math.max(1.4, Math.abs(Y(a.o) - Y(a.c)));
-    return (
-      <React.Fragment key={i}>
-        <Line x1={cx} x2={cx} y1={Y(a.h)} y2={Y(a.l)} stroke={c} strokeWidth={1} />
-        <Rect
-          x={i * bw + 0.8}
-          width={Math.max(1, bw - 1.6)}
-          y={bodyTop}
-          height={bodyH}
-          fill={c}
-          fillOpacity={0.92}
-          stroke={c}
-          strokeWidth={0.6}
-        />
-      </React.Fragment>
-    );
-  });
-
-  /** MA5 / MA10 */
-  const maLines = [5, 10].map((m, j) => {
-    const p = s
-      .map((_, i) => {
-        if (i < m - 1) return null;
-        const v = s.slice(i - m + 1, i + 1).reduce((a, b) => a + b.c, 0) / m;
-        return `${i * bw + bw / 2},${Y(v)}`;
-      })
-      .filter(Boolean)
-      .join(' ');
-    return (
-      <Polyline
-        key={m}
-        points={p}
-        fill="none"
-        stroke={j === 0 ? '#F5A623' : '#7B61FF'}
-        strokeWidth={1.4}
-      />
-    );
-  });
-
-  /**
-   * 成交量柱（在价格区下方独立条带内）
-   *
-   * ⚠️ **2026-11-12：只用后端真实成交量** ——
-   *   之前没有真实 `v` 时回退到 `0.2 + |sin(i*1.7+len)|*0.8`（编造）。
-   *   ⇒ 现在后端没给成交量就不画柱（诚实）。
-   */
-  const hasRealVol = s.some((a) => typeof a.v === 'number' && a.v > 0);
-  const maxVol = hasRealVol ? Math.max(...s.map((a) => a.v ?? 0), 1) : 1;
-  const volBars = s.map((a, i) => {
-    if (!hasRealVol) return null;
-    const c = a.v ?? 0;
-    const w = Math.max(0.8, bw * 0.45);
-    const h = (c / maxVol) * volBandH * 0.9;
-    const c2 = a.c >= a.o ? up : down;
-    return (
-      <Rect
-        key={`v${i}`}
-        x={i * bw + (bw - w) / 2}
-        y={PAD_T + priceH + volBandH - h}
-        width={w}
-        height={Math.max(0.8, h)}
-        rx={0.6}
-        fill={c2}
-        fillOpacity={0.45}
-      />
-    );
-  });
-
-  /** 网格线 y 坐标（5 档，落在价格区内） */
-  const gridY = useMemo(
-    () => [0, 1, 2, 3, 4].map((i) => PAD_T + (priceH / 4) * i),
-    [priceH],
-  );
-
-  /** 右侧价格轴标签（5 档）—— **原生 Text 覆盖层**（不使用 SVG `<Text>`） */
-  const axisLabels = gridY.map((gy) => {
-    const v = mx - ((gy - PAD_T) / priceH) * rng;
-    return {
-      key: gy,
-      text: v.toFixed(2),
-      /** 绝对定位坐标（绘图区坐标系） */
-      left: plotW + 6,
-      top: gy - 7,
-    };
-  });
-
-  /**
-   * 底部时间 / 日期轴标签
-   *
-   * ⚠️ 只取 **5 个**等距样本（不能把 n 个标签全画出来，否则会挤成一团）。
-   *   样本取自完整序列的等距位置 ⇒ 覆盖整段区间且不重叠。
-   */
-  const axisTimes = useMemo(() => {
-    const labels = timeAxisLabels(period, n);
-    const cnt = 5;
-    const out: { x: number; text: string; anchor: 'start' | 'middle' | 'end' }[] = [];
-    for (let i = 0; i < cnt; i += 1) {
-      const x = (plotW / (cnt - 1)) * i;
-      const idx = Math.round((labels.length - 1) * (i / (cnt - 1)));
-      out.push({
-        x,
-        text: labels[idx] ?? '',
-        anchor: i === 0 ? 'start' : i === cnt - 1 ? 'end' : 'middle',
-      });
-    }
-    return out;
-  }, [n, period, plotW]);
-
-  return (
-    /**
-     * ⚠️ **坐标轴文字用原生 `<Text>` 覆盖层，不放进 SVG**
-     *
-     * 根因（实测数据，同一位置、同一字号、同一旋转层内）：
-     *   · SVG `<Text>`  → 锐度 4526
-     *   · 原生 `<div>`   → 锐度 9089（**2 倍**）
-     *
-     * Web 端整页是 `transform: rotate(90deg)` 的，
-     * SVG 内的文字会随整个 SVG 图层一起被栅格化，
-     * 旋转后字形边缘被重采样 ⇒ 明显发糊。
-     * 原生 `<Text>` 走 DOM 文本渲染路径 ⇒ 始终锐利。
-     */
-    <View style={{ width, height }}>
-      {s.length ? (
-        <Svg width={width} height={height} viewBox={`0 0 ${width} ${height}`}>
-          {/* 网格线 */}
-          {gridY.map((gy) => (
-            <Line key={gy} x1={0} x2={plotW} y1={gy} y2={gy} stroke={colors.line} strokeWidth={1} />
-          ))}
-          {/* 成交量区上沿 */}
-          <Line
-            x1={0}
-            x2={plotW}
-            y1={PAD_T + priceH}
-            y2={PAD_T + priceH}
-            stroke={colors.line}
-            strokeWidth={1}
-          />
-          {candles}
-          {maLines}
-          {volBars}
-        </Svg>
-      ) : (
-        <View style={st.emptyWrap}>
-          <Text style={{ color: colors.t3, fontSize: 13 }}>
-            {loading ? '行情加载中…' : '后端暂未提供该周期 K 线数据'}
-          </Text>
-        </View>
-      )}
-
-      {/* ---------------- 右侧价格轴（原生 Text） ---------------- */}
-      {axisLabels.map((l) => (
-        <Text
-          key={l.key}
-          style={{
-            position: 'absolute',
-            left: l.left,
-            top: l.top,
-            color: colors.t2,
-            /**
-             * ⚠️ 11px 在旋转层里太糊 ⇒ 12px / 600（与列表价格同规格）。
-             */
-            fontSize: 12,
-            lineHeight: 15,
-            fontWeight: '600',
-            fontVariant: ['tabular-nums'],
-          }}
-        >
-          {l.text}
-        </Text>
-      ))}
-
-      {/* ---------------- 底部时间 / 日期轴（原生 Text） ---------------- */}
-      {axisTimes.map((t) => (
-        <Text
-          key={t.text}
-          style={{
-            position: 'absolute',
-            left: t.x,
-            top: height - 20,
-            width: 44,
-            textAlign:
-              t.anchor === 'start' ? 'left' : t.anchor === 'end' ? 'right' : 'center',
-            color: colors.t3,
-            fontSize: 12,
-            lineHeight: 15,
-            fontWeight: '600',
-          }}
-        >
-          {t.text}
-        </Text>
-      ))}
-    </View>
-  );
-}
+const MINUTE_OPTIONS = [
+  { key: '15分钟', label: '15分钟' },
+  { key: '30分钟', label: '30分钟' },
+  { key: '1小时', label: '1小时' },
+  { key: '4小时', label: '4小时' },
+];
 
 /* ------------------------------------------------------------------ *
  * 主页面
@@ -394,23 +92,18 @@ export function LandscapeScreen() {
   const { width, height } = useWindowDimensions();
 
   const watchlist = useAppStore((s) => s.watchlist);
-  const [period, setPeriod] = useState<Period>('日K');
-  /** 当前股票索引（左右滑动切换） */
+  const [period, setPeriod] = useState<string>('日K');
+  /** 当前股票索引（用顶部 ‹ › 按钮 / 底部股票条切换） */
   const [index, setIndex] = useState(0);
   /**
-   * K 线横向分页 ScrollView 的 ref
+   * ⭐ **2026-11-15** —— **已移除** K 线区的横向分页 `ScrollView`。
    *
-   * ⚠️ 用户需求：「横屏页，从阿里巴巴切换到中国平安时，K 线不会动」。
+   * ⚠️ 那个容器（`horizontal` + `pagingEnabled`）与 K 线的横向拖动手势
+   *   **方向相同** ⇒ 它的 `overflow-x: auto` / 原生滚动手势**先吃掉事件**
+   *   ⇒ `KLineChart` 的 `PanResponder` 收不到 move ⇒ **横屏 K 线拖不动**。
    *
-   * 根因：底部股票列表的 `onPress` 只改了 `index` 状态，
-   * **没有驱动 K 线区的横向 ScrollView 滚动到对应页** ——
-   * 于是标题/价格都变成新股票，但 K 线仍停在原来那一页，
-   * 视觉上就是「K 线不会动」。
-   *
-   * ⇒ 这里用 ref + `scrollTo` 让**点击列表 ⇒ K 线翻页**，
-   *    与**左右滑动 ⇒ 更新 index** 形成双向同步。
+   * ⇒ 现在 K 线**直接渲染**（无横向滚动父容器）⇒ 横向手势 100% 归 K 线。
    */
-  const kScrollRef = useRef<ScrollViewInstance | null>(null);
 
   /**
    * 股票列表：优先自选，为空时回退到**后端返回的全部个股**
@@ -478,37 +171,16 @@ export function LandscapeScreen() {
   const cw = needRotate ? height : width;
   const chh = needRotate ? width : height;
 
-  /** 横向分页滑动 —— 切换股票 */
-  const onScroll = (e: NativeSyntheticEvent<NativeScrollEvent>) => {
-    const i = Math.round(e.nativeEvent.contentOffset.x / cw);
-    if (i !== index && i >= 0 && i < codes.length) setIndex(i);
-  };
-
   /**
-   * 跳转到指定页 —— 点击底部股票列表时调用。
+   * ⭐ **2026-11-15** —— 切换股票。
    *
-   * ⚠️ 这是修复「K 线不会动」的关键：点击列表不仅要改 `index`，
-   *    还要**驱动 K 线区的横向 ScrollView 滚到对应页**。
+   * ⚠️ 旧实现要额外 `scrollTo` 驱动 K 线区的横向分页 ScrollView；
+   *   现在 K 线区**不再是横向滚动容器** ⇒ 只改 `index` 即可。
    */
   const gotoPage = (i: number) => {
     if (i < 0 || i >= codes.length) return;
     setIndex(i);
-    if (!cw) return;
-    kScrollRef.current?.scrollTo({ x: i * cw, animated: true });
   };
-
-  /**
-   * `index` 变化时同步 K 线分页。
-   *
-   * 覆盖两种来源：
-   *   1. 底部列表点击（`gotoPage` 已直接 scrollTo，这里是兜底）；
-   *   2. 左右滑动（`onScroll` 改 index）—— 此时 ScrollView 已经在目标页，
-   *      再 scrollTo 一次不会有副作用（animated:false 避免抖动）。
-   */
-  useEffect(() => {
-    if (!cw) return;
-    kScrollRef.current?.scrollTo({ x: index * cw, animated: false });
-  }, [index, cw]);
 
   /**
    * 布局比例 —— 用户需求 7：
@@ -568,12 +240,46 @@ export function LandscapeScreen() {
         </ScalePressable>
 
         <View style={st.hdrLeft}>
+          {/**
+           * ⭐⭐ **2026-11-15** —— 上一只 / 下一只 按钮。
+           *
+           * ⚠️ 旧实现靠**横向滑动 K 线区**切换股票（`horizontal pagingEnabled`
+           *   的 ScrollView）⇒ 那个容器把 K 线的横向拖动手势**全抢走了**
+           *   ⇒ 横屏 K 线拖不动。
+           *
+           * ⇒ 现在 K 线区**不再有任何横向滚动父容器**，
+           *   切换股票改用这两个按钮（+ 底部股票条点击）。
+           */}
+          <ScalePressable
+            onPress={() => gotoPage(index - 1)}
+            scale={0.88}
+            duration={120}
+            hitSlop={10}
+            style={[st.navBtn, { backgroundColor: colors.tint }]}
+            accessibilityRole="button"
+            accessibilityLabel="上一只"
+          >
+            <Text style={[st.navBtnTxt, { color: colors.t1, fontSize: 15 * fontScale }]}>‹</Text>
+          </ScalePressable>
+
           <Text style={[st.hdrName, { color: colors.t1, fontSize: 16 * fontScale }]}>
             {q?.name ?? '--'}
           </Text>
           <Text style={[st.hdrCode, { color: colors.t3, fontSize: 11 * fontScale }]}>
             {current ?? ''}
           </Text>
+
+          <ScalePressable
+            onPress={() => gotoPage(index + 1)}
+            scale={0.88}
+            duration={120}
+            hitSlop={10}
+            style={[st.navBtn, { backgroundColor: colors.tint }]}
+            accessibilityRole="button"
+            accessibilityLabel="下一只"
+          >
+            <Text style={[st.navBtnTxt, { color: colors.t1, fontSize: 15 * fontScale }]}>›</Text>
+          </ScalePressable>
         </View>
 
         {/* 周期切换 —— 居中，间距加大、字号加大 */}
@@ -604,9 +310,21 @@ export function LandscapeScreen() {
                 >
                   {p}
                 </Text>
-              </ScalePressable>
+                </ScalePressable>
             );
           })}
+          {/* ⭐ **分钟级周期下拉**（2026-11-14 用户要求） */}
+          <PeriodDropdown
+            value={MINUTE_OPTIONS.some((o) => o.key === period) ? period : ''}
+            options={MINUTE_OPTIONS}
+            onChange={(k) => setPeriod(k)}
+            width={92}
+            /**
+             * ⚠️ **必须用 `inline`** —— 横屏页整页 `transform: rotate(90deg)`，
+             *    `Modal` 是 body 顶层的独立层**不跟着旋转** ⇒ 菜单会跑到错误位置。
+             */
+            mode="inline"
+          />
         </View>
 
         {/* 价格 / 涨跌幅 —— 往中间收一点（右侧留白） */}
@@ -636,32 +354,54 @@ export function LandscapeScreen() {
         </View>
       </View>
 
-      {/* ================= K 线区（占 2/3，左右滑动切换股票） ================= */}
+      {/* ================= K 线区（占 2/3） ================= */}
+      {/**
+       * ⭐⭐ **2026-11-15 关键修复 —— K 线不再被「横向分页 ScrollView」包住**。
+       *
+       * ## 旧实现的根因
+       *
+       * 旧结构：
+       * ```
+       * <ScrollView horizontal pagingEnabled>   ← 横向可滚动容器
+       *   <View width={cw}><KLineChart/></View>  ← K 线在容器**里面**
+       * </ScrollView>
+       * ```
+       *
+       * ⇒ 父容器是**横向**滚动视图，K 线的拖动手势也是**横向**
+       *   ⇒ **两者方向完全相同** ⇒ 浏览器 / 原生 ScrollView 的
+       *   `overflow-x: auto` 手势**先把事件吃掉**（native scrolling 先发生），
+       *   `KLineChart` 的 `PanResponder` 拿不到 move 事件
+       *   ⇒ **表现为「横屏 K 线拖不动、也放不大」**。
+       *
+       * ⚠️ 详情页没这问题 —— 它的父容器是**纵向** ScrollView，
+       *   与 K 线的横向手势**不冲突** ⇒ 详情页能拖，横屏页不能拖。
+       *
+       * ## 现在的做法
+       *
+       * ⇒ **K 线直接渲染，不带任何横向滚动父容器**
+       *   ⇒ 横向手势 100% 归 `KLineChart` 的 `PanResponder` 所有。
+       *
+       * ⇒ 「切换股票」改由**顶部 ‹ › 按钮** + **底部股票条点击**完成
+       *   （这两个入口本来就有，不损失任何功能）。
+       */}
       <View style={[st.kArea, { height: chartAreaH }]}>
-        <ScrollView
-          ref={kScrollRef}
-          horizontal
-          pagingEnabled
-          showsHorizontalScrollIndicator={false}
-          decelerationRate="fast"
-          onScroll={onScroll}
-          scrollEventThrottle={16}
-          style={st.kScroll}
-        >
-          {codes.map((c) => (
-            <View key={c} style={[st.kPage, { width: cw }]}>
-              {/**
-               * ⚠️ 用户需求（前一轮）：「空白部分把K线往左移动一下，把K线部分放大」
-               *   ⇒ `kWrap` 去掉左右内边距（`paddingHorizontal: 0`），
-               *               绘图宽度直接用满整个可视宽度；
-               *   ⇒ 绘图高度由 `chartAreaH` 撑满（原来减 8，现在不再减）。
-               */}
-              <View style={[st.kWrap, { height: chartAreaH }]}>
-                <KLineChart code={c} period={period} height={chartAreaH} width={cw} />
-              </View>
-            </View>
-          ))}
-        </ScrollView>
+        {/**
+         * ⚠️ 用户需求（前一轮）：「空白部分把K线往左移动一下，把K线部分放大」
+         *   ⇒ 绘图宽度直接用满整个可视宽度（`width={cw}`），不左右留白。
+         */}
+        <View style={[st.kWrap, { height: chartAreaH }]}>
+          {/**
+           * ⭐ **2026-11-15** —— 「五日」走**详情页同款**的 5 日分时走势图
+           *   （`FiveDayChart`），其余周期走 `KLineChart`（两页完全一致）。
+           */}
+          {current ? (
+            period === '五日' ? (
+              <FiveDayChart code={current} height={chartAreaH} width={cw} />
+            ) : (
+              <KLineChart code={current} period={period} height={chartAreaH} width={cw} />
+            )
+          ) : null}
+        </View>
 
         {/* 分页指示（当前股票序号） */}
         <View style={[st.pageHint, { backgroundColor: colors.card }]}>
@@ -819,9 +559,18 @@ const st = StyleSheet.create({
     borderRadius: 15,
   },
   backText: { fontWeight: '600' },
-  hdrLeft: { flexDirection: 'row', alignItems: 'baseline', gap: 6 },
+  hdrLeft: { flexDirection: 'row', alignItems: 'center', gap: 6 },
   hdrName: { fontWeight: '700' },
   hdrCode: {},
+  /** ⭐ **2026-11-15** —— 上一只 / 下一只 切换按钮 */
+  navBtn: {
+    width: 24,
+    height: 24,
+    borderRadius: 12,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  navBtnTxt: { fontWeight: '700' },
   /**
    * 价格 / 涨跌幅 —— 右侧留 28px 空隙 ⇒ 整体往中间收
    */
@@ -849,11 +598,13 @@ const st = StyleSheet.create({
 
   /* K 线区 */
   kArea: { position: 'relative' },
-  kScroll: { flex: 1 },
-  kPage: {},
   /**
-   * K 线绘图区外层 —— ⚠️ 用户需求（前一轮）：K 线**往左移动**、**放大**
-   *   ⇒ 左右内边距归零（绘图区贴左、贴满宽度）
+   * ⭐ **2026-11-15** —— K 线绘图区外层。
+   *
+   * ⚠️ **这里绝对不能包横向 ScrollView**（旧的 `kScroll` + `kPage` 已删除）
+   *   —— 横向滚动容器会抢走 K 线的横向拖动手势。
+   *
+   * ⇒ 左右内边距归零（绘图区贴左、贴满宽度）
    */
   kWrap: { paddingLeft: 0, paddingRight: 0, paddingTop: 0 },
   pageHint: {

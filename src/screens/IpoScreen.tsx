@@ -77,7 +77,7 @@ import { useToast } from '../components/toast';
 import { useAccountGuard } from '../hooks/useAccountGuard';
 import { useTradePermGuard } from '../hooks/useTradePermGuard';
 import { isAuditMode } from '../utils/audit';
-import { ipoFlow3 } from '../utils/flow3';
+import { ipoFlow3, toSubWord } from '../utils/flow3';
 import * as api from '../api';
 import type { ApiIpoItem, ApiIpoMine, ApiIpoStatus } from '../api/types';
 import type { RootStackParamList } from '../navigation/routes';
@@ -102,7 +102,7 @@ interface ProtoIpo {
   end: string;
   list: string;
   x: string;
-  st: '可认购' | '待上市' | '已上市';
+  st: '可申购' | '待上市' | '已上市';
   /**
    * ⚠️ **2026-11-14 实测新增** —— 状态**展示文案**。
    *
@@ -165,10 +165,15 @@ export function formatOversub(v: string | number | null | undefined): string {
  */
 export function ipoStatusBucket(status: string): ProtoIpo['st'] {
   const s = (status ?? '').trim();
-  if (s === '可认购' || s === '待上市' || s === '已上市') return s;
+  if (s === '可申购' || s === '待上市' || s === '已上市') return s;
+  /**
+   * ⚠️ **后端文案不改** —— `/ipo/list` 返回的 `status` 仍是「可认购」
+   *   （实测 `stats` 键名也是 `可认购`）⇒ 这里**映射**到前端展示词「可申购」。
+   */
+  if (s === '可申购') return '可申购';
   if (s.includes('首日') || s.includes('已上市')) return '已上市';
   if (s.includes('待上')) return '待上市';
-  return '可认购';
+  return '可申购';
 }
 
 /** 原型 `ipoSub` 的认购方式选项 */
@@ -179,7 +184,7 @@ const LOTS_OPTIONS = ['1', '2', '5', '10', '20'];
  * —— 原型 `WAYS = ['现金认购', '融资认购(10倍)']`，
  *    这里只保留「现金认购」，且**不渲染**（单一选项无需让用户选）。
  */
-const WAY = '现金认购';
+const WAY = '现金申购';
 
 /** 原型 `.mk` 的市场徽标配色（`index.html` L117） */
 const MK_COLOR: Record<ProtoIpo['m'], string> = {
@@ -285,7 +290,7 @@ export function deriveIpoPayState(
    */
   if (hasListed(listDate)) return 'paid';
   if (ipoSt === '已上市') return 'paid';
-  if (ipoSt === '待上市' || ipoSt === '可认购') return 'unpaid';
+  if (ipoSt === '待上市' || ipoSt === '可申购') return 'unpaid';
   /** ⚠️ 查不到 ⇒ 不猜 */
   return undefined;
 }
@@ -354,7 +359,7 @@ function hasListed(listDate?: string): boolean {
  */
 type IpoMode = '申购' | '我的';
 /** 申购模式的 3 个 Tab（原型 `ipoTab`） */
-type SubTab = '可认购' | '待上市' | '已上市';
+type SubTab = '可申购' | '待上市' | '已上市';
 /**
  * 我的模式的 Tab（原型 `myTab`）。
  *
@@ -394,7 +399,7 @@ type SubTab = '可认购' | '待上市' | '已上市';
  */
 type MineTab = '全部' | '申购状态' | '认缴状态' | '完成状态';
 
-const SUB_TABS: SubTab[] = ['可认购', '待上市', '已上市'];
+const SUB_TABS: SubTab[] = ['可申购', '待上市', '已上市'];
 const MINE_TABS: MineTab[] = ['全部', '申购状态', '认缴状态', '完成状态'];
 
 export function IpoScreen() {
@@ -418,9 +423,9 @@ export function IpoScreen() {
    */
   const rawTab = (route.params?.tab as string) ?? '';
   const [mode, setMode] = useState<IpoMode>(
-    rawTab === '我的认购' || rawTab === 'mine' ? '我的' : '申购',
+    rawTab === '我的申购' || rawTab === 'mine' ? '我的' : '申购',
   );
-  const [subTab, setSubTab] = useState<SubTab>('可认购');
+  const [subTab, setSubTab] = useState<SubTab>('可申购');
   const [mineTab, setMineTab] = useState<MineTab>('全部');
 
   /** 申购弹层状态 */
@@ -499,8 +504,8 @@ export function IpoScreen() {
        *   而不是 `'已上市'` ⇒ 旧代码按 `i.st === '已上市'` 筛选永远筛不出来。
        */
       st: ipoStatusBucket(i.status),
-      /** ⚠️ **2026-11-14 实测** —— 状态徽标展示**后端原文案** */
-      stText: i.status,
+      /** ⚠️ **2026-11-14 实测** —— 状态徽标展示**后端原文案**（认购→申购 归一） */
+      stText: toSubWord(i.status),
       gain: i.gain != null ? `${i.gain >= 0 ? '+' : ''}${i.gain.toFixed(2)}%` : undefined,
       /**
        * ⭐ **v2.8** —— 后端权威的可认购标记
@@ -742,10 +747,10 @@ export function IpoScreen() {
     const win = myIpos.filter((x) => x.status === 'won').length;
     const f3 = myIpos.map((x) => ipoFlow3(x.status, x.statusName, x.canPay));
     return {
-      可认购: ipoList.filter((i) => i.st === '可认购').length,
+      可申购: ipoList.filter((i) => i.st === '可申购').length,
       待上市: ipoList.filter((i) => i.st === '待上市').length,
-      我的认购: myIpos.length,
-      认购总数: myIpos.length,
+      我的申购: myIpos.length,
+      申购总数: myIpos.length,
       冻结金额: frozen.toLocaleString('en-US', {
         minimumFractionDigits: 2,
         maximumFractionDigits: 2,
@@ -879,9 +884,9 @@ export function IpoScreen() {
             {(
               mode === '申购'
                 ? [
-                    { label: '可认购', value: String(stats.可认购) },
+                    { label: '可申购', value: String(stats.可申购) },
                     { label: '待上市', value: String(stats.待上市) },
-                    { label: '我的认购', value: String(stats.我的认购) },
+                    { label: '我的申购', value: String(stats.我的申购) },
                   ]
                 : [
                     { label: '申购状态', value: String(stats.申购状态) },
@@ -954,19 +959,20 @@ export function IpoScreen() {
              *   ⇒ **优先用后端文案**，避免前端映射漏掉 `rejected`/`forfeit`/
              *   `cancelled`/`paid` 等新状态。
              */
-            const stText =
+            const stText = toSubWord(
               m.statusName ??
-              (m.status === 'forfeit'
-                ? '逾期未认缴'
-                : m.payState === 'unpaid'
-                  ? '待认缴'
-                  : m.payState === 'paid'
-                    ? '已认缴'
-                    : m.status === 'won'
-                      ? '已中签'
-                      : m.status === 'lost'
-                        ? '未中签'
-                        : '待中签');
+                (m.status === 'forfeit'
+                  ? '逾期未认缴'
+                  : m.payState === 'unpaid'
+                    ? '待认缴'
+                    : m.payState === 'paid'
+                      ? '已认缴'
+                      : m.status === 'won'
+                        ? '已中签'
+                        : m.status === 'lost'
+                          ? '未中签'
+                          : '待中签'),
+            );
             /**
              * ⭐ **v2.8（2026-11-15）** —— 三态徽标。
              *
@@ -1053,7 +1059,7 @@ export function IpoScreen() {
                  */}
                 {f3.flow === 'subscribe' ? (
                   <View style={st.kvr}>
-                    <Text style={[st.kvrLabel, { color: '#98A1B2', fontSize: 12.5 * fontScale }]}>认购状态</Text>
+                    <Text style={[st.kvrLabel, { color: '#98A1B2', fontSize: 12.5 * fontScale }]}>申购状态</Text>
                     <Text style={[st.kvrValue, { color: colors.t1, fontSize: 12.5 * fontScale }]}>
                       {m.status === 'pending' ? '待公布中签' : stText}
                     </Text>
@@ -1224,7 +1230,7 @@ export function IpoScreen() {
              * 故：`.kv4` 的 marginBottom 只在「后面没有 .kvr」时归 0（把 12px 让给 .fbtn）。
              */
             const hasKvr =
-              ipo.st !== '可认购' || Boolean(ipo.gain) || Boolean(mine);
+              ipo.st !== '可申购' || Boolean(ipo.gain) || Boolean(mine);
             return (
               <FCard padded key={ipo.c}>
                 {/* `.ih` */}
@@ -1246,7 +1252,7 @@ export function IpoScreen() {
                       { label: '招股价', value: ipo.p },
                       { label: '每手', value: `${ipo.lot}股` },
                       { label: '入场费', value: ipo.fee },
-                      { label: ipo.st === '可认购' ? '截止' : '上市日', value: ipo.st === '可认购' ? ipo.end : ipo.list },
+                      { label: ipo.st === '可申购' ? '截止' : '上市日', value: ipo.st === '可申购' ? ipo.end : ipo.list },
                     ] as const
                   ).map((kv) => (
                     <View key={kv.label} style={st.kv4Item}>
@@ -1266,8 +1272,8 @@ export function IpoScreen() {
                   ))}
                 </View>
 
-                {/* 非「可认购」状态 → `.kvr` 超购倍数 */}
-                {ipo.st !== '可认购' ? (
+                {/* 非「可申购」状态 → `.kvr` 超购倍数 */}
+                {ipo.st !== '可申购' ? (
                   <View style={st.kvr}>
                     <Text style={[st.kvrLabel, { color: '#98A1B2', fontSize: 12.5 * fontScale }]}>超购倍数</Text>
                     <Text style={[st.kvrValue, { color: colors.t1, fontSize: 12.5 * fontScale }]}>{ipo.x}</Text>
@@ -1290,17 +1296,17 @@ export function IpoScreen() {
                   </View>
                 ) : null}
 
-                {/* `.kvr` 我的认购 */}
+                {/* `.kvr` 我的申购 */}
                 {mine ? (
                   <View style={st.kvr}>
-                    <Text style={[st.kvrLabel, { color: '#98A1B2', fontSize: 12.5 * fontScale }]}>我的认购</Text>
+                    <Text style={[st.kvrLabel, { color: '#98A1B2', fontSize: 12.5 * fontScale }]}>我的申购</Text>
                     <Text style={[st.kvrValue, { color: colors.t1, fontSize: 12.5 * fontScale }]}>
                       {mine.lots}手 · {mine.way} · {mine.res ?? '待公布中签'}
                     </Text>
                   </View>
                 ) : null}
 
-                {/* 按钮：我的认购且**待中签** → `.fbtn.ghost` 查询中签；可认购 → `.fbtn` 立即申购 */}
+                {/* 按钮：我的申购且**待中签** → `.fbtn.ghost` 查询中签；可申购 → `.fbtn` 立即申购 */}
                 {mine ? (
                   /**
                    * ⚠️ **2026-11-14 P1-7 修复** —— 判定条件由 `mine.res` 改为
@@ -1333,7 +1339,7 @@ export function IpoScreen() {
                     style={st.cardBtn}
                   />
                   ) : null
-                ) : ipo.st === '可认购' ? (
+                ) : ipo.st === '可申购' ? (
                   /**
                    * ⭐ **v2.8（2026-11-14）** —— 以**后端 `canSub`** 为准。
                    *
@@ -1434,7 +1440,7 @@ export function IpoScreen() {
                       );
                     } catch (e) {
                       const msg =
-                        e instanceof api.ApiError ? e.message : '认购失败，请稍后重试';
+                        e instanceof api.ApiError ? e.message : '申购失败，请稍后重试';
                       showToast(msg);
                       return;
                     }
