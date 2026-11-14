@@ -117,9 +117,15 @@ const MK_COLOR: Record<ProtoPlace['m'], string> = {
  *
  * ⇒ 与新股页（`IpoScreen`）**完全一致**的四段（`全部` + 三态）。
  *
+ * ⭐ **2026-11-15 用户修正** ——
+ *   「已认缴状态，其实应该叫认缴状态。认缴状态有好几个，接口有。」
+ * ⇒ ② 段名 **`已认缴状态` → `认缴状态`**（原名不准 —— 该段里也装着
+ *   「还没认缴」的记录）；细分档位见 `src/utils/flow3.ts` 的 `PayState`。
+ *
  * 三态 ↔ 新股一一对应：
  *   - **申购状态** —— 配售 `0`（申购待审核）/ `2`（未中签）/ `5`（已作废）
- *   - **已认缴状态** —— 配售 `1`（已中签待认缴）/ `3`（已认缴待转持仓）
+ *   - **认缴状态** —— 配售 `1`（已中签待认缴）/ `3`（已认缴待转持仓）
+ *     细分：待认缴 / 认缴中（`fundState=1`）/ 已认缴
  *   - **完成状态** —— 配售 `4`（已转持仓）
  *
  * ⚠️ **筛选在前端做** —— 实测后端对未知 `status` 值会忽略过滤、返回全量。
@@ -127,7 +133,7 @@ const MK_COLOR: Record<ProtoPlace['m'], string> = {
 const MY_TABS: { label: string; value: 'all' | Flow3 }[] = [
   { label: '全部', value: 'all' },
   { label: '申购状态', value: 'subscribe' },
-  { label: '已认缴状态', value: 'paid' },
+  { label: '认缴状态', value: 'paid' },
   { label: '完成状态', value: 'done' },
 ];
 
@@ -260,7 +266,7 @@ export function StrategicPlacementScreen() {
   const myFiltered = useMemo(() => {
     if (myTab === 'all') return mySubs;
     return mySubs.filter(
-      (s) => placementFlow3(s.status, s.statusName, s.canPay).flow === myTab,
+      (s) => placementFlow3(s.status, s.statusName, s.canPay, s.fundState).flow === myTab,
     );
   }, [mySubs, myTab]);
 
@@ -346,7 +352,7 @@ export function StrategicPlacementScreen() {
     if (target?.c && !isAuditMode()) {
       try {
         if (cancel) {
-          showToast('认购不可撤销');
+          showToast('申购不可撤销');
           return;
         }
         await api.content.subscribePlacement(target.c, confirmShares);
@@ -360,7 +366,7 @@ export function StrategicPlacementScreen() {
     setSubscribed((s) =>
       cancel ? s.filter((v) => v !== index) : s.includes(index) ? s : [...s, index],
     );
-    showToast(cancel ? '已取消认购' : '认购成功');
+    showToast(cancel ? '已取消申购' : '申购成功');
     /** 刷新「我的配售申购」列表 */
     void loadMyPlacements();
   };
@@ -419,7 +425,7 @@ export function StrategicPlacementScreen() {
                     { label: '发行价格', value: x.p },
                     { label: '中签率', value: x.lock },
                     { label: '发行总数', value: x.min },
-                    { label: '已认购', value: `${pct}%` },
+                    { label: '已申购', value: `${pct}%` },
                   ] as const
                 ).map((kv) => (
                   <View key={kv.label} style={st.kv4Item}>
@@ -463,9 +469,9 @@ export function StrategicPlacementScreen() {
                  * ⚠️ **幽灵按钮给浅底**（`ghostBg`）——
                  *   全透明底在白卡片上看着「没有样式」（用户 2026-11-14 反馈同类问题）。
                  */
-                <GradientButton label="已认购" ghost disabled ghostBg={colors.tint} />
+                <GradientButton label="已申购" ghost disabled ghostBg={colors.tint} />
               ) : (
-                <GradientButton label="认购" onPress={() => requestToggle(i, false)} />
+                <GradientButton label="申购" onPress={() => requestToggle(i, false)} />
               )}
 
               {/* ⭐ **v2.6 新字段**：锁定期 / 行业 / 可认购次数 */}
@@ -479,7 +485,7 @@ export function StrategicPlacementScreen() {
                   {[
                     x.sector ? `行业 ${x.sector}` : '',
                     x.lockMonths ? `锁定期 ${x.lockMonths} 个月` : '',
-                    x.subLimit && x.subLimit > 1 ? `最多可认购 ${x.subLimit} 次` : '',
+                    x.subLimit && x.subLimit > 1 ? `最多可申购 ${x.subLimit} 次` : '',
                   ]
                     .filter(Boolean)
                     .join(' · ')}
@@ -541,8 +547,11 @@ export function StrategicPlacementScreen() {
                * 后端 `status` 是**数字**（0~5），`statusName` 是完整中文文案
                * （实测「申购待审核」/「已中签待认缴」/「已认缴待转持仓」）。
                * ⇒ 归并逻辑与新股**共用** `placementFlow3()`。
+               *
+               * ⭐ **2026-11-15 用户修正** —— 传入 `fundState`，
+               *   以区分「待认缴」与「**认缴中**」这一中间档。
                */
-              const f3 = placementFlow3(s.status, s.statusName, s.canPay);
+              const f3 = placementFlow3(s.status, s.statusName, s.canPay, s.fundState);
               const stText = s.statusName ?? f3.text;
               return (
                 <View
@@ -571,6 +580,11 @@ export function StrategicPlacementScreen() {
                        */}
                       {s.allotShares ? ` · 获配 ${s.allotShares.toLocaleString('en-US')} 股` : ''}
                       {s.allotAmount ? ` · ${fmtMoney(s.allotAmount)}` : ''}
+                      {/**
+                       * ⭐ **2026-11-15 用户修正** —— 认缴是**多档**的
+                       *   （待认缴 / 认缴中 / 已认缴）⇒ 在副标题里显式标出。
+                       */}
+                      {f3.payText ? ` · 认缴${f3.payText}` : ''}
                     </Text>
                   </View>
                   <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
@@ -598,7 +612,7 @@ export function StrategicPlacementScreen() {
       {/* 用户需求 10：认购 / 取消认购 二次确认弹窗 */}
       <ConfirmDialog
         visible={!!confirm}
-        title={confirm?.cancel ? '是否确定取消认购？' : '是否确定确认订购？'}
+        title={confirm?.cancel ? '是否确定取消申购？' : '是否确定确认申购？'}
         confirmText="确定"
         cancelText="取消"
         onConfirm={() => {
@@ -616,23 +630,23 @@ export function StrategicPlacementScreen() {
         <Sheet
           visible
           onClose={() => setSharesSheet(null)}
-          title={`认购 ${places[sharesSheet.index]?.n ?? ''}`}
+          title={`申购 ${places[sharesSheet.index]?.n ?? ''}`}
         >
           <Text style={[st.sheetSub, { color: colors.t3, fontSize: 13 * fontScale }]}>
-            发行价格 {places[sharesSheet.index]?.p} · 每次最多认购{' '}
+            发行价格 {places[sharesSheet.index]?.p} · 每次最多申购{' '}
             {places[sharesSheet.index]?.placeShares?.toLocaleString('en-US') ?? '—'} 股
             {places[sharesSheet.index]?.lockMonths
               ? ` · 锁定期 ${places[sharesSheet.index]?.lockMonths} 个月`
               : ''}
           </Text>
 
-          <FieldLabel>认购数量（股）</FieldLabel>
+          <FieldLabel>申购数量（股）</FieldLabel>
           <AmountInput
             value={sharesSheet.value}
             onChangeText={(v) =>
               setSharesSheet((s) => (s ? { ...s, value: v.replace(/[^\d]/g, '') } : s))
             }
-            placeholder="请输入认购股数"
+            placeholder="请输入申购股数"
             marginTop={4}
           />
 
@@ -643,7 +657,7 @@ export function StrategicPlacementScreen() {
               const idx = sharesSheet.index;
               const n = Number(sharesSheet.value) || 0;
               if (n <= 0) {
-                showToast('请输入认购数量');
+                showToast('请输入申购数量');
                 return;
               }
               /** 先存下股数（弹层关闭后 `applyToggle` 还要用） */

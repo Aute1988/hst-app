@@ -376,20 +376,26 @@ type SubTab = '可认购' | '待上市' | '已上市';
  * ⇒ 原来 7 段（`全部`/`待中签`/`已中签`/`待认缴`/`已认缴`/`已撤销`/`已失效`）
  *   收敛为 **4 段**（`全部` + **三态**），与战略配售**完全一致**。
  *
+ * ⭐ **2026-11-15 用户修正** ——
+ *   「已认缴状态，其实应该叫认缴状态。认缴状态有好几个，接口有。」
+ * ⇒ ② 段名 **`已认缴状态` → `认缴状态`**（原名不准 —— 该段里也装着
+ *   「还没认缴」的记录）；细分档位见 `src/utils/flow3.ts` 的 `PayState`。
+ *
  * 三态语义（新股 ↔ 配售 一一对应）：
  *   - **申购状态** —— 已提交认购，等中签 / 审核
- *     （新股 `pending`/`lost`/`rejected`/`forfeit`/`cancelled` ↔ 配售 `0`/`2`/`5`）
- *   - **已认缴状态** —— 中签后的缴款阶段
- *     （新股 `won`/`paid` ↔ 配售 `1`/`3`）
+ *     （新股 `pending`/`lost`/`rejected`/`cancelled` ↔ 配售 `0`/`2`/`5`）
+ *   - **认缴状态** —— 中签后的缴款阶段（**多阶段**）
+ *     （新股 `won`/`forfeit`/`paid` ↔ 配售 `1`/`3`）
+ *     细分：待认缴 / 认缴中 / 已认缴 / 逾期未认缴
  *   - **完成状态** —— 已上市 / 已转持仓（终态）
  *     （新股 `listed` ↔ 配售 `4`）
  *
  * ⚠️ **筛选在前端做** —— 实测后端对未知 `status` 值会忽略过滤、返回全量。
  */
-type MineTab = '全部' | '申购状态' | '已认缴状态' | '完成状态';
+type MineTab = '全部' | '申购状态' | '认缴状态' | '完成状态';
 
 const SUB_TABS: SubTab[] = ['可认购', '待上市', '已上市'];
-const MINE_TABS: MineTab[] = ['全部', '申购状态', '已认缴状态', '完成状态'];
+const MINE_TABS: MineTab[] = ['全部', '申购状态', '认缴状态', '完成状态'];
 
 export function IpoScreen() {
   const navigation = useNavigation<Nav>();
@@ -703,8 +709,8 @@ export function IpoScreen() {
    *   （`?status=bogus` ≡ `?status=all`），而后端有 9 态、前端只要 3 态 ⇒ 只能前端筛。
    *
    * 三态归并见 `src/utils/flow3.ts` 的 `ipoFlow3()`：
-   *   - **申购状态** —— `pending`（已认购待审核）/ `lost` / `rejected` / `forfeit` / `cancelled`
-   *   - **已认缴状态** —— `won`（已中签待认缴）/ `paid`（已认缴待上市）
+   *   - **申购状态** —— `pending`（已认购待审核）/ `lost` / `rejected` / `cancelled`
+   *   - **认缴状态** —— `won`（已中签待认缴）/ `forfeit`（逾期未认缴）/ `paid`（已认缴待上市）
    *   - **完成状态** —— `listed`（已上市）
    */
   const mineList = useMemo(() => {
@@ -747,7 +753,7 @@ export function IpoScreen() {
       中签: win,
       /** 三态计数 */
       申购状态: f3.filter((f) => f.flow === 'subscribe').length,
-      已认缴状态: f3.filter((f) => f.flow === 'paid').length,
+      认缴状态: f3.filter((f) => f.flow === 'paid').length,
       完成状态: f3.filter((f) => f.flow === 'done').length,
     };
   }, [ipoList, myIpos]);
@@ -879,7 +885,7 @@ export function IpoScreen() {
                   ]
                 : [
                     { label: '申购状态', value: String(stats.申购状态) },
-                    { label: '已认缴状态', value: String(stats.已认缴状态) },
+                    { label: '认缴状态', value: String(stats.认缴状态) },
                     { label: '完成状态', value: String(stats.完成状态) },
                   ]
             ).map((it) => (
@@ -950,15 +956,17 @@ export function IpoScreen() {
              */
             const stText =
               m.statusName ??
-              (m.payState === 'unpaid'
-                ? '待认缴'
-                : m.payState === 'paid'
-                  ? '已认缴'
-                  : m.status === 'won'
-                    ? '已中签'
-                    : m.status === 'lost'
-                      ? '未中签'
-                      : '待中签');
+              (m.status === 'forfeit'
+                ? '逾期未认缴'
+                : m.payState === 'unpaid'
+                  ? '待认缴'
+                  : m.payState === 'paid'
+                    ? '已认缴'
+                    : m.status === 'won'
+                      ? '已中签'
+                      : m.status === 'lost'
+                        ? '未中签'
+                        : '待中签');
             /**
              * ⭐ **v2.8（2026-11-15）** —— 三态徽标。
              *
@@ -1036,8 +1044,12 @@ export function IpoScreen() {
                  * ⭐ **v2.8（2026-11-15）** —— 按**三态**展示明细行。
                  *
                  * - **申购状态** —— 显示「认购状态」（待公布中签 / 未中签 / 认购无效 …）
-                 * - **已认缴状态** —— 显示「中签结果」+「认缴状态」+「获配信息」
+                 * - **认缴状态** —— 显示「中签结果」+「认缴状态」+「获配信息」
                  * - **完成状态** —— 显示「中签结果」+「认缴状态」+ 上市日
+                 *
+                 * ⭐ **2026-11-15 用户修正** —— 「认缴状态」是**多档**的
+                 *   （待认缴 / 认缴中 / 已认缴 / 逾期未认缴）⇒ 直接用
+                 *   `f3.payState` / `f3.payText`，不再压成二元。
                  */}
                 {f3.flow === 'subscribe' ? (
                   <View style={st.kvr}>
@@ -1048,32 +1060,64 @@ export function IpoScreen() {
                   </View>
                 ) : null}
 
-                {f3.flow !== 'subscribe' && (m.status === 'won' || m.status === 'lost') ? (
+                {f3.flow !== 'subscribe' &&
+                (m.status === 'won' ||
+                  m.status === 'lost' ||
+                  m.status === 'forfeit' ||
+                  m.status === 'paid' ||
+                  m.status === 'listed') ? (
                   <View style={st.kvr}>
                     <Text style={[st.kvrLabel, { color: '#98A1B2', fontSize: 12.5 * fontScale }]}>中签结果</Text>
                     <Text
                       style={[
                         st.kvrValue,
-                        { color: m.status === 'won' ? up : down, fontSize: 12.5 * fontScale },
+                        {
+                          color:
+                            m.status === 'won' ||
+                            m.status === 'paid' ||
+                            m.status === 'listed'
+                              ? up
+                              : down,
+                          fontSize: 12.5 * fontScale,
+                        },
                         NUM_TEXT_STYLE,
                       ]}
                     >
-                      {m.status === 'won' ? '已中签' : '未中签'}
+                      {m.status === 'won' ||
+                      m.status === 'paid' ||
+                      m.status === 'listed' ||
+                      m.status === 'forfeit'
+                        ? '已中签'
+                        : '未中签'}
                     </Text>
                   </View>
                 ) : null}
 
-                {/* 「认缴状态」行 —— 已认缴 / 完成两态都要显示 */}
+                {/**
+                 * 「认缴状态」行 —— **认缴状态 / 完成状态**两态都要显示。
+                 *
+                 * ⭐ **2026-11-15** —— 文案取 `f3.payText`（多档细分）：
+                 *   待认缴 / 认缴中 / 已认缴 / 逾期未认缴。
+                 *   色调：`已认缴` 绿、`逾期未认缴` 红、其余橙。
+                 */}
                 {f3.flow === 'paid' || f3.flow === 'done' ? (
                   <View style={st.kvr}>
                     <Text style={[st.kvrLabel, { color: '#98A1B2', fontSize: 12.5 * fontScale }]}>认缴状态</Text>
                     <Text
                       style={[
                         st.kvrValue,
-                        { color: m.payState === 'paid' ? up : colors.ac, fontSize: 12.5 * fontScale },
+                        {
+                          color:
+                            f3.payState === 'paid'
+                              ? up
+                              : f3.payState === 'forfeit'
+                                ? down
+                                : colors.ac,
+                          fontSize: 12.5 * fontScale,
+                        },
                       ]}
                     >
-                      {m.payState === 'paid' ? '已认缴' : '待认缴'}
+                      {f3.payText || '待认缴'}
                     </Text>
                   </View>
                 ) : null}
