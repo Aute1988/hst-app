@@ -49,9 +49,11 @@ import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import * as ScreenOrientation from 'expo-screen-orientation';
 import { useTheme } from '../theme/ThemeContext';
 import { ScalePressable } from '../components/press';
-import { findQuote } from '../data/quotes';
 import { useAppStore } from '../store/useAppStore';
-import { useBackendStockCodes } from '../hooks/useRemoteData';
+import { useRemoteWatchlist } from '../hooks/useRemoteData';
+import { applyRemoteQuotes } from '../api/remoteCache';
+import * as api from '../api';
+import type { Quote } from '../types/market';
 import { KLineChart } from '../components/KLineChart';
 import { FiveDayChart } from '../components/FiveDayChart';
 import { PeriodDropdown } from '../components/PeriodDropdown';
@@ -95,33 +97,86 @@ export function LandscapeScreen() {
   const [period, setPeriod] = useState<string>('日K');
   /** 当前股票索引（用顶部 ‹ › 按钮 / 底部股票条切换） */
   const [index, setIndex] = useState(0);
-  /**
-   * ⭐ **2026-11-15** —— **已移除** K 线区的横向分页 `ScrollView`。
-   *
-   * ⚠️ 那个容器（`horizontal` + `pagingEnabled`）与 K 线的横向拖动手势
-   *   **方向相同** ⇒ 它的 `overflow-x: auto` / 原生滚动手势**先吃掉事件**
-   *   ⇒ `KLineChart` 的 `PanResponder` 收不到 move ⇒ **横屏 K 线拖不动**。
-   *
-   * ⇒ 现在 K 线**直接渲染**（无横向滚动父容器）⇒ 横向手势 100% 归 K 线。
-   */
 
   /**
-   * 股票列表：优先自选，为空时回退到**后端返回的全部个股**
-   * （与原型 `F.横屏行情` 的 `S.watch.length ? S.watch : STK` 一致）。
+   * ⭐ **2026-11-15** —— 横屏页只显示**自选股** ⇒ 自己拉：
+   *   1. 后端自选列表（`GET /user/watchlist`）
+   *   2. 这几只股票的行情（`GET /market/quotes?codes=...`）
    *
-   * ⚠️ **后端接入（2026-11-12）** —— 之前用静态 `ALL_STOCK_CODES`
-   * ⇒ 会列出后端没有的标的（`09992` 泡泡玛特 / `TSLA` 特斯拉 …）。
+   * ⚠️ 直接进横屏页（不走自选页）时，`watchlist` 可能还是空的
+   *   ⇒ 这里自己拉一次，不要依赖别的页面已经拉过。
    */
-  const backendCodes = useBackendStockCodes();
+  useRemoteWatchlist();
+
+  /**
+   * ⭐ **2026-11-15** —— 自选股行情（**只拉自选那几只**，不拉全市场）。
+   *
+   * ⚠️ `fetchQuotes(undefined)` 会拉回**全市场**（几百只）⇒ 浪费。
+   *   ⇒ 只拉自选代码；自选为空时**不发请求**。
+   *
+   * ⚠️ **不用 `set-state-in-effect`** —— 异步回调里 setState 是安全的；
+   *   同步分支（自选为空）直接 `return`，不 setState。
+   */
+  const [quoteList, setQuoteList] = useState<Quote[]>([]);
+  useEffect(() => {
+    if (!watchlist.length) return undefined;
+    let alive = true;
+    api.market
+      .fetchQuotes(undefined, watchlist)
+      .then((l) => {
+        if (!alive) return;
+        applyRemoteQuotes(l ?? []);
+        setQuoteList(l ?? []);
+      })
+      .catch(() => {
+        if (!alive) return;
+        setQuoteList([]);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [watchlist]);
+
+  /**
+   * ⭐⭐ **2026-11-15 用户需求：「横屏K线只能看自选股的。」**
+   *
+   * ⇒ **只显示自选股**（`watchlist`），**不再回退到后端全部个股**。
+   *
+   * ⚠️ 旧行为：`watchlist` 为空时回退 `backendCodes`（39 只）
+   *   ⇒ 横屏页会列出用户**根本没加自选**的标的，语义不对。
+   *
+   * ⚠️ 过滤规则：
+   *   1. 必须在**本次拉到的行情里** ⇒ 否则名称/价格全是 `--`
+   *   2. 必须是**自选股** ⇒ 严格按用户自选，不掺杂其它标的
+   *
+   * ⇒ 自选为空时显示**空状态提示**（而不是列一堆不相干的股票）。
+   */
   const codes = useMemo(() => {
-    const list = watchlist.filter((c) => findQuote(c));
-    if (list.length) return list;
-    /** ⚠️ **纯后端（2026-11-12）** —— 不再回退静态 `ALL_STOCK_CODES` */
-    return backendCodes;
-  }, [watchlist, backendCodes]);
+    /** 后端确实返回了行情的自选代码 */
+    const withQuote = new Set(quoteList.map((x) => x.code));
+    return watchlist.filter((c) => withQuote.has(c));
+  }, [watchlist, quoteList]);
 
-  const current = codes[Math.min(index, Math.max(0, codes.length - 1))];
-  const q = current ? findQuote(current) : undefined;
+  /** 自选股行情表（本地派生，不读运行时被覆盖的模块级表） */
+  const quoteMap = useMemo(() => {
+    const m: Record<string, Quote> = {};
+    for (const x of quoteList) m[x.code] = x;
+    return m;
+  }, [quoteList]);
+
+  /**
+   * ⭐ **2026-11-15** —— 当前股票索引**夹回合法范围**（**纯派生，不用 effect**）。
+   *
+   * ⚠️ 自选是**异步加载**的（进页面时为空，回来后才有 N 个）
+   *   ⇒ 索引可能超出范围 ⇒ `current` 会变成 `undefined` ⇒ K 线空白。
+   *
+   * ⇒ 用派生值 `safeIndex` 代替 `index` 参与计算，
+   *   避免 `set-state-in-effect`。
+   */
+  const safeIndex = codes.length ? Math.min(index, codes.length - 1) : 0;
+
+  const current = codes[safeIndex];
+  const q = current ? quoteMap[current] : undefined;
   /**
    * ⚠️ **2026-11-13** —— 涨跌幅优先用**后端 `change`**。
    *   （后端 `prev` 对 CN/HK 不可信，自算会恒为 0 ⇒ 横屏页涨跌也是 0）
@@ -251,7 +306,7 @@ export function LandscapeScreen() {
            *   切换股票改用这两个按钮（+ 底部股票条点击）。
            */}
           <ScalePressable
-            onPress={() => gotoPage(index - 1)}
+            onPress={() => gotoPage(safeIndex - 1)}
             scale={0.88}
             duration={120}
             hitSlop={10}
@@ -270,7 +325,7 @@ export function LandscapeScreen() {
           </Text>
 
           <ScalePressable
-            onPress={() => gotoPage(index + 1)}
+            onPress={() => gotoPage(safeIndex + 1)}
             scale={0.88}
             duration={120}
             hitSlop={10}
@@ -393,6 +448,9 @@ export function LandscapeScreen() {
           {/**
            * ⭐ **2026-11-15** —— 「五日」走**详情页同款**的 5 日分时走势图
            *   （`FiveDayChart`），其余周期走 `KLineChart`（两页完全一致）。
+           *
+           * ⚠️ **自选为空**（用户需求：「横屏K线只能看自选股的。」）
+           *   ⇒ 显示空状态提示，**不列任何非自选股票**。
            */}
           {current ? (
             period === '五日' ? (
@@ -400,15 +458,23 @@ export function LandscapeScreen() {
             ) : (
               <KLineChart code={current} period={period} height={chartAreaH} width={cw} />
             )
-          ) : null}
+          ) : (
+            <View style={[st.empty, { height: chartAreaH }]}>
+              <Text style={{ color: colors.t3, fontSize: 14 * fontScale }}>
+                暂无自选股，请先在「自选」页添加股票
+              </Text>
+            </View>
+          )}
         </View>
 
         {/* 分页指示（当前股票序号） */}
-        <View style={[st.pageHint, { backgroundColor: colors.card }]}>
-          <Text style={{ color: colors.t3, fontSize: 11 * fontScale }}>
-            {`${Math.min(index + 1, codes.length)} / ${codes.length}`}
-          </Text>
-        </View>
+        {codes.length > 0 ? (
+          <View style={[st.pageHint, { backgroundColor: colors.card }]}>
+            <Text style={{ color: colors.t3, fontSize: 11 * fontScale }}>
+              {`${safeIndex + 1} / ${codes.length}`}
+            </Text>
+          </View>
+        ) : null}
       </View>
 
       {/* ================= 下方：切换选择的页面（占 1/3） ================= */}
@@ -451,9 +517,18 @@ export function LandscapeScreen() {
           contentContainerStyle={st.listBarContent}
           style={st.listBar}
         >
+          {codes.length === 0 ? (
+            /**
+             * ⚠️ **2026-11-15** —— 自选为空 ⇒ 不显示任何股票条目
+             *   （用户需求：「横屏K线只能看自选股的。」）。
+             */
+            <Text style={{ color: colors.t3, fontSize: 13 * fontScale }}>
+              暂无自选股
+            </Text>
+          ) : null}
           {codes.map((c, i) => {
-            const item = findQuote(c);
-            const on = i === index;
+            const item = quoteMap[c];
+            const on = i === safeIndex;
             const rise = item ? item.p >= item.prev : true;
             return (
               <ScalePressable
@@ -607,6 +682,11 @@ const st = StyleSheet.create({
    * ⇒ 左右内边距归零（绘图区贴左、贴满宽度）
    */
   kWrap: { paddingLeft: 0, paddingRight: 0, paddingTop: 0 },
+  /** ⭐ **2026-11-15** —— 自选为空时的空状态 */
+  empty: {
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
   pageHint: {
     position: 'absolute',
     right: 8,

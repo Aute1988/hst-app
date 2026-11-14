@@ -25,6 +25,7 @@ import {
   applyRemoteRates,
   applyRemotePositions,
   applyRemoteWallet,
+  applySettleRules,
 } from '../api/remoteCache';
 import {
   getBackendCodes,
@@ -35,6 +36,7 @@ import {
   getUniverseVersion,
 } from '../data/backendUniverse';
 import { subscribeFunds, getFundsVersion } from '../data/funds';
+import { toMs } from '../utils/format';
 import { isAuditMode } from '../utils/audit';
 import type { MarketKey, Quote } from '../types/market';
 
@@ -50,6 +52,40 @@ const AUDIT = isAuditMode();
 /** 取错误文案 */
 function errMsg(e: unknown): string {
   return e instanceof Error ? e.message : '加载失败';
+}
+
+/**
+ * ⚠️ **等待 token 就绪**（2026-11-15）。
+ *
+ * ## 为什么需要
+ *
+ * `useSessionBootstrap` 是**异步**恢复 token 的：
+ * ```
+ * AsyncStorage.getItem('hst.token')  ← 异步
+ *   → api.setAccessToken(token)      ← 这时内存里才有 token
+ * ```
+ * 而各页面/各 hook 的请求在 App 启动时**同时**发出 ⇒
+ * 首次请求可能**不带 token** ⇒ 后端返 `40100`。
+ *
+ * ⚠️ **更糟的后果**：client 里「带了 token 却 401 ⇒ 判定登录失效」的逻辑，
+ *   在**内存 token 已恢复、但某个请求用的是更早的空 token** 时，
+ *   会触发 `onUnauthorized` ⇒ **清空 token + 清空自选**。
+ *
+ * ## 做法
+ *
+ * 轮询 `api.getAccessToken()`，最多等 `timeoutMs`。
+ * ⚠️ 若**本来就没登录**（token 始终为空），最多等 1.5s 就放弃 ⇒ 不拖慢首屏。
+ */
+async function waitForToken(timeoutMs = 3000): Promise<string | null> {
+  const start = Date.now();
+  for (;;) {
+    const t = api.getAccessToken();
+    if (t) return t;
+    /** 已经登录（store 里有 logged）却一直没 token ⇒ 说明恢复失败，不再等 */
+    if (!useAppStore.getState().user.logged) return null;
+    if (Date.now() - start > timeoutMs) return null;
+    await new Promise((r) => setTimeout(r, 100));
+  }
 }
 
 /* ------------------------------------------------------------------ *
@@ -324,6 +360,19 @@ export function useRemoteFunds(): RemoteFundsState {
     ]);
     applyRemoteWallet(wallet?.wallets ?? []);
     applyRemotePositions(positions?.positions ?? []);
+    /**
+     * ⭐ **v2.8** —— 拉取 T+1 交收规则（`GET /fund/settle`）。
+     *
+     * ⚠️ 失败**不阻断**主流程（规则只是提示文案，缺失时退化为不显示）。
+     */
+    api.fund
+      .fetchSettle()
+      .then((s) => {
+        applySettleRules(s?.rules ?? {});
+      })
+      .catch(() => {
+        /* 未登录 / 网络失败 —— 忽略 */
+      });
   }, []);
 
   useEffect(() => {
@@ -489,6 +538,82 @@ export function useRemoteUnreadCount(): void {
 }
 
 /* ------------------------------------------------------------------ *
+ * 当日成交费用（P2-1）
+ * ------------------------------------------------------------------ */
+
+/**
+ * ⚠️ **2026-11-14 P2-1 新增** —— 拉取各币种的**当日成交费用**。
+ *
+ * ## 为什么需要
+ *
+ * 资产卡右下角「费用明细 ›」显示的是**当日费用**（原型 `feeToday(cur)`）：
+ * ```js
+ * const feeToday=cur=>feeRecs(cur).filter(r=>同一天).reduce((a,r)=>a+r.f.total,0)
+ * ```
+ * 但 RN 侧 `balances[].fee` 之前**写死 0** ⇒ 入口永远显 `0.00`，
+ * 点进详情页却可能有一堆记录 ⇒ **入口数字与详情页对不上**。
+ *
+ * ## 实现
+ *
+ * 对 3 个币种各调一次 `GET /fund/fees?currency=XX&side=all`，
+ * 按「今天」过滤后求和（`total` 字段 = 该笔成交的总费用）。
+ *
+ * ⚠️ 时间戳必须过 `toMs()`（后端可能是秒级或 `2026000` 缺陷值）。
+ *
+ * ⚠️ 未登录 ⇒ 不请求，置 `null`（显示 `--`，而不是假的 `0.00`）。
+ */
+export function useRemoteTodayFees(): void {
+  const logged = useAppStore((s) => s.user.logged);
+  const setTodayFees = useAppStore((s) => s.setTodayFees);
+
+  useEffect(() => {
+    if (AUDIT) return;
+    if (!logged) {
+      setTodayFees({ CNY: null, HKD: null, USD: null });
+      return;
+    }
+    let alive = true;
+    const cur = ['CNY', 'HKD', 'USD'] as const;
+    Promise.all(
+      cur.map((c) =>
+        api.fund
+          .fetchFees(c, 'all')
+          .then((r) => {
+            if (!alive) return null;
+            const td = new Date().toDateString();
+            let sum = 0;
+            let any = false;
+            for (const g of r?.groups ?? []) {
+              for (const f of g.fees ?? []) {
+                const ms = toMs(f.time || Date.parse(f.date) || 0);
+                if (ms <= 0) continue;
+                any = true;
+                if (new Date(ms).toDateString() === td) sum += Number(f.total) || 0;
+              }
+            }
+            /**
+             * ⚠️ 后端没返回任何记录 ⇒ 该币种**确实没有成交** ⇒ `0`（不是 `null`）。
+             * 只有**请求失败**才是 `null`（未知）。
+             */
+            return any ? sum : 0;
+          })
+          .catch(() => null),
+      ),
+    ).then((vals) => {
+      if (!alive) return;
+      setTodayFees({
+        CNY: vals[0],
+        HKD: vals[1],
+        USD: vals[2],
+      });
+    });
+    return () => {
+      alive = false;
+    };
+  }, [logged, setTodayFees]);
+}
+
+/* ------------------------------------------------------------------ *
  * 自选
  * ------------------------------------------------------------------ */
 
@@ -507,6 +632,27 @@ export function useRemoteWatchlist(): {
 
   const load = useCallback(async () => {
     if (AUDIT) return;
+    /**
+     * ⚠️ **token 竞态**（2026-11-15 修复）——
+     *
+     * `useSessionBootstrap` 是**异步**恢复 token 的（读 AsyncStorage → `setAccessToken`），
+     * 而本 hook 在 App 启动时**同时**跑 ⇒ 首次请求可能**不带 token** ⇒
+     * 后端返 `40100`。
+     *
+     * ⚠️ 更糟的是：`40100` 且**内存里已有 token** 时，client 会触发
+     *   「登录失效」回调 ⇒ **清空 token + 清空自选** ⇒
+     *   用户明明已登录，自选却空了。
+     *
+     * ⇒ 这里**等 token 就绪**（最多等 3s）再发请求。
+     */
+    await waitForToken();
+    /**
+     * ⚠️ **没有 token 就直接返回** —— 千万别发请求。
+     *
+     * 发了会拿到 `40100` ⇒ client 判定「登录失效」⇒ **清空 token + 清空自选**。
+     * ⇒ 未登录时保持本地自选不动。
+     */
+    if (!api.getAccessToken()) return;
     const list = await api.user.fetchWatchlist();
     /**
      * ⚠️ **2026-11-12：后端为空也清空本地** ——
@@ -566,6 +712,16 @@ export interface KlinePoint {
   l: number;
   c: number;
   v?: number;
+  /**
+   * ⚠️ **2026-11-14** —— K 线时间戳（秒）。
+   *
+   * 后端 `GET /market/kline` 每项都带 `t`（Unix 秒，UTC 零点）
+   *   ⇒ 用于在图表底部渲染**日期刻度**（如 `11-07` / `11-10`）。
+   *
+   * ⚠️ 原型 `20261102.html` 的 `seriesFor()` 是**编造**的，没有时间戳，
+   *   所以原型图表没有 X 轴日期 —— 现在按同花顺样式补上。
+   */
+  t?: number;
 }
 
 /**
@@ -592,7 +748,21 @@ export function useRemoteKline(
     let alive = true;
     if (!code || AUDIT) return;
     api.market
-      .fetchKline(code, PERIOD_MAP[period] ?? 'day', period === '分时' ? 120 : 48)
+      /**
+       * ⚠️ **2026-11-14** —— 拉取**更多历史**（后端实测支持 `limit=500`）。
+       *
+       * 之前固定 48 根 ⇒ 只能看最近 48 根，**没法左右拖动看历史**。
+       * 现在按周期拉足：
+       *   - 分时：120 根（1 分钟线）
+       *   - 五日：240 根（后端 fiveDay 返回 5×48 分钟点）
+       *   - 日K：500 根（≈2 年）
+       *   - 周K / 月K：250 根
+       */
+      .fetchKline(
+        code,
+        PERIOD_MAP[period] ?? 'day',
+        period === '分时' ? 120 : period === '五日' ? 240 : period === '月K' ? 250 : 500,
+      )
       .then(
         (r) => {
           if (!alive) return;
@@ -609,7 +779,15 @@ export function useRemoteKline(
             const o = Number.isFinite(k.o) && k.o > 0 ? k.o : c;
             const h = Number.isFinite(k.h) && k.h > 0 ? k.h : Math.max(o, c);
             const l = Number.isFinite(k.l) && k.l > 0 ? k.l : Math.min(o, c);
-            return { o, h, l, c, v: Number.isFinite(k.v) ? k.v : 0 };
+            return {
+              o,
+              h,
+              l,
+              c,
+              v: Number.isFinite(k.v) ? k.v : 0,
+              /** ⚠️ **2026-11-14** —— 带上时间戳，供 X 轴日期刻度使用 */
+              t: Number.isFinite(k.t) ? k.t : undefined,
+            };
           });
           setSeries(list.length ? list : null);
           setError(null);
@@ -686,6 +864,8 @@ export interface RemoteNewsItem {
   top?: string;
   down?: boolean;
   id: string;
+  /** ⚠️ 2026-11-15 用户需求 —— 有图片才渲染缩略图；没有就不显示占位图 */
+  thumbUrl?: string;
 }
 
 /**
@@ -738,6 +918,7 @@ export function useRemoteNews(
           tag: n.tag ?? '',
           time: n.time ?? '',
           thumb: n.thumb ?? '',
+          thumbUrl: n.thumbUrl ?? '',
           bg: (n.bg?.length ? n.bg : ['#6FB6F2', '#2D73C7']) as [string, string],
           top: n.top,
           down: n.down,
