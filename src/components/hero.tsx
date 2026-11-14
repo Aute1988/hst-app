@@ -590,6 +590,17 @@ export function GradientButton({
   ghost,
   disabled,
   style,
+  /**
+   * ⭐ **2026-11-14 用户反馈** —— 幽灵按钮的**底色**。
+   *
+   * 原型 `.fbtn.ghost{ background:transparent; ... }` —— 全透明。
+   * ⇒ 在白色卡片上只剩一圈描边，视觉上「像没样式」（用户原话：
+   *   「撤销认购和查询中签的按钮都是没有样式的，很难看」）。
+   *
+   * ⇒ 新增此参数：传 `colors.tint` 即可得到「浅底 + 描边」的次级按钮，
+   *   不传则保持原型行为（透明）。
+   */
+  ghostBg,
 }: {
   label: string;
   onPress?: () => void;
@@ -597,6 +608,8 @@ export function GradientButton({
   ghost?: boolean;
   disabled?: boolean;
   style?: ViewStyle;
+  /** 幽灵按钮底色（默认透明 = 原型行为） */
+  ghostBg?: string;
 }) {
   const { colors, fontScale } = useTheme();
 
@@ -614,6 +627,7 @@ export function GradientButton({
           {
             borderWidth: 1,
             borderColor: colors.ac,
+            backgroundColor: ghostBg ?? 'transparent',
             opacity: disabled ? 0.45 : 1,
           },
           style,

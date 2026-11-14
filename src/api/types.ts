@@ -278,6 +278,18 @@ export interface ApiQuote {
    */
   avg?: number;
   marketCap: number;
+  /**
+   * ⭐ **2026-11-14 后端新增** —— 主动买入 / 主动卖出 / 主动净额。
+   *
+   * 实测样本（美股 AAPL）：
+   * ```json
+   * { "activeBuy": 15015044, "activeSell": 25012423, "activeNet": -9997379 }
+   * ```
+   * ⚠️ **老版本后端没有这三个字段** ⇒ 全部可选，缺失时前端显示 `--`。
+   */
+  activeBuy?: number;
+  activeSell?: number;
+  activeNet?: number;
   /** 格式化市值文本 */
   mktCap: string;
   pe: number;
@@ -433,6 +445,40 @@ export interface ApiFundFlow {
   extra: { label: string; value: number }[];
   distribution: { label: string; value: number }[];
   sectors: { name: string; value: number }[];
+  /**
+   * ⭐ **2026-11-14 后端新增** —— 周期 / 天数 / 近 N 日趋势序列。
+   *
+   * 实测样本（港股）：
+   * ```json
+   * "period": "5d", "days": 5,
+   * "trend": [
+   *   { "date": "2026-11-09", "net": -1.8304 },
+   *   { "date": "2026-11-13", "net": 11.8514 }
+   * ]
+   * ```
+   * ⚠️ **老版本后端没有** ⇒ 可选。
+   */
+  period?: string;
+  days?: number;
+  trend?: { date: string; net: number }[];
+  /**
+   * ⭐ **2026-11-14 后端新增** —— 实时资金流统计。
+   *
+   * 实测样本（港股）：`"real": true, "turnover": 0.39,
+   * "activeBuy": 210341619, "activeSell": 181690477,
+   * "activeNet": 28651142, "trackCount": 11`
+   */
+  real?: boolean;
+  /** 换手率 % */
+  turnover?: number;
+  /** 主动买入 */
+  activeBuy?: number;
+  /** 主动卖出 */
+  activeSell?: number;
+  /** 主动净额 */
+  activeNet?: number;
+  /** 跟踪标的数 */
+  trackCount?: number;
 }
 
 export interface ApiFundFlowRank {
@@ -572,10 +618,21 @@ export interface ApiWallet {
     total: number;
     available: number;
     frozen: number;
+    /**
+     * ⭐ **v2.8** —— T+1 在途资金：已卖出但**尚未交收**，
+     *   既不在 `available` 也不在 `frozen`，只在台账里。
+     */
+    pendingSettle?: number;
+    /** ⭐ **v2.8** —— 在途资金的交收时间（毫秒时间戳，`null` = 无在途） */
+    settleAt?: number | null;
+    /** ⭐ **v2.8** —— 在途笔数 */
+    settleCount?: number;
   }[];
   /** ⚠️ 后端已实现 v2.1 的 CNY 总额 */
   totalCNY: number;
   totalCNYRateTime: number;
+  /** ⭐ **v2.8** —— 未换汇的在途金额合计（CNY） */
+  pendingSettleCNY?: number;
   updatedAt: number;
 }
 
@@ -608,12 +665,28 @@ export interface ApiPosition {
   dayProfit: number;
   dayProfitPct: number;
   currency: string;
+  /**
+   * ⭐ **v2.8** —— T+1 锁定股数（当日买入、次日才可卖）。
+   */
+  lockedQty?: number;
+  /** ⭐ **v2.8** —— 解锁时间（毫秒时间戳） */
+  unlockAt?: number | null;
+  /** ⭐ **v2.8** —— 解锁日期（`YYYY-MM-DD`） */
+  unlockDate?: string | null;
 }
 
 /** ⚠️ 后端字段是 `positions`（文档写 `list`） */
 export interface ApiPositions {
   userId: number;
   positions: ApiPosition[];
+  /** ⭐ **v2.8** —— 汇总（实测含 `lockedQty`） */
+  summary?: {
+    marketValue: number;
+    profit: number;
+    profitPct: number;
+    /** T+1 锁定股数合计 */
+    lockedQty: number;
+  };
 }
 
 /**
@@ -1089,14 +1162,29 @@ export interface ApiPlacement {
  */
 export interface ApiPlacementMine {
   list: ApiPlacementSub[];
+  /**
+   * ⚠️ **v2.8 实测（2026-11-14）** —— 后端 `stats` 字段已改口径：
+   * `frozenAmount` / `payAmount` / `invested` / `wonCount` /
+   * `paidCount` / `positionCount` / `totalCount`
+   *
+   * ⇒ **不再有** `pendingCount`/`approvedCount`/`rejectedCount`/
+   *   `totalShares`/`totalAmount`/`lockedShares`。
+   */
   stats: {
+    /** 冻结金额 */
+    frozenAmount: number;
+    /** 待认缴金额 */
+    payAmount: number;
+    /** 已投入金额 */
+    invested: number;
+    /** 中签数 */
+    wonCount: number;
+    /** 已认缴数 */
+    paidCount: number;
+    /** 已转持仓数 */
+    positionCount: number;
+    /** 总数 */
     totalCount: number;
-    pendingCount: number;
-    approvedCount: number;
-    rejectedCount: number;
-    totalShares: number;
-    totalAmount: number;
-    lockedShares: number;
   };
 }
 
@@ -1120,11 +1208,27 @@ export interface ApiPlacementSub {
   name?: string;
   market?: string;
   subCode?: string;
+  /** ⭐ v2.8：正股代码（转持仓时用） */
+  sCode?: string;
   price?: number;
-  /** 认购数量（股） */
+  /**
+   * 认购数量（股）
+   *
+   * ⚠️ **2026-11-14 实测** —— `GET /config/placements/my` 返回的是
+   * **`subShares` / `subAmount`**（不是 `shares` / `amount`）⇒
+   * 前端原来读 `shares`/`amount` 永远拿不到值。
+   */
   shares?: number;
-  /** 认购金额 */
+  subShares?: number;
+  /** 认购金额（后端字段名 `subAmount`） */
   amount?: number;
+  subAmount?: number;
+  /** ⭐ v2.8：获配股数 */
+  allotShares?: number;
+  /** ⭐ v2.8：获配股数文本（如「10万」） */
+  allotText?: string;
+  /** ⭐ v2.8：获配金额 */
+  allotAmount?: number;
   /** 已认购次数 */
   subCount?: number;
   /**
@@ -1134,6 +1238,24 @@ export interface ApiPlacementSub {
   status?: number | string;
   /** 后端已本地化的状态文案（如「待审核」） */
   statusName?: string;
+  /** ⭐ v2.8：五阶段进度 `1申购 2中签 3认缴 4转持仓`（后端 `stage`） */
+  stage?: number;
+  /** ⭐ v2.8：是否可撤销 */
+  canCancel?: boolean;
+  /** ⭐ v2.8：是否可认缴 */
+  canPay?: boolean;
+  /** ⭐ v2.8：冻结金额 */
+  frozenAmount?: number;
+  /** ⭐ v2.8：认缴截止时间（毫秒时间戳，`null` = 不限） */
+  payEndAt?: number | null;
+  /** ⭐ v2.8：认缴时间（毫秒时间戳） */
+  payAt?: number | null;
+  /** ⭐ v2.8：转持仓时间（毫秒时间戳） */
+  posAt?: number | null;
+  /** ⭐ v2.8：持仓 id */
+  posId?: number;
+  /** ⭐ v2.8：资金状态（`0` 未冻结 / `1` 已冻结 / `2` 已扣款） */
+  fundState?: number;
   /** 审核备注 */
   auditRemark?: string;
   /** 认购时间（后端返回**年份**，非时间戳） */
@@ -1177,26 +1299,181 @@ export interface ApiIpoItem {
   gain: number | null;
   /** ⚠️ **实测是字符串**（`"850倍"`）或 `null` —— 不是数字 */
   oversub: string | number | null;
+  /**
+   * ⭐ **v2.8（2026-11-14 实测）** —— 后端**权威**的可认购标记。
+   * 后端按服务器时间 + 截止时间判定 ⇒ 前端不再自己猜。
+   */
+  canSub?: boolean;
+  /** ⭐ v2.8：申购截止时间（后端返回，目前实测为 `null`） */
+  subEndAt?: number | null;
+  /** ⭐ v2.8：上市时间（后端返回，目前实测为 `null`） */
+  listAt?: number | null;
+  /** ⭐ v2.8：后端服务器时间（毫秒时间戳） */
+  serverTime?: number;
 }
 
 export interface ApiIpoList {
   list: ApiIpoItem[];
   stats: Record<string, number>;
+  /** ⭐ v2.8：后端服务器时间（毫秒时间戳） */
+  serverTime?: number;
+}
+
+/**
+ * ⭐ **v2.8 新增** —— IPO 认购状态枚举（后端 `IpoFlowService::TEXT`）。
+ *
+ * ⚠️ **2026-11-14 实测修正** —— 旧类型只写了 3 个（`pending`/`won`/`lost`），
+ *   但后端 v2.8 实际有 **9 个**状态，且 `pending` 的文案是「已认购待审核」
+ *   （**不是**「待中签」）。
+ *
+ * ```text
+ * pending   已认购待审核  stage=1  canCancel=true  canPay=false
+ * won       已中签待认缴  stage=2  canCancel=false canPay=true
+ * lost      未中签        stage=2  （终态）
+ * rejected  认购无效      stage=2  （终态）
+ * paid      已认缴待上市  stage=3  canPay=false
+ * listed    已上市        stage=4  （终态）
+ * forfeit   逾期未认缴    stage=2  （终态）
+ * cancelled 已撤销        stage=1  （终态）
+ * ```
+ */
+export type ApiIpoStatus =
+  | 'pending'
+  | 'won'
+  | 'lost'
+  | 'rejected'
+  | 'paid'
+  | 'listed'
+  | 'forfeit'
+  | 'cancelled';
+
+/** ⭐ **v2.8**：单条 IPO 认购记录（`GET /ipo/my` 的 `list[]`） */
+export interface ApiIpoMineItem {
+  /** 后端业务 id（`IPO` + 日期 + 4 位序号），用于展示；**不是**数据库主键 */
+  id: string;
+  /** ⭐ **v2.8**：数据库主键 —— `POST /ipo/cancel` / `POST /ipo/pay` 的入参 */
+  dbId: number;
+  orderSn: string;
+  code: string;
+  /** 原始代码（含市场前缀，如 `sh688799`） */
+  rawCode?: string;
+  name: string;
+  price: number;
+  lot: number;
+  lots: number;
+  shares: number;
+  amount: number;
+  /** 获配手数 */
+  allotLots: number;
+  /** 获配股数 */
+  allotShares: number;
+  /** 获配金额 */
+  allotAmount: number;
+  status: ApiIpoStatus;
+  /** 后端已本地化的状态文案（如「已中签待认缴」） */
+  statusName: string;
+  /** ⭐ **v2.8**：四阶段进度 `1认购 2审核 3认缴 4上市` */
+  stage: number;
+  result: string | null;
+  /** 冻结金额 */
+  frozenAmount: number;
+  /** ⭐ **v2.8**：是否可撤销（仅 `pending`） */
+  canCancel: boolean;
+  /** ⭐ **v2.8**：是否可认缴（仅 `won` 且未过截止） */
+  canPay: boolean;
+  /** 认缴截止时间（毫秒时间戳，`null` 表示不限） */
+  payDeadline: number | null;
+  auditRemark: string;
+  auditedAt: number;
+  paidAt: number;
+  listedAt: number;
+  posId: number;
+  currency: string;
+  createdAt: number;
 }
 
 export interface ApiIpoMine {
-  list: {
-    id: string;
-    code: string;
-    name: string;
-    lots: number;
-    amount: number;
-    status: 'pending' | 'won' | 'lost';
-    result: string | null;
-    createdAt: number;
-  }[];
-  stats: { frozenAmount: number; wonCount: number; totalCount: number };
+  list: ApiIpoMineItem[];
+  stats: {
+    /** 冻结金额 */
+    frozenAmount: number;
+    /** 待认缴金额 */
+    payAmount: number;
+    /** 已投入 */
+    invested: number;
+    /** 中签数 */
+    wonCount: number;
+    /** 已上市数 */
+    listedCount: number;
+    /** 总数 */
+    totalCount: number;
+  };
 }
+
+/** ⭐ **v2.8** —— `GET /fund/settle` 的 T+1 交收结构 */
+export interface ApiSettle {
+  /** 后端是否开启 T+1 交收 */
+  enable: boolean;
+  /** 各市场的交收规则（实测 CN 股票 T+1 / HK 股票 T+0 / HK 资金 T+2） */
+  rules: Record<string, { posDays: number; fundDays: number }>;
+  /** 在途资金 */
+  funds: unknown[];
+  /** 锁定持仓 */
+  positions: unknown[];
+  /** 在途明细（待交收） */
+  items: unknown[];
+  /** 已交收明细 */
+  done: unknown[];
+  summary: {
+    /** 在途资金合计 */
+    fundTotal: number;
+    /** 锁定股数合计 */
+    lockedQtySum: number;
+    /** 在途笔数 */
+    pendingCount: number;
+  };
+}
+
+/**
+ * ⭐ **v2.8** —— `GET /ipo/my` 的 `status` 查询参数
+ *
+ * ⚠️ **2026-11-15 实测** —— 以下 9 个值**全部生效**（各自返回对应子集）：
+ * `all` / `pending` / `won` / `lost` / `paid` / `listed` / `rejected` /
+ * `forfeit` / `cancelled`
+ *
+ * ⚠️ **传未知值 ⇒ 后端忽略过滤、返回全量**（实测 `?status=bogus` ≡ `?status=all`）
+ * ⇒ 前端的「三态」分段**必须在前端筛**，不能靠这个参数。
+ */
+export type ApiIpoMineStatus =
+  | 'all'
+  | 'pending'
+  | 'won'
+  | 'lost'
+  | 'paid'
+  | 'listed'
+  | 'rejected'
+  | 'forfeit'
+  | 'cancelled';
+
+/**
+ * ⭐ **v2.8** —— `GET /config/placements/my` 的 `status` 查询参数
+ *
+ * ⚠️ **2026-11-15 实测** —— 后端支持：
+ * `all` / `pending` / `won` / `paid` / `position` / `rejected` / `void`
+ *
+ * ⚠️ 旧值 `approved` 文档说「仍兼容（应等于 `won`）」，**实测恒返回空** ⇒ 不再使用。
+ *
+ * ⚠️ **传未知值 ⇒ 后端忽略过滤、返回全量**（实测 `?status=bogus` ≡ `?status=all`）
+ * ⇒ 前端的「三态」分段**必须在前端筛**，不能靠这个参数。
+ */
+export type ApiPlacementMineStatus =
+  | 'all'
+  | 'pending'
+  | 'won'
+  | 'paid'
+  | 'position'
+  | 'rejected'
+  | 'void';
 
 export interface ApiDoc {
   title: string;

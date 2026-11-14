@@ -77,8 +77,9 @@ import { useToast } from '../components/toast';
 import { useAccountGuard } from '../hooks/useAccountGuard';
 import { useTradePermGuard } from '../hooks/useTradePermGuard';
 import { isAuditMode } from '../utils/audit';
+import { ipoFlow3 } from '../utils/flow3';
 import * as api from '../api';
-import type { ApiIpoItem, ApiIpoMine } from '../api/types';
+import type { ApiIpoItem, ApiIpoMine, ApiIpoStatus } from '../api/types';
 import type { RootStackParamList } from '../navigation/routes';
 
 type Nav = NativeStackNavigationProp<RootStackParamList>;
@@ -110,6 +111,18 @@ interface ProtoIpo {
    */
   stText?: string;
   gain?: string;
+  /**
+   * ⭐ **v2.8（2026-11-14 实测）** —— 后端**权威**的可认购标记。
+   *
+   * `GET /ipo/list` 现在返回 `canSub: boolean`（后端按服务器时间 + 截止时间算），
+   *   ⇒ 前端**不再自己猜**截止时间，直接用后端判定。
+   *
+   * 实测：`02718`/`07638`/`688799` → `canSub: true`；
+   *       `02698`/`301688`/`02512`/`06889`/`VRCA` → `canSub: false`。
+   */
+  canSub?: boolean;
+  /** ⭐ v2.8：后端服务器时间（毫秒时间戳） */
+  serverTime?: number;
 }
 
 /**
@@ -185,6 +198,124 @@ interface MyIpo {
   n?: string;
   /** ⚠️ **后端接入** —— 认购金额（后端返回）。 */
   amt?: number;
+  /**
+   * ⚠️ **2026-11-14 新增** —— 后端 `IpoOrder.status` 原始值。
+   *
+   * 后端枚举（v2.8，共 9 个）：
+   *   `pending`（已认购待审核）| `won`（已中签待认缴）| `lost`（未中签）|
+   *   `rejected`（认购无效）| `paid`（已认缴待上市）| `listed`（已上市）|
+   *   `forfeit`（逾期未认缴）| `cancelled`（已撤销）
+   */
+  status?: ApiIpoStatus;
+  /**
+   * ⚠️ **2026-11-14 新增** —— 认缴（缴款）状态。
+   *
+   * - `'unpaid'` = 待认缴（中签后、尚未缴款）
+   * - `'paid'`   = 已认缴（已完成缴款）
+   *
+   * ⭐ **v2.8 起后端直接给 `status: 'paid'`** ⇒ 不再需要前端推导，
+   *   这里保留推导作为**后端未升级时的兜底**。
+   */
+  payState?: 'unpaid' | 'paid';
+  /**
+   * ⭐ **v2.8** —— 数据库主键（`POST /ipo/cancel` / `POST /ipo/pay` 的入参）。
+   * ⚠️ 不是业务 id `IPO2026...`。
+   */
+  dbId?: number;
+  /** ⭐ **v2.8** —— 四阶段进度 `1认购 2审核 3认缴 4上市` */
+  stage?: number;
+  /** ⭐ **v2.8** —— 后端状态文案（如「已中签待认缴」） */
+  statusName?: string;
+  /** ⭐ **v2.8** —— 是否可撤销 */
+  canCancel?: boolean;
+  /** ⭐ **v2.8** —— 是否可认缴 */
+  canPay?: boolean;
+  /** ⭐ **v2.8** —— 认缴截止时间（毫秒时间戳） */
+  payDeadline?: number | null;
+  /** ⭐ **v2.8** —— 获配金额 */
+  allotAmount?: number;
+  /** ⭐ **v2.8** —— 获配股数 */
+  allotShares?: number;
+}
+
+/**
+ * 认缴状态推导（前端兜底逻辑，详见 `MyIpo.payState`）。
+ *
+ * @param status  后端 `IpoOrder.status`（`pending` / `won` / `lost`）
+ * @param res     后端 `result` 文案（`已中签` / `未中签` / `null`）
+ * @param ipoSt   该新股在 `GET /ipo/list` 里的状态分组（`可认购`/`待上市`/`已上市`）
+ * @param listDate 该新股的**上市日**（`GET /ipo/list` 的 `list` 字段，如 `11-03`）
+ */
+export function deriveIpoPayState(
+  status?: string,
+  res?: string,
+  ipoSt?: string,
+  listDate?: string,
+): 'unpaid' | 'paid' | undefined {
+  /**
+   * ⭐ **v2.8（2026-11-14）** —— 后端已直接给 `status: 'paid'`（已认缴）
+   *   ⇒ **优先信任后端状态**，不再靠推导。
+   */
+  if (status === 'paid' || status === 'listed') return 'paid';
+  /**
+   * ⭐ **v2.8** —— `forfeit`（逾期未认缴）= 未缴款 ⇒ 待认缴（可重新认购）
+   */
+  if (status === 'forfeit') return 'unpaid';
+
+  const won = status === 'won' || (!!res && /中签/.test(res) && !/未/.test(res));
+  if (!won) return undefined;
+
+  /**
+   * ⚠️ **2026-11-14 P1-5 修复** —— 「已认缴」之前**永远推不出来**。
+   *
+   * 根因：`GET /ipo/list` 限 200 条，且随新股上市而滚动
+   *   ⇒ **已上市的新股会从列表里滚出** ⇒ 反查不到 `ipoSt`
+   *   ⇒ `ipoSt === '已上市'` 恒为假 ⇒ 一律判成 `'unpaid'`
+   *   ⇒ 「已认缴」分段**永远为空**，
+   *     用户明明已缴款却一直被提示「待认缴」⇒ **可能重复缴款**。
+   *
+   * ⇒ 现在按可靠性从高到低三级判定：
+   *   ① **上市日已过** ⇒ 已上市 ⇒ 必然已缴款 ⇒ `'paid'`
+   *      （比 `status` 更可靠 —— 后端 `status` 是**首次上市当天**写死的，
+   *        之后不再更新）
+   *   ② `ipoSt === '已上市'` ⇒ `'paid'`
+   *   ③ `ipoSt === '待上市'` / `'可认购'` ⇒ 尚未上市 ⇒ `'unpaid'`
+   *   ④ **反查不到该新股**（已从列表滚出）⇒ **无法判定** ⇒ `undefined`
+   *      ⇒ 宁可不显示「认缴状态」，也**不给错状态**（避免误导用户重复缴款）。
+   */
+  if (hasListed(listDate)) return 'paid';
+  if (ipoSt === '已上市') return 'paid';
+  if (ipoSt === '待上市' || ipoSt === '可认购') return 'unpaid';
+  /** ⚠️ 查不到 ⇒ 不猜 */
+  return undefined;
+}
+
+/**
+ * ⚠️ **2026-11-14 P1-5** —— 上市日是否已过。
+ *
+ * `GET /ipo/list` 的 `list` 字段是 **`MM-DD`**（如 `11-03`），
+ *   **不含年份** ⇒ 按**当前年份**解析。
+ *
+ * - 解析不出来（`'--'` / 空 / 非法格式）⇒ 返回 `false`（不据此判定）。
+ * - 今年该月日已过 ⇒ `true`。
+ * - 跨年边界：若解析出的日期比「现在」晚 6 个月以上 ⇒ 认为属于**去年**
+ *   （新股一般不会提前半年上市）。
+ */
+function hasListed(listDate?: string): boolean {
+  const s = (listDate ?? '').trim();
+  if (!s || s === '--') return false;
+  const m = /^(\d{1,2})[-/月](\d{1,2})/.exec(s);
+  if (!m) return false;
+  const mo = Number(m[1]);
+  const day = Number(m[2]);
+  if (mo < 1 || mo > 12 || day < 1 || day > 31) return false;
+  const now = new Date();
+  let d = new Date(now.getFullYear(), mo - 1, day, 0, 0, 0, 0);
+  /** 跨年兜底：解析结果比现在晚 6 个月以上 ⇒ 认为是去年的日期 */
+  if (d.getTime() - now.getTime() > 180 * 24 * 3600 * 1000) {
+    d = new Date(now.getFullYear() - 1, mo - 1, day, 0, 0, 0, 0);
+  }
+  return d.getTime() <= now.getTime();
 }
 
 /**
@@ -224,17 +355,47 @@ interface MyIpo {
 type IpoMode = '申购' | '我的';
 /** 申购模式的 3 个 Tab（原型 `ipoTab`） */
 type SubTab = '可认购' | '待上市' | '已上市';
-/** 我的模式的 4 个 Tab（原型 `myTab`） */
-type MineTab = '全部' | '已中签' | '待中签' | '未中签';
+/**
+ * 我的模式的 Tab（原型 `myTab`）。
+ *
+ * ⚠️ **2026-11-14 用户需求** —— 在原 4 个（`全部`/`已中签`/`待中签`/`未中签`）基础上
+ *    **补上「待认缴」与「已认缴」**两个分段。
+ *
+ * 语义（港股/美股 A 股 IPO 流程）：
+ *   - 申购 → 摇号 → **中签** → **缴款（认缴）** → 上市
+ *   - 「待认缴」= 已中签但尚未缴款
+ *   - 「已认缴」= 已中签且已完成缴款
+ */
+/**
+ * 我的认购记录的 Tab（**v2.8 三态**）。
+ *
+ * ⭐ **2026-11-15 用户需求** ——
+ *   「认购不可撤销。然后需要配合加页面和按钮，一个申购状态，一个已认缴状态，
+ *    一个完成状态。有三个状态。……新股和配售的逻辑一样。」
+ *
+ * ⇒ 原来 7 段（`全部`/`待中签`/`已中签`/`待认缴`/`已认缴`/`已撤销`/`已失效`）
+ *   收敛为 **4 段**（`全部` + **三态**），与战略配售**完全一致**。
+ *
+ * 三态语义（新股 ↔ 配售 一一对应）：
+ *   - **申购状态** —— 已提交认购，等中签 / 审核
+ *     （新股 `pending`/`lost`/`rejected`/`forfeit`/`cancelled` ↔ 配售 `0`/`2`/`5`）
+ *   - **已认缴状态** —— 中签后的缴款阶段
+ *     （新股 `won`/`paid` ↔ 配售 `1`/`3`）
+ *   - **完成状态** —— 已上市 / 已转持仓（终态）
+ *     （新股 `listed` ↔ 配售 `4`）
+ *
+ * ⚠️ **筛选在前端做** —— 实测后端对未知 `status` 值会忽略过滤、返回全量。
+ */
+type MineTab = '全部' | '申购状态' | '已认缴状态' | '完成状态';
 
 const SUB_TABS: SubTab[] = ['可认购', '待上市', '已上市'];
-const MINE_TABS: MineTab[] = ['全部', '已中签', '待中签', '未中签'];
+const MINE_TABS: MineTab[] = ['全部', '申购状态', '已认缴状态', '完成状态'];
 
 export function IpoScreen() {
   const navigation = useNavigation<Nav>();
   const route = useRoute<Rt>();
   const insets = useSafeAreaInsets();
-  const { colors, fontScale, up, down } = useTheme();
+  const { colors, fontScale, up, down, upLight, downLight } = useTheme();
   const { showToast } = useToast();
 
   /** 受限功能守卫（对应原型 `needAcct()`） */
@@ -264,8 +425,13 @@ export function IpoScreen() {
    * —— 认购方式固定为「现金认购」，不再让用户选择（融资申购按钮已删除）。
    */
   const way = WAY;
-  /** 认购记录变更计数 —— 用于在 `MY_IPOS`（模块级常量）变更后触发重渲染 */
-  const [myTick, setMyTick] = useState(0);
+  /**
+   * 认购记录变更计数 —— 用于在本地记录（`localMy`）变更后触发重渲染。
+   *
+   * ⚠️ **2026-11-14** —— `localMy` 现在已经是 `useState`（会自己触发重渲染），
+   *   所以这个 tick **只在审计模式**下有意义（审计模式不写远端）。
+   */
+  const [, setMyTick] = useState(0);
 
   /**
    * ⚠️ **后端接入** —— 新股列表（`GET /ipo/list`）与我的认购（`GET /ipo/my`）。
@@ -330,6 +496,12 @@ export function IpoScreen() {
       /** ⚠️ **2026-11-14 实测** —— 状态徽标展示**后端原文案** */
       stText: i.status,
       gain: i.gain != null ? `${i.gain >= 0 ? '+' : ''}${i.gain.toFixed(2)}%` : undefined,
+      /**
+       * ⭐ **v2.8** —— 后端权威的可认购标记
+       */
+      canSub: i.canSub,
+      /** ⭐ v2.8：后端服务器时间 */
+      serverTime: i.serverTime,
     }));
   }, [remoteIpos]);
 
@@ -349,7 +521,9 @@ export function IpoScreen() {
    */
   const refreshMyIpo = useCallback(async () => {
     if (isAuditMode()) {
-      setLocalMy((prev) => prev.map((x) => (x.res ? x : { ...x, res: '未中签' })));
+      setLocalMy((prev) =>
+        prev.map((x) => (x.status ? x : { ...x, status: 'lost' as const })),
+      );
       setMyTick((t) => t + 1);
       return;
     }
@@ -362,47 +536,205 @@ export function IpoScreen() {
     }
   }, [showToast]);
 
+  /**
+   * ⭐ **v2.8** —— 新股认缴（`POST /ipo/pay`）
+   *
+   * ⚠️ **2026-11-14 实测缺陷** —— 同样因 `update_time` 字段缺失 ⇒ **HTTP 500**。
+   */
+  const paySubscription = useCallback(
+    async (dbId?: number) => {
+      if (!dbId) {
+        showToast('无法认缴：该记录缺少主键');
+        return;
+      }
+      try {
+        await api.content.payIpoSubscription(dbId);
+        showToast('认缴成功，等待上市');
+        const r = await api.content.fetchMyIpo();
+        setRemoteMine(r?.list ?? []);
+      } catch (e) {
+        showToast(e instanceof Error ? e.message : '认缴失败，请稍后重试');
+      }
+    },
+    [showToast],
+  );
+
+  /**
+   * ⚠️ **2026-11-14 P1-4 修复** —— 本地认购记录**不能被后端列表整段吞掉**。
+   *
+   * 原实现：
+   *   `if (!remoteMine.length) return localMy;`
+   *   `return remoteMine.map(...)`
+   * ⇒ 只要 `remoteMine` 非空，**`localMy` 整个被丢弃**。
+   *
+   * 问题场景：用户刚认购完（写入 `localMy`），此时 `/ipo/my` 里已有**其它历史记录**
+   *   ⇒ 新认购的那条在「我的新股」里**消失**
+   *   ⇒ 用户以为没认购成功，**可能重复下单**。
+   *
+   * ⇒ 现在**合并**：`[...remoteMine, ...localMy 中后端没有的]`
+   *   - 同一 code 以**后端**为准（后端数据更权威：含中签结果 / 金额）；
+   *   - 后端没有的 code 保留本地记录（补上名称等展示字段）。
+   */
   const myIpos = useMemo(() => {
-    if (!remoteMine.length) return localMy;
-    return remoteMine.map((m) => ({
+    const fromRemote = remoteMine.map((m) => ({
       c: m.code,
       n: m.name,
       lots: m.lots,
       way: WAY,
-      /** 中签结果（后端 `result` 为 null 表示未中签） */
-      res: m.result ?? '未中签',
-      amt: m.amount,
-    }));
-  }, [remoteMine, localMy]);
-
-  /** 当前列表（原型 `ipoTab` / `myTab` 的 `L` 计算） */
-  const list = useMemo(() => {
-    if (mode === '我的') {
       /**
-       * 原型 `myTab`：`M=fsArr('ipo').filter(x=> t==='全部' || ...)`
-       *   —— 以「我的认购记录」为基准，再回查 `IPOS` 拿新股信息。
-       *   这里保持卡片结构一致（原型 `.fcard.fp`），故以 `IPOS` 为基准反查。
+       * ⚠️ **2026-11-14 P1-7 修复** —— 中签结果**不再兜底成 `'未中签'`**。
+       *
+       * 后端 `result` 为 `null` 表示**待中签**（还没公布）
+       *   ⇒ 之前兜底成 `'未中签'`（非空字符串）导致：
+       *     ① `mine.res` 恒为真 ⇒ 「查询中签」按钮**永远不显示**；
+       *     ② 申购模式显示「未中签」而不是「待公布中签」⇒ **误导用户**。
+       *
+       * ⇒ 现在保持 `undefined`，由各渲染处按 `status` 兜底显示。
        */
-      return ipoList.filter((i) => {
-        const m = myIpos.find((x) => x.c === i.c);
-        if (!m) return false;
-        if (mineTab === '全部') return true;
-        if (mineTab === '已中签') return Boolean(m.res) && !/未/.test(m.res ?? '');
-        if (mineTab === '待中签') return !m.res;
-        return /未/.test(m.res ?? '');
+      res: m.result ?? undefined,
+      amt: m.amount,
+      /** 后端原始状态（v2.8 共 9 个枚举值） */
+      status: m.status,
+      /**
+       * ⭐ **v2.8** —— 数据库主键（撤销 / 认缴的入参）
+       */
+      dbId: m.dbId,
+      /** ⭐ **v2.8** —— 四阶段进度 */
+      stage: m.stage,
+      /** ⭐ **v2.8** —— 后端状态文案 */
+      statusName: m.statusName,
+      /** ⭐ **v2.8** —— 是否可撤销 */
+      canCancel: m.canCancel,
+      /** ⭐ **v2.8** —— 是否可认缴 */
+      canPay: m.canPay,
+      /** ⭐ **v2.8** —— 认缴截止时间 */
+      payDeadline: m.payDeadline,
+      /** ⭐ **v2.8** —— 获配金额 */
+      allotAmount: m.allotAmount,
+      /** ⭐ **v2.8** —— 获配股数 */
+      allotShares: m.allotShares,
+      /**
+       * ⚠️ **认缴状态** —— v2.8 起后端直接给 `status: 'paid'`；
+       *   旧版本后端无此字段时按「中签 + 是否已上市」推导兜底。
+       *   详见 `deriveIpoPayState()`。
+       */
+      payState:
+        m.status === 'paid' || m.status === 'listed'
+          ? 'paid'
+          : m.canPay
+            ? /**
+             * ⭐ **v2.8** —— 后端说「可认缴」⇒ 一定**还没缴款** ⇒ 待认缴。
+             *   （比「是否已上市」的推导更权威 —— 后端按 `pay_end_time` 判定。）
+             */
+              'unpaid'
+            : deriveIpoPayState(
+                m.status,
+                m.result ?? undefined,
+                ipoList.find((p) => p.c === m.code)?.st,
+                ipoList.find((p) => p.c === m.code)?.list,
+              ),
+    }));
+    const remoteCodes = new Set(fromRemote.map((m) => m.c));
+    /** 后端还没有的本地记录 ⇒ 补进列表（避免用户以为没认购成功） */
+    const fromLocal = localMy
+      .filter((x) => !remoteCodes.has(x.c))
+      .map((x) => {
+        const ipo = ipoList.find((p) => p.c === x.c);
+        return {
+          ...x,
+          /** 本地记录没有名称 ⇒ 从新股列表补 */
+          n: x.n ?? ipo?.n,
+          /**
+           * ⚠️ **不要**把 `res` 兜底成 `'未中签'` ——
+           *   本地待中签记录（`status === 'pending'`）的 `res` 应保持 `undefined`
+           *   ⇒ 申购模式显示「待公布中签」，而不是误报「未中签」。
+           */
+          res: x.res,
+          payState: deriveIpoPayState(x.status, x.res, ipo?.st, ipo?.list),
+        };
       });
-    }
-    return ipoList.filter((i) => i.st === subTab);
-  }, [mineTab, mode, myTick, subTab, ipoList, myIpos]);
+    return [...fromRemote, ...fromLocal];
+  }, [remoteMine, localMy, ipoList]);
+
+  /**
+   * 「我的」模式的卡片数据 —— **以认购记录为基准**（原型 `myTab` 也是 `M=fsArr('ipo')`）。
+   *
+   * ⚠️ **2026-11-14 修正** —— 旧实现以 `ipoList`（`GET /ipo/list`）为基准反查，
+   *    导致：
+   *    1. 后端 `/ipo/list` 限 200 条且会随新股上市而变化，
+   *       **已认购但已从列表消失的标的会整条丢失**；
+   *    2. 「待认缴 / 已认缴」这两个分段需要每条记录各自的**状态**，
+   *       以列表为基准时状态只能靠反查猜。
+   *    ⇒ 改为**以 `myIpos`（`GET /ipo/my`）为基准**，`ipoList` 只用于补新股信息
+   *      （招股价 / 每手 / 上市日）。
+   */
+  const mineCards = useMemo(() => {
+    return myIpos.map((m) => {
+      const ipo = ipoList.find((p) => p.c === m.c);
+      return {
+        mine: m,
+        name: m.n ?? ipo?.n ?? m.c,
+        code: m.c,
+        market: ipo?.m ?? ('HK' as ProtoIpo['m']),
+        price: ipo?.p ?? '--',
+        lot: ipo?.lot ?? 0,
+        listDate: ipo?.list ?? '--',
+        end: ipo?.end ?? '--',
+        /** 认购金额（优先用后端 `amount`，否则按招股价 × 每手 × 手数算） */
+        amount:
+          m.amt ??
+          (ipo ? Number(ipo.p) * ipo.lot * m.lots : 0),
+      };
+    });
+  }, [myIpos, ipoList]);
+
+  /** 当前列表（原型 `ipoTab` 的 `L` 计算） —— **申购模式** */
+  const subList = useMemo(() => ipoList.filter((i) => i.st === subTab), [
+    subTab,
+    ipoList,
+  ]);
+
+  /**
+   * 当前列表（原型 `myTab` 的 `L` 计算） —— **我的模式**
+   *
+   * ⭐ **v2.8（2026-11-15）** —— 收敛为**三态**分段。
+   *
+   * ⚠️ **必须在前端过滤** —— 实测后端 `?status=<未知值>` 会**忽略过滤、返回全量**
+   *   （`?status=bogus` ≡ `?status=all`），而后端有 9 态、前端只要 3 态 ⇒ 只能前端筛。
+   *
+   * 三态归并见 `src/utils/flow3.ts` 的 `ipoFlow3()`：
+   *   - **申购状态** —— `pending`（已认购待审核）/ `lost` / `rejected` / `forfeit` / `cancelled`
+   *   - **已认缴状态** —— `won`（已中签待认缴）/ `paid`（已认缴待上市）
+   *   - **完成状态** —— `listed`（已上市）
+   */
+  const mineList = useMemo(() => {
+    return mineCards.filter((c) => {
+      const m = c.mine;
+      const f = ipoFlow3(m.status, m.statusName, m.canPay);
+      if (mineTab === '全部') return true;
+      return f.tabLabel === mineTab;
+    });
+  }, [mineTab, mineCards]);
 
   /** Hero 三格统计（原型 `n(s)` = `IPOS.filter(i=>i.st===s).length`） */
   const stats = useMemo(() => {
-    /** 原型「我的」模式：冻结金额 = Σ(招股价 × 每手 × 手数)，中签 = 中签且非「未」 */
+    /**
+     * 原型「我的」模式：冻结金额 = Σ(招股价 × 每手 × 手数)，中签 = 中签且非「未」
+     *
+     * ⚠️ **2026-11-14 修正** —— 中签数改用**后端 `status === 'won'`**，
+     *    旧代码 `x.res && !/未/.test(x.res)` 在 `result` 为 `null`（待中签）时
+     *    被写成 `'未中签'` ⇒ 统计口径与分段口径不一致。
+     */
     const frozen = myIpos.reduce((a, x) => {
       const i = ipoList.find((p) => p.c === x.c);
       return a + (i ? parseFloat(i.p) * i.lot * x.lots : 0);
     }, 0);
-    const win = myIpos.filter((x) => x.res && !/未/.test(x.res)).length;
+    /**
+     * ⭐ **v2.8（2026-11-15）** —— 统计口径与**三态分段**保持一致
+     *   （都用 `ipoFlow3()` 归并），避免「分段能筛出、统计对不上」。
+     */
+    const win = myIpos.filter((x) => x.status === 'won').length;
+    const f3 = myIpos.map((x) => ipoFlow3(x.status, x.statusName, x.canPay));
     return {
       可认购: ipoList.filter((i) => i.st === '可认购').length,
       待上市: ipoList.filter((i) => i.st === '待上市').length,
@@ -413,8 +745,12 @@ export function IpoScreen() {
         maximumFractionDigits: 2,
       }),
       中签: win,
+      /** 三态计数 */
+      申购状态: f3.filter((f) => f.flow === 'subscribe').length,
+      已认缴状态: f3.filter((f) => f.flow === 'paid').length,
+      完成状态: f3.filter((f) => f.flow === 'done').length,
     };
-  }, [myTick, ipoList, myIpos]);
+  }, [ipoList, myIpos]);
 
   /**
    * 白色主题下 `.fhero` 为浅底深字（`#app[data-theme=white] .fhero{color:#1B1F2A}`）
@@ -542,9 +878,9 @@ export function IpoScreen() {
                     { label: '我的认购', value: String(stats.我的认购) },
                   ]
                 : [
-                    { label: '认购总数', value: String(stats.认购总数) },
-                    { label: '冻结金额', value: stats.冻结金额 },
-                    { label: '中签', value: String(stats.中签) },
+                    { label: '申购状态', value: String(stats.申购状态) },
+                    { label: '已认缴状态', value: String(stats.已认缴状态) },
+                    { label: '完成状态', value: String(stats.完成状态) },
                   ]
             ).map((it) => (
               <View key={it.label} style={st.frow3Item}>
@@ -582,13 +918,256 @@ export function IpoScreen() {
         )}
 
         {/* ---------------- `#ipoBody` ---------------- */}
-        {list.length === 0 ? (
+        {mode === '我的' ? (
+          mineList.length === 0 ? (
+            /* 原型 `'<div class="empty">暂无数据</div>'` */
+            <View style={st.empty}>
+              <Text style={{ color: colors.t3, fontSize: 13.5 * fontScale }}>暂无数据</Text>
+            </View>
+          ) : (
+            /**
+             * ⚠️ **2026-11-14** —— 「我的」模式的卡片结构对齐原型 `myTab`
+             *   （`20261102.html` L2052-2055）：
+             *   `.ih`（名称 + 市场徽标 + 代码 + **状态徽标**）
+             *   → `.kv4`（申购手数 / 申购方式 / 申购金额 / 上市日）
+             *   → `.kvr`（中签结果 / 认缴状态）
+             *   → 按钮（待中签 → 查询中签）
+             */
+            mineList.map((c) => {
+            const m = c.mine;
+            /**
+             * 状态徽标文案（原型 `.ipo-st ipo-{w|ok|no}`）：
+             *   - `pending` → 待中签（w）
+             *   - `won`    → 已中签（ok）
+             *   - `lost`   → 未中签（no）
+             *   - `won` + 未上市 → **待认缴**（w，用户需求新增）
+             *   - `won` + 已上市 → **已认缴**（ok，用户需求新增）
+             *
+             * ⭐ **v2.8（2026-11-14）** —— 后端 `statusName` 已是**完整准确**的中文文案
+             *   （「已认购待审核」/「已中签待认缴」/「已认缴待上市」/「已撤销」…），
+             *   ⇒ **优先用后端文案**，避免前端映射漏掉 `rejected`/`forfeit`/
+             *   `cancelled`/`paid` 等新状态。
+             */
+            const stText =
+              m.statusName ??
+              (m.payState === 'unpaid'
+                ? '待认缴'
+                : m.payState === 'paid'
+                  ? '已认缴'
+                  : m.status === 'won'
+                    ? '已中签'
+                    : m.status === 'lost'
+                      ? '未中签'
+                      : '待中签');
+            /**
+             * ⭐ **v2.8（2026-11-15）** —— 三态徽标。
+             *
+             * 后端 `statusName` 已是**完整准确**的中文文案
+             * （「已认购待审核」/「已中签待认缴」/「已认缴待上市」/「已撤销」…）
+             * ⇒ **优先用后端文案**，避免前端映射漏掉 `rejected`/`forfeit`/
+             *   `cancelled`/`paid` 等新状态。
+             *
+             * 色调由**统一三态模型** `ipoFlow3()` 给出：
+             *   - `w`（进行中）—— 申购状态 / 中签待认缴
+             *   - `ok`（成功）—— 已认缴 / 已上市
+             *   - `no`（失败）—— 未中签 / 认购无效 / 逾期未认缴 / 已撤销
+             */
+            const f3 = ipoFlow3(m.status, m.statusName, m.canPay);
+            const stTone = f3.tone;
+            const stColor =
+              stTone === 'ok' ? up : stTone === 'no' ? down : colors.ac;
+            const stBg =
+              stTone === 'ok'
+                ? upLight
+                : stTone === 'no'
+                  ? downLight
+                  : colors.tint;
+            return (
+              <FCard padded key={c.code}>
+                {/* `.ih` */}
+                <View style={st.ih}>
+                  <Text style={[st.ihName, { color: colors.t1, fontSize: 15 * fontScale }]}>{c.name}</Text>
+                  <Text style={[st.mk, { backgroundColor: MK_COLOR[c.market], fontSize: 10 * fontScale }]}>
+                    {c.market}
+                  </Text>
+                  <Text style={[st.ihCode, { color: '#98A1B2', fontSize: 11 * fontScale }]}>{c.code}</Text>
+                  <Text style={[st.ihStatus, { color: stColor, backgroundColor: stBg, fontSize: 11 * fontScale }]}>
+                    {stText}
+                  </Text>
+                </View>
+
+                {/* `.kv4.num` —— 申购手数 / 申购方式 / 申购金额 / 上市日 */}
+                <View style={[st.kv4, { marginBottom: 4 }]}>
+                  {(
+                    [
+                      { label: '申购手数', value: `${m.lots}手` },
+                      { label: '申购方式', value: m.way },
+                      {
+                        label: '申购金额',
+                        value: c.amount
+                          ? c.amount.toLocaleString('en-US', {
+                              minimumFractionDigits: 2,
+                              maximumFractionDigits: 2,
+                            })
+                          : '--',
+                      },
+                      { label: '上市日', value: c.listDate },
+                    ] as const
+                  ).map((kv) => (
+                    <View key={kv.label} style={st.kv4Item}>
+                      <Text style={[st.kv4Label, { color: '#98A1B2', fontSize: 10.5 * fontScale }]}>
+                        {kv.label}
+                      </Text>
+                      <Text
+                        style={[
+                          st.kv4Value,
+                          { color: colors.t1, fontSize: 13 * fontScale, fontWeight: '600' },
+                          NUM_TEXT_STYLE,
+                        ]}
+                      >
+                        {kv.value}
+                      </Text>
+                    </View>
+                  ))}
+                </View>
+
+                {/* ---------------- `.kvr` 三态明细 ---------------- */}
+                {/**
+                 * ⭐ **v2.8（2026-11-15）** —— 按**三态**展示明细行。
+                 *
+                 * - **申购状态** —— 显示「认购状态」（待公布中签 / 未中签 / 认购无效 …）
+                 * - **已认缴状态** —— 显示「中签结果」+「认缴状态」+「获配信息」
+                 * - **完成状态** —— 显示「中签结果」+「认缴状态」+ 上市日
+                 */}
+                {f3.flow === 'subscribe' ? (
+                  <View style={st.kvr}>
+                    <Text style={[st.kvrLabel, { color: '#98A1B2', fontSize: 12.5 * fontScale }]}>认购状态</Text>
+                    <Text style={[st.kvrValue, { color: colors.t1, fontSize: 12.5 * fontScale }]}>
+                      {m.status === 'pending' ? '待公布中签' : stText}
+                    </Text>
+                  </View>
+                ) : null}
+
+                {f3.flow !== 'subscribe' && (m.status === 'won' || m.status === 'lost') ? (
+                  <View style={st.kvr}>
+                    <Text style={[st.kvrLabel, { color: '#98A1B2', fontSize: 12.5 * fontScale }]}>中签结果</Text>
+                    <Text
+                      style={[
+                        st.kvrValue,
+                        { color: m.status === 'won' ? up : down, fontSize: 12.5 * fontScale },
+                        NUM_TEXT_STYLE,
+                      ]}
+                    >
+                      {m.status === 'won' ? '已中签' : '未中签'}
+                    </Text>
+                  </View>
+                ) : null}
+
+                {/* 「认缴状态」行 —— 已认缴 / 完成两态都要显示 */}
+                {f3.flow === 'paid' || f3.flow === 'done' ? (
+                  <View style={st.kvr}>
+                    <Text style={[st.kvrLabel, { color: '#98A1B2', fontSize: 12.5 * fontScale }]}>认缴状态</Text>
+                    <Text
+                      style={[
+                        st.kvrValue,
+                        { color: m.payState === 'paid' ? up : colors.ac, fontSize: 12.5 * fontScale },
+                      ]}
+                    >
+                      {m.payState === 'paid' ? '已认缴' : '待认缴'}
+                    </Text>
+                  </View>
+                ) : null}
+
+                {/* 「获配信息」行 —— 中签后才有 */}
+                {f3.flow !== 'subscribe' && m.allotShares ? (
+                  <View style={st.kvr}>
+                    <Text style={[st.kvrLabel, { color: '#98A1B2', fontSize: 12.5 * fontScale }]}>获配</Text>
+                    <Text
+                      style={[
+                        st.kvrValue,
+                        { color: colors.t1, fontSize: 12.5 * fontScale },
+                        NUM_TEXT_STYLE,
+                      ]}
+                    >
+                      {m.allotShares.toLocaleString('en-US')} 股
+                      {m.allotAmount
+                        ? ` · ${m.allotAmount.toLocaleString('en-US', {
+                            minimumFractionDigits: 2,
+                            maximumFractionDigits: 2,
+                          })}`
+                        : ''}
+                    </Text>
+                  </View>
+                ) : null}
+
+                {/* ---------------- 按钮区 ---------------- */}
+                {/**
+                 * ⭐ **2026-11-15 用户需求** —— **「认购不可撤销」**。
+                 *
+                 * 实测依据：
+                 * - `POST /ipo/cancel` —— **HTTP 500**
+                 *   （后端 `part_ipo_order` 缺 `update_time` 字段 ⇒ 必现 500）
+                 * - 配售侧 `POST /config/placements/{code}/unsubscribe` ——
+                 *   已中签/已认缴时返回 `42203 该申购已进入审核流程，无法撤销`
+                 *
+                 * ⇒ 前端**一律不提供「撤销认购」入口**，只保留「查询中签」。
+                 */}
+                {m.status === 'pending' ? (
+                  <GradientButton
+                    label="查询中签"
+                    onPress={() => {
+                      refreshMyIpo();
+                      setMode('我的');
+                    }}
+                    style={st.cardBtn}
+                  />
+                ) : null}
+
+                {/* ⭐ **v2.8** —— 「立即认缴」按钮（`POST /ipo/pay`） */}
+                {m.canPay ? (
+                  <GradientButton
+                    label={
+                      m.allotAmount
+                        ? `立即认缴 ${m.allotAmount.toLocaleString('en-US', {
+                            minimumFractionDigits: 2,
+                            maximumFractionDigits: 2,
+                          })}`
+                        : '立即认缴'
+                    }
+                    onPress={() => {
+                      void paySubscription(m.dbId);
+                    }}
+                    style={st.cardBtn}
+                  />
+                ) : null}
+
+                {/* ⭐ **v2.8** —— 认缴截止时间提示 */}
+                {m.canPay && m.payDeadline ? (
+                  <View style={st.kvr}>
+                    <Text style={[st.kvrLabel, { color: '#98A1B2', fontSize: 12.5 * fontScale }]}>
+                      认缴截止
+                    </Text>
+                    <Text style={[st.kvrValue, { color: colors.t1, fontSize: 12.5 * fontScale }]}>
+                      {new Date(m.payDeadline).toLocaleString('zh-CN', {
+                        month: '2-digit',
+                        day: '2-digit',
+                        hour: '2-digit',
+                        minute: '2-digit',
+                      })}
+                    </Text>
+                  </View>
+                ) : null}
+              </FCard>
+            );
+            })
+          )
+        ) : subList.length === 0 ? (
           /* 原型 `'<div class="empty">暂无数据</div>'` */
           <View style={st.empty}>
             <Text style={{ color: colors.t3, fontSize: 13.5 * fontScale }}>暂无数据</Text>
           </View>
         ) : (
-          list.map((ipo) => {
+          subList.map((ipo) => {
             const mine = myIpos.find((x) => x.c === ipo.c);
             /**
              * 卡片内是否存在 `.kvr` 行（超购倍数 / 首日表现 / 我的认购）。
@@ -677,12 +1256,29 @@ export function IpoScreen() {
                   </View>
                 ) : null}
 
-                {/* 按钮：我的认购且未公布 → `.fbtn.ghost` 查询中签；可认购 → `.fbtn` 立即认购 */}
+                {/* 按钮：我的认购且**待中签** → `.fbtn.ghost` 查询中签；可认购 → `.fbtn` 立即申购 */}
                 {mine ? (
-                  mine.res ? null : (
+                  /**
+                   * ⚠️ **2026-11-14 P1-7 修复** —— 判定条件由 `mine.res` 改为
+                   *   **`mine.status === 'pending'`**。
+                   *
+                   * 之前用 `mine.res`（中签结果文案）判空：
+                   *   后端 `result` 为 `null` 时被映射成 `'未中签'`（**非空字符串**）
+                   *   ⇒ `mine.res` 恒为真 ⇒ **「查询中签」按钮永远不显示**
+                   *   ⇒ 用户想刷新中签结果**没有入口**。
+                   *
+                   * ⇒ 现在与「我的」模式统一用后端 `status` 原始值判定
+                   *   （`pending` = 待中签）。
+                   */
+                  mine.status === 'pending' ? (
                   <GradientButton
                     label="查询中签"
                     ghost
+                    /**
+                     * ⭐ **2026-11-14** —— 单独一个 ghost 按钮时给**浅底**
+                     *   （`colors.tint`）⇒ 不再是「白底上只有一圈线」的裸按钮。
+                     */
+                    ghostBg={colors.tint}
                     onPress={() => {
                       /**
                        * ⚠️ **后端接入** —— 重新拉取 `GET /ipo/my` 拿真实中签结果。
@@ -692,10 +1288,25 @@ export function IpoScreen() {
                     }}
                     style={st.cardBtn}
                   />
-                  )
+                  ) : null
                 ) : ipo.st === '可认购' ? (
+                  /**
+                   * ⭐ **v2.8（2026-11-14）** —— 以**后端 `canSub`** 为准。
+                   *
+                   * 之前前端只看 `ipo.st === '可认购'`（即后端 `status` 文案），
+                   *   但已截止的标的 `status` 仍是 `可认购` ⇒ 按钮仍可点 ⇒
+                   *   用户点了才被后端拒绝（体验差）。
+                   * ⇒ 现在 `canSub === false` 时**直接禁用**并给出原因。
+                   */
+                  ipo.canSub === false ? (
+                    <GradientButton label="已截止" disabled style={st.cardBtn} />
+                  ) : (
                   <GradientButton
-                    label="立即认购"
+                    /**
+                     * ⚠️ **2026-11-14 用户需求** —— 按钮文案由「立即认购」改为
+                     *    **「立即申购」**（原型 `20261102.html` L2062 亦为 `立即申购`）。
+                     */
+                    label="立即申购"
                     onPress={() => {
                       /** 原型 `ipoSub(c)` 开头：`if(!needAcct())return;` */
                       guardAccount(() => {
@@ -712,6 +1323,7 @@ export function IpoScreen() {
                     }}
                     style={st.cardBtn}
                   />
+                  )
                 ) : null}
               </FCard>
             );
@@ -724,7 +1336,7 @@ export function IpoScreen() {
         <Sheet
           visible
           onClose={() => setSubscribing(null)}
-          title={`认购 ${subscribing.n}`}
+          title={`申购 ${subscribing.n}`}
         >
           {/* 原型 `<div class="sub2">招股价 ${i.p} · 每手 ${i.lot} 股 · 入场费 ${i.fee}</div>` */}
           <Text style={[st.sheetSub, { color: colors.t3, fontSize: 13 * fontScale }]}>
@@ -732,7 +1344,7 @@ export function IpoScreen() {
           </Text>
 
           {/* `.fq > span` —— 13px / #677085 / display block / margin-bottom 8px */}
-          <Text style={[st.fqLabel, { color: '#677085', fontSize: 13 * fontScale }]}>认购手数</Text>
+          <Text style={[st.fqLabel, { color: '#677085', fontSize: 13 * fontScale }]}>申购手数</Text>
           <View style={st.opts}>
             {LOTS_OPTIONS.map((l) => (
               <Chip key={l} label={l} active={lots === l} onPress={() => setLots(l)} />
@@ -744,7 +1356,7 @@ export function IpoScreen() {
            * —— 原型这里是一个 `.opts` 分段（现金认购 / 融资认购(10倍)），
            *    现改为**只读的说明文字**，不再提供切换入口（也没有可点的胶囊）。
            */}
-          <Text style={[st.fqLabel, { color: '#677085', fontSize: 13 * fontScale }]}>认购方式</Text>
+          <Text style={[st.fqLabel, { color: '#677085', fontSize: 13 * fontScale }]}>申购方式</Text>
           <Text style={[st.wayText, { color: colors.t1, fontSize: 14 * fontScale }]}>{WAY}</Text>
 
           {/**
@@ -790,6 +1402,11 @@ export function IpoScreen() {
                       c: subscribing.c,
                       lots: Number(lots) || 1,
                       way,
+                      /**
+                       * ⚠️ **2026-11-14** —— 新建记录标为**待中签**（后端 `IpoOrder.status`
+                       *   初始值就是 `pending`），否则「待中签」分段筛不出本地新增的记录。
+                       */
+                      status: 'pending',
                     },
                   ]);
                 }
@@ -839,7 +1456,7 @@ export function IpoScreen() {
                 { boxShadow: glowShadowCss(colors.glow, 6, 14) },
               ]}
             >
-              <Text style={[st.confirmText, { fontSize: 15.5 * fontScale }]}>确认认购</Text>
+              <Text style={[st.confirmText, { fontSize: 15.5 * fontScale }]}>确认申购</Text>
             </LinearGradient>
           </ShiftPressable>
         </Sheet>

@@ -13,12 +13,15 @@ import type {
   ApiFlash,
   ApiIpoList,
   ApiIpoMine,
+  ApiIpoMineStatus,
+  ApiIpoMineItem,
   ApiLiveNews,
   ApiMarginRules,
   ApiMarginTargets,
   ApiNewsItem,
   ApiPlacement,
   ApiPlacementMine,
+  ApiPlacementMineStatus,
   ApiShortPool,
   ApiAppInfo,
 } from './types';
@@ -225,6 +228,15 @@ export function subscribePlacement(code: string, shares?: number) {
   });
 }
 
+/**
+ * ⚠️ **2026-11-15 起前端不再调用** —— 「认购不可撤销」。
+ *
+ * 实测：已中签 / 已认缴后调用返回 `42203 该申购已进入审核流程，无法撤销`；
+ * 仅 `status=0`（申购待审核）时才能撤销成功。
+ *
+ * ⇒ 保留函数以便后端将来开放更灵活的撤销策略时直接复用；
+ *   当前 UI **不暴露任何撤销入口**。
+ */
 export function unsubscribePlacement(code: string) {
   return post(`/config/placements/${encodeURIComponent(code)}/unsubscribe`);
 }
@@ -232,10 +244,17 @@ export function unsubscribePlacement(code: string) {
 /**
  * ⭐ **v2.6：我的配售申购**（`GET /config/placements/my`）
  *
- * @param status `all` / `pending` / `approved` / `rejected`
+ * ⚠️ **2026-11-15 实测** —— `status` 支持
+ *   `all` / `pending` / `won` / `paid` / `position` / `rejected` / `void`
+ *   （旧值 `approved` 仍兼容，但实测**恒返回空** ⇒ 前端不再用）。
+ *
+ * ⚠️ **未知 status 值会被后端忽略、返回全量**
+ *   （实测 `?status=bogus` ⇒ 与 `all` 结果相同）⇒ 前端三态筛选**必须在前端做**。
+ *
+ * @param status 后端状态过滤值
  */
 export function fetchMyPlacements(
-  status: 'all' | 'pending' | 'approved' | 'rejected' = 'all',
+  status: ApiPlacementMineStatus = 'all',
 ): Promise<ApiPlacementMine> {
   return get<ApiPlacementMine>('/config/placements/my', { query: { status } });
 }
@@ -248,8 +267,56 @@ export function subscribeIpo(code: string, lots: number) {
   return post('/ipo/subscribe', { code, lots });
 }
 
-export function fetchMyIpo(): Promise<ApiIpoMine> {
-  return get<ApiIpoMine>('/ipo/my');
+/**
+ * ⭐ **v2.8** —— 我的新股（`GET /ipo/my`）
+ *
+ * ⚠️ **2026-11-14 实测** —— 支持 `status` 过滤（`all`/`pending`/`won`/
+ *   `lost`/`paid`/`listed`/...）；不传时返回全部。
+ */
+export function fetchMyIpo(
+  status: ApiIpoMineStatus = 'all',
+): Promise<ApiIpoMine> {
+  return get<ApiIpoMine>('/ipo/my', { query: { status } });
+}
+
+/**
+ * ⭐ **v2.8** —— 撤销新股认购（`POST /ipo/cancel`）
+ *
+ * ⚠️ **入参 `id` 是数据库主键（`dbId`），不是业务 id `IPO2026...`**
+ *   （后端 `IpoFlowService::cancel(int $uid, int $id)`）。
+ *
+ * ⚠️ **2026-11-14 实测缺陷** —— 后端 `part_ipo_order` 表**没有 `update_time` 字段**，
+ *   但 `cancel()` 内部会 `save(['update_time' => ...])` ⇒ **必然抛
+ *   `数据表字段不存在:[update_time]` ⇒ HTTP 500**。
+ *   （已记录于 `docs/后端接口缺陷-v2.8新股撤销与认缴接口500-2026-11-14.md`）
+ *
+ * ⚠️ **2026-11-15 起前端不再调用** —— 用户需求「认购不可撤销」，
+ *   UI 已移除「撤销认购」入口。
+ *   保留函数以便后端修复 `update_time` 后（如需恢复可撤销）直接复用。
+ */
+export function cancelIpoSubscription(id: number) {
+  return post<ApiIpoMineItem>('/ipo/cancel', { id });
+}
+
+/**
+ * ⭐ **v2.8** —— 新股认缴（`POST /ipo/pay`）
+ *
+ * ⚠️ **入参 `id` 是数据库主键（`dbId`）**，同上。
+ * ⚠️ **2026-11-14 实测缺陷** —— 同样因 `update_time` 字段缺失而 **HTTP 500**。
+ */
+export function payIpoSubscription(id: number) {
+  return post<ApiIpoMineItem>('/ipo/pay', { id });
+}
+
+/**
+ * ⭐ **v2.8** —— 配售认缴（`POST /config/placements/pay`）
+ *
+ * ⚠️ **2026-11-14 实测** —— 该接口**正常工作**（HTTP 200）：
+ *   `status` `1`(已中签) → `3`(已认缴)，`stage` `2` → `3`，`fundState` `1` → `2`。
+ * ⚠️ 入参 `id` 是 `part_placement_sub` 的主键（`GET /config/placements/my` 的 `id`）。
+ */
+export function payPlacement(id: number) {
+  return post<ApiPlacementMine['list'][number]>('/config/placements/pay', { id });
 }
 
 /* ------------------------------------------------------------------ *

@@ -36,7 +36,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useNavigation } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { useTheme } from '../theme/ThemeContext';
-import { NavBar } from '../components/ui';
+import { NavBar, SecTitle } from '../components/ui';
 import { FCard, FieldLabel, AmountInput, SegRow } from '../components/forms';
 import { Sheet } from '../components/sheet';
 import { ConfirmDialog } from '../components/confirmDialog';
@@ -45,6 +45,7 @@ import { useToast } from '../components/toast';
 import { NUM_TEXT_STYLE } from '../theme/tokens';
 import { isAuditMode } from '../utils/audit';
 import { fmtMoney } from '../utils/format';
+import { placementFlow3, type Flow3 } from '../utils/flow3';
 import * as api from '../api';
 import type {
   ApiPlacement,
@@ -107,33 +108,53 @@ const MK_COLOR: Record<ProtoPlace['m'], string> = {
   CN: '#F0912C',
 };
 
-/** ⭐ **v2.6：申购状态** —— `GET /config/placements/my` 的 `status` 枚举 */
-const MY_TABS: { label: string; value: 'all' | 'pending' | 'approved' | 'rejected' }[] = [
+/**
+ * ⭐ **v2.8（2026-11-15）** —— 「我的配售申购」的三态分段。
+ *
+ * ⭐ **用户需求** ——
+ *   「认购不可撤销。然后需要配合加页面和按钮，一个申购状态，一个已认缴状态，
+ *    一个完成状态。有三个状态。……新股和配售的逻辑一样。」
+ *
+ * ⇒ 与新股页（`IpoScreen`）**完全一致**的四段（`全部` + 三态）。
+ *
+ * 三态 ↔ 新股一一对应：
+ *   - **申购状态** —— 配售 `0`（申购待审核）/ `2`（未中签）/ `5`（已作废）
+ *   - **已认缴状态** —— 配售 `1`（已中签待认缴）/ `3`（已认缴待转持仓）
+ *   - **完成状态** —— 配售 `4`（已转持仓）
+ *
+ * ⚠️ **筛选在前端做** —— 实测后端对未知 `status` 值会忽略过滤、返回全量。
+ */
+const MY_TABS: { label: string; value: 'all' | Flow3 }[] = [
   { label: '全部', value: 'all' },
-  { label: '待审核', value: 'pending' },
-  { label: '已通过', value: 'approved' },
-  { label: '已拒绝', value: 'rejected' },
+  { label: '申购状态', value: 'subscribe' },
+  { label: '已认缴状态', value: 'paid' },
+  { label: '完成状态', value: 'done' },
 ];
 
 /**
- * 申购状态 → 文案 / 配色。
+ * ⭐ **v2.8（2026-11-15）** —— 配售状态文案与配色 —— **统一走三态模型**。
  *
- * ⚠️ **2026-11-12 实测** —— 后端 `status` 是**数字**：
- *   `0` 待审核 / `1` 已通过 / `2` 已拒绝；
- *   同时也返回本地化文案 `statusName`（「待审核」）。
- * ⇒ 优先用 `statusName`，其次按数字映射，最后才是字符串枚举兜底。
+ * 实测后端 `GET /config/placements/my` 的 `status` 数字枚举（2026-11-15 复测）：
+ * ```text
+ * 0 申购待审核   stage=1  canCancel=true  canPay=false
+ * 1 已中签待认缴 stage=2  canCancel=false canPay=true
+ * 2 未中签/已驳回 stage=2 （终态）
+ * 3 已认缴待转持仓 stage=3 canPay=false
+ * 4 已转持仓      （终态）
+ * 5 已作废        （终态）
+ * ```
+ * ⇒ 归并逻辑与新股**共用** `src/utils/flow3.ts` 的 `placementFlow3()`，
+ *   保证两个页面口径一致（用户需求：「新股和配售的逻辑一样」）。
  */
-const MY_STATUS: Record<string, { text: string; color: string }> = {
-  pending: { text: '待审核', color: '#E8A33A' },
-  approved: { text: '已通过', color: '#2E9E5B' },
-  rejected: { text: '已拒绝', color: '#E5484D' },
-};
 
-/** 数字状态 → 键 */
-const MY_STATUS_NUM: Record<number, keyof typeof MY_STATUS> = {
-  0: 'pending',
-  1: 'approved',
-  2: 'rejected',
+/** 三态色调 → 颜色 */
+const FLOW_COLOR: Record<'w' | 'ok' | 'no', string> = {
+  /** 进行中（橙） */
+  w: '#E8A33A',
+  /** 成功（绿） */
+  ok: '#2E9E5B',
+  /** 失败 / 终态（红） */
+  no: '#E5484D',
 };
 
 export function StrategicPlacementScreen() {
@@ -201,13 +222,21 @@ export function StrategicPlacementScreen() {
    * ⚠️ **2026-11-12 新增** —— v2.6 新接口，之前前端**完全没接**
    * ⇒ 用户看不到自己的申购状态。
    */
-  const [myTab, setMyTab] = useState<'all' | 'pending' | 'approved' | 'rejected'>('all');
+  const [myTab, setMyTab] = useState<'all' | Flow3>('all');
   const [mySubs, setMySubs] = useState<ApiPlacementSub[]>([]);
   const [myStats, setMyStats] = useState<ApiPlacementMine['stats'] | null>(null);
 
   const loadMyPlacements = useCallback(() => {
     if (isAuditMode()) return;
-    api.content.fetchMyPlacements(myTab).then(
+    /**
+     * ⚠️ **2026-11-15** —— **一律拉全量**（`status=all`），三态分段**在前端筛**。
+     *
+     * 原因（实测）：后端对**未知 status 值会忽略过滤、返回全量**
+     *   （`?status=bogus` ≡ `?status=all`）；
+     *   且前端要的是「三态」而后端有 7~8 态 ⇒ 后端过滤无法表达。
+     *   ⇒ 统一 `all` + 前端 `placementFlow3()` 归并，与新股页一致。
+     */
+    api.content.fetchMyPlacements('all').then(
       (r) => {
         setMySubs(r?.list ?? []);
         setMyStats(r?.stats ?? null);
@@ -216,16 +245,50 @@ export function StrategicPlacementScreen() {
         /* 未登录 / 网络失败 —— 保持空态 */
       },
     );
-  }, [myTab]);
+  }, []);
 
   useEffect(() => {
     loadMyPlacements();
   }, [loadMyPlacements]);
 
   /**
+   * ⭐ **v2.8（2026-11-15）** —— 三态筛选（**前端过滤**）。
+   *
+   * ⚠️ 必须前端筛 —— 实测后端对未知 `status` 值会忽略过滤、返回全量
+   *   （`?status=bogus` ≡ `?status=all`）；且前端三态 vs 后端 7 态无法一一映射。
+   */
+  const myFiltered = useMemo(() => {
+    if (myTab === 'all') return mySubs;
+    return mySubs.filter(
+      (s) => placementFlow3(s.status, s.statusName, s.canPay).flow === myTab,
+    );
+  }, [mySubs, myTab]);
+
+  /**
+   * ⭐ **v2.8** —— 配售认缴（`POST /config/placements/pay`）
+   *
+   * ⚠️ **2026-11-14 实测** —— 该接口**正常工作**（HTTP 200）：
+   *   `status` `1`(已中签) → `3`(已认缴)，`stage` `2` → `3`。
+   */
+  const payPlacement = useCallback(
+    async (id: number) => {
+      try {
+        await api.content.payPlacement(id);
+        showToast('认缴成功，等待转持仓');
+        loadMyPlacements();
+      } catch {
+        showToast('认缴失败，请稍后重试');
+      }
+    },
+    [loadMyPlacements, showToast],
+  );
+
+  /**
    * 二次确认弹窗状态（用户需求 10）：
-   *   - 认购     → 「是否确定确认订购？」  确定 / 取消
-   *   - 取消认购 → 「是否确定取消认购？」  确定 / 取消
+   *   - 认购 → 「是否确定确认订购？」  确定 / 取消
+   *
+   * ⭐ **2026-11-15** —— **取消认购入口已移除**（「认购不可撤销」），
+   *   故 `confirm` 只剩「认购」一种场景。
    */
   const [confirm, setConfirm] = useState<{ index: number; cancel: boolean } | null>(null);
 
@@ -245,7 +308,7 @@ export function StrategicPlacementScreen() {
 
   const on = useMemo(() => new Set(subscribed), [subscribed]);
 
-  /** 点击「认购 / 已认购 · 点击取消」 → 先弹确认框 */
+  /** 点击「认购」 → 先弹确认框 */
   const requestToggle = (index: number, isCancel: boolean) => {
     const target = places[index];
     /**
@@ -266,10 +329,12 @@ export function StrategicPlacementScreen() {
   /**
    * 确认后执行
    *
-   * ⚠️ **后端接入** —— 认购 / 取消认购同步到后端
-   *   （`POST /config/placements/{code}/subscribe` / `.../unsubscribe`）。
+   * ⚠️ **后端接入** —— 认购同步到后端（`POST /config/placements/{code}/subscribe`）。
    *
    * ⭐ **v2.6** —— 认购时带 `shares`（用户在数量弹层里输入的股数）。
+   *
+   * ⭐ **2026-11-15** —— **取消认购分支已删除**（「认购不可撤销」）：
+   *   配售侧已中签/已认缴时后端会返回 `42203 该申购已进入审核流程，无法撤销`。
    */
   const applyToggle = async () => {
     if (!confirm) return;
@@ -281,10 +346,10 @@ export function StrategicPlacementScreen() {
     if (target?.c && !isAuditMode()) {
       try {
         if (cancel) {
-          await api.content.unsubscribePlacement(target.c);
-        } else {
-          await api.content.subscribePlacement(target.c, confirmShares);
+          showToast('认购不可撤销');
+          return;
         }
+        await api.content.subscribePlacement(target.c, confirmShares);
       } catch (e) {
         const msg = e instanceof api.ApiError ? e.message : '操作失败，请稍后重试';
         showToast(msg);
@@ -383,11 +448,25 @@ export function StrategicPlacementScreen() {
               </View>
 
               {/* `.fbtn` / `.fbtn.ghost` */}
-              <GradientButton
-                label={active ? '已认购 · 点击取消' : '认购'}
-                ghost={active}
-                onPress={() => requestToggle(i, active)}
-              />
+              {/**
+               * ⭐ **2026-11-15 用户需求** —— **「认购不可撤销」**。
+               *
+               * 实测依据：
+               * - 配售已中签/已认缴后 `POST /config/placements/{code}/unsubscribe`
+               *   返回 `42203 该申购已进入审核流程，无法撤销`；
+               * - 新股侧 `POST /ipo/cancel` **必现 HTTP 500**（后端缺 `update_time` 字段）。
+               *
+               * ⇒ 已认购的标的**不再提供取消入口**，按钮改为只读的「已认购」状态。
+               */}
+              {active ? (
+                /**
+                 * ⚠️ **幽灵按钮给浅底**（`ghostBg`）——
+                 *   全透明底在白卡片上看着「没有样式」（用户 2026-11-14 反馈同类问题）。
+                 */
+                <GradientButton label="已认购" ghost disabled ghostBg={colors.tint} />
+              ) : (
+                <GradientButton label="认购" onPress={() => requestToggle(i, false)} />
+              )}
 
               {/* ⭐ **v2.6 新字段**：锁定期 / 行业 / 可认购次数 */}
               {x.lockMonths || x.sector || x.subLimit ? (
@@ -412,19 +491,18 @@ export function StrategicPlacementScreen() {
 
         {/* ---------------- ⭐ v2.6：我的配售申购 ---------------- */}
         {/**
-         * ⭐ **v2.6 新增** —— `GET /config/placements/my`
-         * （支持 `all` / `pending` / `approved` / `rejected` 过滤 + 统计）。
-         * 之前前端**完全没接**这个接口 ⇒ 用户看不到自己的申购状态。
+         * ⭐ **v2.8（2026-11-15）** —— 分段改为**三态**，与新股页一致；
+         *   并把区块改成**白卡片**（此前是裸 `<View>` ⇒ 无卡片底、无标题竖条，
+         *   用户反馈「为啥没有样式了」）。
          */}
-        <View style={st.mySection}>
-          <Text style={[st.myTitle, { color: colors.t1, fontSize: 15 * fontScale }]}>
-            我的配售申购
-          </Text>
+        <FCard padded style={st.myCard}>
+          <SecTitle title="我的配售申购" fontScale={fontScale} />
 
           <SegRow
             options={MY_TABS.map((t) => ({ label: t.label, value: t.value }))}
             value={myTab}
             onChange={setMyTab}
+            style={st.mySeg}
           />
 
           {myStats ? (
@@ -432,9 +510,9 @@ export function StrategicPlacementScreen() {
               {(
                 [
                   { label: '总申购', value: myStats.totalCount },
-                  { label: '待审核', value: myStats.pendingCount },
-                  { label: '已通过', value: myStats.approvedCount },
-                  { label: '已拒绝', value: myStats.rejectedCount },
+                  { label: '已中签', value: myStats.wonCount },
+                  { label: '已认缴', value: myStats.paidCount },
+                  { label: '已转持仓', value: myStats.positionCount },
                 ] as const
               ).map((s) => (
                 <View key={s.label} style={st.myStatItem}>
@@ -449,29 +527,23 @@ export function StrategicPlacementScreen() {
             </View>
           ) : null}
 
-          {mySubs.length === 0 ? (
+          {myFiltered.length === 0 ? (
             <View style={st.myEmpty}>
-              <Text style={{ color: colors.t3, fontSize: 13 * fontScale }}>暂无配售申购记录</Text>
+              <Text style={{ color: colors.t3, fontSize: 13 * fontScale }}>
+                {mySubs.length === 0 ? '暂无配售申购记录' : '该状态下暂无记录'}
+              </Text>
             </View>
           ) : (
-            mySubs.map((s, i) => {
+            myFiltered.map((s, i) => {
               /**
-               * ⚠️ **2026-11-12 修复** —— 后端 `status` 是**数字**（0/1/2），
-               *   原实现按字符串 `'pending'` 查表 ⇒ **永远命中兜底**（显示原始数字）。
-               *   ⇒ 现在：① 数字 → 枚举；② 字符串 → 枚举；③ 都没有则用后端的 `statusName`。
+               * ⭐ **v2.8（2026-11-15）** —— 统一三态模型。
+               *
+               * 后端 `status` 是**数字**（0~5），`statusName` 是完整中文文案
+               * （实测「申购待审核」/「已中签待认缴」/「已认缴待转持仓」）。
+               * ⇒ 归并逻辑与新股**共用** `placementFlow3()`。
                */
-              const stKey =
-                typeof s.status === 'number'
-                  ? MY_STATUS_NUM[s.status]
-                  : MY_STATUS[String(s.status ?? '').toLowerCase()]
-                    ? (String(s.status).toLowerCase() as keyof typeof MY_STATUS)
-                    : undefined;
-              const stt = stKey
-                ? MY_STATUS[stKey]
-                : {
-                    text: s.statusName ?? (s.status != null ? String(s.status) : '—'),
-                    color: '#A3ABBA',
-                  };
+              const f3 = placementFlow3(s.status, s.statusName, s.canPay);
+              const stText = s.statusName ?? f3.text;
               return (
                 <View
                   key={`${s.code}-${i}`}
@@ -483,20 +555,44 @@ export function StrategicPlacementScreen() {
                     </Text>
                     <Text style={[st.mySub, { color: colors.t3, fontSize: 11 * fontScale }]}>
                       {s.subCode ? `${s.subCode} · ` : ''}
-                      {s.shares ? `${s.shares.toLocaleString('en-US')} 股` : ''}
-                      {s.amount ? ` · ${fmtMoney(s.amount)}` : ''}
+                      {/* ⭐ v2.8：正股代码（转持仓后对应的那只股票） */}
+                      {s.sCode ? `正股 ${s.sCode} · ` : ''}
+                      {/* ⚠️ 后端 `subShares` / `subAmount`（`shares`/`amount` 为兼容别名） */}
+                      {(s.subShares ?? s.shares)
+                        ? `${(s.subShares ?? s.shares ?? 0).toLocaleString('en-US')} 股`
+                        : ''}
+                      {(s.subAmount ?? s.amount)
+                        ? ` · ${fmtMoney(s.subAmount ?? s.amount ?? 0)}`
+                        : ''}
                       {s.subCount && s.subCount > 1 ? ` · 第 ${s.subCount} 次` : ''}
                       {s.lockMonths ? ` · 锁定期 ${s.lockMonths} 个月` : ''}
+                      {/**
+                       * ⭐ **v2.8** —— 获配信息（`allotShares` / `allotAmount`）
+                       */}
+                      {s.allotShares ? ` · 获配 ${s.allotShares.toLocaleString('en-US')} 股` : ''}
+                      {s.allotAmount ? ` · ${fmtMoney(s.allotAmount)}` : ''}
                     </Text>
                   </View>
-                  <Text style={[st.myStatus, { color: stt.color, fontSize: 11.5 * fontScale }]}>
-                    {stt.text}
-                  </Text>
+                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                    <Text style={[st.myStatus, { color: FLOW_COLOR[f3.tone], fontSize: 11.5 * fontScale }]}>
+                      {stText}
+                    </Text>
+                    {/* ⭐ **v2.8** —— 「去认缴」按钮（`POST /config/placements/pay`） */}
+                    {s.canPay ? (
+                      <GradientButton
+                        label="去认缴"
+                        onPress={() => {
+                          void payPlacement(s.id as number);
+                        }}
+                        style={st.myPayBtn}
+                      />
+                    ) : null}
+                  </View>
                 </View>
               );
             })
           )}
-        </View>
+        </FCard>
       </ScrollView>
 
       {/* 用户需求 10：认购 / 取消认购 二次确认弹窗 */}
@@ -572,9 +668,16 @@ const st = StyleSheet.create({
   /* ---------------- ⭐ v2.6 ---------------- */
   /** 卡片底部的 v2.6 元信息行（行业 / 锁定期 / 可认购次数） */
   metaLine: { marginTop: 8 },
-  /** 「我的配售申购」区块 */
-  mySection: { paddingHorizontal: 12, paddingTop: 18 },
-  myTitle: { fontWeight: '700', marginBottom: 10 },
+  /** 「我的配售申购」区块 —— **白卡片**（原型 `.fcard.fp`） */
+  myCard: { marginTop: 12, marginBottom: 12 },
+  /**
+   * 标题竖条与下方内容的间距。
+   *
+   * ⚠️ `SegRow` 的 `style` 作用在 `contentContainerStyle` 上，
+   *   默认自带 `paddingHorizontal:12 / paddingTop:12`
+   *   ⇒ 在**卡片内**必须清零（否则和卡片 14px 内边距叠加，出现双重留白）。
+   */
+  mySeg: { marginTop: 12, paddingHorizontal: 0, paddingTop: 0 },
   /** 统计行 */
   myStats: {
     flexDirection: 'row',
@@ -596,6 +699,8 @@ const st = StyleSheet.create({
   myName: { fontWeight: '500' },
   mySub: { marginTop: 2 },
   myStatus: { fontWeight: '600' },
+  /** ⭐ v2.8：「去认缴」小按钮 */
+  myPayBtn: { paddingVertical: 0, paddingHorizontal: 12, minHeight: 28 },
   /** 空态 */
   myEmpty: { alignItems: 'center', paddingVertical: 28 },
   /** 认购数量弹层副标题 */
