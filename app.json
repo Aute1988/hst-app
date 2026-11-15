@@ -57,22 +57,23 @@
           "microphonePermission": false
         }
       ],
-        [
-          "expo-build-properties",
-          {
-            "android": {
-              "compileSdkVersion": 37,
-              "targetSdkVersion": 36,
-              "minSdkVersion": 24,
-              "enableProguardInReleaseBuilds": true,
-              "enableShrinkResourcesInReleaseBuilds": true,
-              "usesCleartextTraffic": true
-            },
-            "ios": {
-              "deploymentTarget": "16.4"
+          [
+            "expo-build-properties",
+            {
+              "android": {
+                "compileSdkVersion": 37,
+                "targetSdkVersion": 36,
+                "minSdkVersion": 24,
+                "enableProguardInReleaseBuilds": true,
+                "enableShrinkResourcesInReleaseBuilds": true,
+                "usesCleartextTraffic": true,
+                "extraProguardRules": "-keep class com.swmansion.reanimated.** { *; }\n-keep class com.facebook.react.turbomodule.** { *; }"
+              },
+              "ios": {
+                "deploymentTarget": "16.4"
+              }
             }
-          }
-        ]
+          ]
     ]
   }
 }
