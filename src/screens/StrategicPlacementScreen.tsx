@@ -37,7 +37,7 @@ import { useNavigation } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { useTheme } from '../theme/ThemeContext';
 import { NavBar, SecTitle } from '../components/ui';
-import { FCard, FieldLabel, AmountInput, SegRow } from '../components/forms';
+import { FCard, FieldLabel, AmountInput, SegRow, MiniButton } from '../components/forms';
 import { Sheet } from '../components/sheet';
 import { ConfirmDialog } from '../components/confirmDialog';
 import { AccentGradient, GradientButton } from '../components/hero';
@@ -593,7 +593,20 @@ export function StrategicPlacementScreen() {
                     </Text>
                     {/* ⭐ **v2.8** —— 「去认缴」按钮（`POST /config/placements/pay`） */}
                     {s.canPay ? (
-                      <GradientButton
+                      /**
+                       * ⚠️ **2026-11-16 用户反馈：「去认缴」按钮与总体 UI 不符**。
+                       *
+                       * 之前用的是 `GradientButton`（原型 `.fbtn`）—— 但它内部写死
+                       * `height:38 / borderRadius:19 / marginTop:12`（`.fbtn` 是**卡片内
+                       * **通栏**大按钮的样式），`myPayBtn` 只覆盖了 padding ⇒ 完全没生效
+                       * ⇒ 一个**通栏渐变大药丸**被塞在「我的配售申购」的列表行尾，
+                       *   和同行的状态文字、以及其它页的行内小按钮（`.mini` 药丸）完全割裂。
+                       *
+                       * ⇒ 改用 `.mini` 风格的小药丸（`MiniButton`）——
+                       *   与 `AccountCenterScreen` 的「复制 / 设为默认 / 删除」等
+                       *   **行内操作按钮**保持完全一致。
+                       */
+                      <MiniButton
                         label="去认缴"
                         onPress={() => {
                           void payPlacement(s.id as number);
@@ -713,8 +726,18 @@ const st = StyleSheet.create({
   myName: { fontWeight: '500' },
   mySub: { marginTop: 2 },
   myStatus: { fontWeight: '600' },
-  /** ⭐ v2.8：「去认缴」小按钮 */
-  myPayBtn: { paddingVertical: 0, paddingHorizontal: 12, minHeight: 28 },
+  /**
+   * ⭐ **2026-11-16** —— 「去认缴」行内小药丸。
+   *
+   * ⚠️ 之前这里写的是 `paddingVertical:0 / paddingHorizontal:12 / minHeight:28`，
+   *   是给 `GradientButton`（`.fbtn`，**通栏**大按钮）**覆盖**用的 ——
+   *   但 `GradientButton` 内部的 `height:38 / borderRadius:19 / marginTop:12`
+   *   **优先级更高、无法被覆盖** ⇒ 样式完全没生效。
+   *
+   * ⇒ 现在改用 `MiniButton`（原型 `.mini`），这里只做**行内布局**微调：
+   *   `.mini` 自带 `padding:3px 10px / borderRadius:12 / borderWidth:1`。
+   */
+  myPayBtn: { flexGrow: 0, flexShrink: 0, alignSelf: 'center' },
   /** 空态 */
   myEmpty: { alignItems: 'center', paddingVertical: 28 },
   /** 认购数量弹层副标题 */
