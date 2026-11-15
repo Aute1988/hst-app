@@ -18,6 +18,8 @@ import {
 import * as api from './api';
 import { safeQuotes } from './api/market';
 import { applyRemoteQuotes } from './api/remoteCache';
+import * as pushParser from './api/pushParser';
+import { emitUserMessage } from './api/userMessageBus';
 import {
   getBackendStockCodes,
   subscribeUniverse,
@@ -64,22 +66,27 @@ function SocketGate({ children }: { children: React.ReactNode }) {
     /**
      * 推送消息 → 写入价格表。
      *
-     * ⚠️ **2026-11-12 修复** —— 推送里的 `code` 是**后端格式**
-     *   （`gb_aapl` / `sh600519` / `00700`），而价格表用的是**前端纯代码**
-     *   （`AAPL` / `600519` / `00700`）⇒ 不转换的话**美股 / A 股推送全部写不进去**
-     *   （页面仍显示轮询的旧价）。
-     *   ⇒ 这里统一走 `toFront()` 归一化。
+     * ⭐ **2026-11-15 重写** —— 之前只认「单条 `data.code` + `data.p`」，
+     *   与后端真实推送结构**完全不匹配** ⇒ **一条都写不进去**
+     *   （推送通了，但页面价格不动，只能靠 8 秒 HTTP 轮询）。
      *
-     * ⚠️ 推送字段名后端不固定 ⇒ 依次尝试 `p` / `price` / `last` / `c`。
+     * 后端真实会推 3 种 `actions`（实测）：
+     *   ① `klineZfb`      —— 涨跌幅榜，批量数组，价格在 `data[i].latest_kline.p`
+     *   ② `globevent`     —— 单标的 K 线，代码 `data.data.s`，价格 `data.data.k.p`
+     *   ③ `sendUserMessage` —— 用户定向消息（**不是行情**，交给消息中心）
+     *
+     * ⇒ 统一交给 `src/api/pushParser.ts` 解析。
      */
     const offPush = api.socket.onSocketPush((m) => {
-      const d = m?.data as
-        | { code?: string; p?: number; price?: number; last?: number; c?: number }
-        | undefined;
-      if (!d?.code) return;
-      const p = d.p ?? d.price ?? d.last ?? d.c;
-      if (typeof p !== 'number' || !Number.isFinite(p)) return;
-      setLivePrices({ [api.toFront(d.code)]: p });
+      /* 用户定向消息 ⇒ 转发给消息中心（由 MessagesScreen 订阅） */
+      if (pushParser.isUserMessagePush(m)) {
+        emitUserMessage(pushParser.extractUserMessage(m));
+        return;
+      }
+
+      /* 行情推送 ⇒ 写入价格表 */
+      const map = pushParser.parsePushPrices(m);
+      if (map) setLivePrices(map);
     });
 
     /** 连接建立 ⇒ 注册标的推送 */

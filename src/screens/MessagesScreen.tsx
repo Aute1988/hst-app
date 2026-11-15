@@ -11,7 +11,7 @@
  *
  * 消息来源：订单状态推进时由 store 推送（委托审核通过 / 委托成交通知）。
  */
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { View, Text, ScrollView, StyleSheet } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useNavigation } from '@react-navigation/native';
@@ -22,7 +22,9 @@ import { SegRow, FCard } from '../components/forms';
 import { ScalePressable } from '../components/press';
 import { useAppStore, type AppMessage } from '../store/useAppStore';
 import { isAuditMode } from '../utils/audit';
+import { toMs } from '../utils/format';
 import * as api from '../api';
+import { onUserMessage } from '../api/userMessageBus';
 import type { RootStackParamList } from '../navigation/routes';
 
 type Nav = NativeStackNavigationProp<RootStackParamList>;
@@ -67,7 +69,7 @@ export function MessagesScreen() {
   const [tab, setTab] = useState<Tab>('all');
 
   /**
-   * ⚠️ **后端接入** —— 消息列表（`GET /user/messages`）。
+   * ⚠️ **拉取消息列表**（`GET /user/messages`）。
    *
    * ⚠️ **2026-11-12：远端为空也覆盖本地** ——
    * 之前 `if (!list.length) return;` ⇒ 保留本地 mock 消息，
@@ -77,43 +79,58 @@ export function MessagesScreen() {
    *
    * ⚠️ **2026-11-14 内测反馈 #1** —— 同时写入后端返回的 `unreadCount`
    *   （文档 6.9），供全站角标使用。
+   */
+  const loadMessages = useCallback(() => {
+    if (isAuditMode()) return;
+    api.user
+      .fetchMessages({ page: 1, pageSize: 50 })
+      .then(
+        (r) => {
+          const list = r?.list ?? [];
+          setMessages(
+            list.map((m) => ({
+              id: m.id,
+              cat: toFrontCat(m.cat),
+              title: m.title,
+              body: m.body,
+              ts: m.ts,
+              read: m.read,
+            })),
+          );
+          /**
+           * ⚠️ **2026-11-14** —— 后端给了权威未读数就用它；
+           * 没给（老后端）才退回前端自算。
+           */
+          const uc = r?.unreadCount;
+          if (typeof uc === 'number' && Number.isFinite(uc)) {
+            setUnreadCount(uc);
+          } else {
+            setUnreadCount(list.filter((m) => !m.read).length);
+          }
+        },
+        () => {},
+      );
+  }, [setMessages, setUnreadCount]);
+
+  useEffect(() => {
+    loadMessages();
+  }, [loadMessages]);
+
+  /**
+   * ⭐ **2026-11-15** —— 接收 Socket 推送的**用户消息**信号。
    *
-   * ⚠️ 审计模式跳过远端，避免污染静态基线。
+   * 后端 `Socket::sendToUser()` 推 `actions = 'sendUserMessage'`
+   * ⇒ App 根节点收到后广播到 `userMessageBus` ⇒ 这里收到即**重新拉一次**。
+   *
+   * ⚠️ 推送只作为「有新消息」的**信号**（不带权威数据），
+   *    列表内容仍以 `GET /user/messages` 为准。
    */
   useEffect(() => {
     if (isAuditMode()) return;
-    let alive = true;
-    api.user.fetchMessages({ page: 1, pageSize: 50 }).then(
-      (r) => {
-        if (!alive) return;
-        const list = r?.list ?? [];
-        setMessages(
-          list.map((m) => ({
-            id: m.id,
-            cat: toFrontCat(m.cat),
-            title: m.title,
-            body: m.body,
-            ts: m.ts,
-            read: m.read,
-          })),
-        );
-        /**
-         * ⚠️ **2026-11-14** —— 后端给了权威未读数就用它；
-         * 没给（老后端）才退回前端自算。
-         */
-        const uc = r?.unreadCount;
-        if (typeof uc === 'number' && Number.isFinite(uc)) {
-          setUnreadCount(uc);
-        } else {
-          setUnreadCount(list.filter((m) => !m.read).length);
-        }
-      },
-      () => {},
-    );
-    return () => {
-      alive = false;
-    };
-  }, [setMessages, setUnreadCount]);
+    return onUserMessage(() => {
+      loadMessages();
+    });
+  }, [loadMessages]);
 
   const list = useMemo(
     () => (tab === 'all' ? messages : messages.filter((m) => m.cat === tab)),
@@ -260,9 +277,18 @@ export function MessagesScreen() {
  * 原型消息时间：`toLocaleString('zh-CN',{month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit'})`
  *
  * ⚠️ `zh-CN` 的短格式用 **`/`** 分隔（`11/01 18:27`），不是 `-`。
+ *
+ * ⚠️ **2026-11-14 P1-6 修复** —— 必须先过 `toMs()`。
+ *
+ * 后端 `GET /user/messages` 的 `ts` 实测是 **`2026000`**（年份×1000），
+ *   直接 `new Date(2026000)` ⇒ 渲染成 **1970-01-24**（假时间）。
+ *
+ * ⇒ 现在用 `toMs()` 归一；无效值（后端缺陷）显示 `--`。
  */
 function mdhm(ts: number): string {
-  const d = new Date(ts);
+  const ms = toMs(ts);
+  if (ms <= 0) return '--';
+  const d = new Date(ms);
   const p = (n: number) => String(n).padStart(2, '0');
   return `${p(d.getMonth() + 1)}/${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
 }

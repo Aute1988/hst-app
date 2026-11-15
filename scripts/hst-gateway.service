@@ -1,0 +1,14 @@
+[Unit]
+Description=HST Socket Gateway (Workerman, port 2348)
+After=network.target
+
+[Service]
+Type=forking
+WorkingDirectory=/www/wwwroot/159.75.129.77_88
+ExecStart=/etc/init.d/hst-gateway start
+ExecStop=/etc/init.d/hst-gateway stop
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target
