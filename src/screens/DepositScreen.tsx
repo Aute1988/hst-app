@@ -25,6 +25,7 @@ import { fmtMoney } from '../utils/format';
 import { chooseImageSource } from '../utils/imagePicker';
 import { useAppStore } from '../store/useAppStore';
 import { isAuditMode } from '../utils/audit';
+import { waitForToken } from '../api/tokenReady';
 import type { ApiDepositChannels, ApiUsdtDepositConfig } from '../api/types';
 import * as api from '../api';
 import type { RootStackParamList } from '../navigation/routes';
@@ -49,7 +50,13 @@ export function DepositScreen() {
   /** ⚠️ 用户需求 1：提交充值时生成充值订单 */
   const addDepositOrder = useAppStore((s) => s.addDepositOrder);
 
-  const [cur, setCur] = useState<DepositCur>('HKD');
+  /**
+   * ⚠️ **2026-11-15 用户需求** —— 默认币种改为 **USD**。
+   *
+   * ⚠️ **用户需求修正**：「可以提现 USDT，但是入金计数 USDT 记为 USD」
+   *   ⇒ **USDT 充值保留**（链上地址 / 网络都在），只是默认选中 **USD**。
+   */
+  const [cur, setCur] = useState<DepositCur>('USD');
   /** ⚠️ **2026-11-12：纯后端** —— 通道 id 由后端返回，初始留空 */
   const [channelId, setChannelId] = useState('');
   const [net, setNet] = useState<UsdtNetwork>('TRC20');
@@ -80,14 +87,17 @@ export function DepositScreen() {
   useEffect(() => {
     if (isAuditMode()) return;
     let alive = true;
-    api.fund
-      .fetchDepositChannels(cur)
-      .then(
-        (r) => {
-          if (alive) setRemoteChannels(r?.channels ?? []);
-        },
-        () => {},
-      );
+    /**
+     * ⚠️ **2026-11-15** —— 等 token 就绪再拉。
+     *
+     * `useSessionBootstrap` 异步恢复 token ⇒ 首帧请求可能**不带 token**
+     * ⇒ 后端返 `40100` ⇒ 页面显示「暂无可用收款通道」（像是后端没配置）。
+     */
+    (async () => {
+      await waitForToken();
+      const r = await api.fund.fetchDepositChannels(cur).catch(() => null);
+      if (alive) setRemoteChannels(r?.channels ?? []);
+    })();
     return () => {
       alive = false;
     };
@@ -103,14 +113,17 @@ export function DepositScreen() {
   useEffect(() => {
     if (isAuditMode()) return;
     let alive = true;
-    api.fund
-      .fetchUsdtDepositConfig()
-      .then(
-        (r) => {
-          if (alive) setUsdtCfg(r);
-        },
-        () => {},
-      );
+    /**
+     * ⚠️ **2026-11-15** —— 等 token 就绪再拉。
+     *
+     * `useSessionBootstrap` 异步恢复 token ⇒ 首帧请求可能**不带 token**
+     * ⇒ 后端返 `40100` ⇒ 页面显示「暂无可用充值地址」（看起来像后端没配置）。
+     */
+    (async () => {
+      await waitForToken();
+      const r = await api.fund.fetchUsdtDepositConfig().catch(() => null);
+      if (alive && r) setUsdtCfg(r);
+    })();
     return () => {
       alive = false;
     };

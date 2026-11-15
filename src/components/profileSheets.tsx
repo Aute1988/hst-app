@@ -393,8 +393,12 @@ export function PasswordSheet({
     try {
       const r = await api.auth.sendCode(email, 'resetPassword');
       setCountdown(r?.resendAfter ?? 60);
+      /**
+       * ⚠️ **2026-11-15 用户反馈：「获取验证码后不输入验证码也可注册登录」** ——
+       *   根因：把后端返回的 `testCode` **直接写进了输入框** ⇒ 看起来「没填验证码也成功了」。
+       * ⇒ 现在**只提示、不自动填**。
+       */
       if (r?.testCode) {
-        setCode(String(r.testCode));
         showToast(`验证码已发送：${r.testCode}`);
       } else {
         showToast('验证码已发送');

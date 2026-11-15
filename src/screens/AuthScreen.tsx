@@ -3,7 +3,7 @@
  *
  * 以透明模态路由呈现（RootNavigator 中 `presentation: 'transparentModal'`）。
  * 三种模式：密码登录 / 验证码登录 / 注册
- * 演示：验证码自动填充 123456；机构码 4~12 位字母或数字。
+ * ⚠️ **2026-11-15**：验证码**不再自动填充** —— 必须用户自己从邮箱读出并填入。
  */
 import React, { useEffect, useRef, useState } from 'react';
 import {
@@ -30,7 +30,7 @@ import { PasswordMeter } from '../components/forms';
 import { useMaskFade, useSheetSlide } from '../hooks/useAnimations';
 import { useKeyboardHeight } from '../hooks/useKeyboardHeight';
 import { useToast } from '../components/toast';
-import { persistTokens } from '../hooks/useSession';
+import { persistTokens, syncAccountStatus } from '../hooks/useSession';
 import * as api from '../api';
 import type { RootStackParamList } from '../navigation/routes';
 
@@ -128,7 +128,13 @@ export function AuthScreen() {
   const canSubmit = (() => {
     if (!agreed) return false;
     if (mode === 'register') {
-      return orgValid && emailValid && pwValid && password === confirmPw;
+      /**
+       * ⚠️ **2026-11-15 修复** —— 注册**必须填验证码**。
+       *
+       * 之前注册分支**根本没校验 `code`** ⇒ 不点「获取验证码」也能提交
+       * ⇒ 后端返 `40101 验证码错误或已过期`，用户看到的是一句天书。
+       */
+      return orgValid && emailValid && pwValid && password === confirmPw && code.trim().length >= 4;
     }
     if (mode === 'code') {
       return emailValid && code.trim().length >= 4;
@@ -252,6 +258,17 @@ export function AuthScreen() {
         hasPassword: u?.hasPassword ?? true,
         hasFundPassword: u?.hasFundPassword ?? false,
       });
+      /**
+       * ⚠️ **2026-11-14 用户反馈：「实名过的账号，登录之后又要实名、又显示没开户」**
+       *
+       * 根因：`POST /auth/login/password` **只返回 `user`，不返回账户状态**；
+       *   而 `store.logout()` 会把 `account.opened` 置 `false`、`openStep` 置 `0`
+       *   ⇒ 退出后再登录，本地账户状态永远停在「未开户 · 第 0 步（实名认证）」。
+       *
+       * ⇒ 登录成功后**必须立即拉一次 `GET /account/status`** 同步真实状态，
+       *   否则用户会被要求重复实名（后端还会返 `40302 审核中，请勿重复提交` ⇒ 死循环）。
+       */
+      await syncAccountStatus();
       // 注册成功后直接进入开户流程（PRD：注册 → 自动进入开户）
       if (mode === 'register') {
         navigation.replace('OpenAccount');
@@ -292,11 +309,16 @@ export function AuthScreen() {
       const r = await api.auth.sendCode(email.trim(), scene);
       setCountdown(r?.resendAfter ?? 60);
       /**
-       * ⚠️ 后端测试环境直接返回验证码 ⇒ 展示出来便于联调。
+       * ⚠️ **2026-11-15 用户反馈：「获取验证码后不输入验证码也可注册登录」** ——
+       *   根因：这里把后端返回的 `testCode` **直接写进了输入框**，
+       *   等于「自动填好了验证码」⇒ 用户看起来「没输入验证码也注册成功了」。
+       *
+       * ⇒ 现在**只提示、不自动填**（用户必须自己从邮箱里读出验证码再填）。
+       *
+       * ⚠️ 后端测试环境仍会返回 `testCode`（明文）⇒ 仅用于**提示**联调，
        *    正式环境该字段应为空。
        */
       if (r?.testCode) {
-        setCode(String(r.testCode));
         showToast(`验证码已发送：${r.testCode}`);
       } else {
         showToast('验证码已发送');
@@ -317,6 +339,15 @@ export function AuthScreen() {
    *
    * 后端返回 `{ org, list, nextAfterId, unusedTotal }` ⇒ 直接填第一个 `code`。
    * ⚠️ 该接口**不鉴权** ⇒ 注册前也能调。
+   *
+   * ⚠️⚠️ **2026-11-14 实测缺陷** —— 当前部署（`:89`）上该接口返
+   *   `40300 该接口仅在测试环境开放`（**测试环境本身被误判为生产环境**），
+   *   其它端口（88 / 90 / 8080 / 80）也全部不可用
+   *   ⇒ 注册通道实际已关闭。
+   *
+   * ⇒ 后端放开后本函数**无需改动**即可自动恢复；
+   *   现在给出**可操作的降级提示**（引导手动输入 / 找机构码），
+   *   而不是弹一句无信息量的「获取失败」。
    */
   const pickOrgCode = async () => {
     if (pickingOrg) return;
@@ -331,10 +362,17 @@ export function AuthScreen() {
         showToast('暂无可用机构码');
       }
     } catch (e) {
-      const msg =
-        e instanceof api.ApiError
-          ? e.message
-          : `获取失败：${(e as Error)?.message || String(e)}`;
+      /**
+       * ⭐ **降级提示**（2026-11-14）。
+       *
+       * 后端 `40300 该接口仅在测试环境开放` ⇒ 明确告诉用户**怎么办**，
+       * 而不是只说「获取失败」让用户干瞪眼。
+       */
+      const raw =
+        e instanceof api.ApiError ? e.message : `获取失败：${(e as Error)?.message || String(e)}`;
+      const msg = /仅在测试环境开放|40300/.test(raw)
+        ? '机构码暂不可用（后端未开放测试环境），请手动输入所属机构分配的机构码'
+        : raw;
       showToast(msg);
     } finally {
       setPickingOrg(false);

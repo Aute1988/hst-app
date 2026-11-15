@@ -52,6 +52,7 @@ import { SegRow, ChipGroup, FieldLabel, MiniButton, FCard } from '../components/
 import { GradientButton } from '../components/hero';
 import { useAppStore } from '../store/useAppStore';
 import { isAuditMode } from '../utils/audit';
+import { waitForToken } from '../api/tokenReady';
 import * as api from '../api';
 import type { BankCard, UsdtAddress } from '../api/types';
 import type { RootStackParamList } from '../navigation/routes';
@@ -178,6 +179,13 @@ export function AccountCenterScreen({ route }: { route?: { params?: { tab?: Tab 
     if (isAuditMode()) return;
     let alive = true;
     (async () => {
+      /**
+       * ⚠️ **2026-11-15** —— 等 token 就绪再拉。
+       *
+       * `useSessionBootstrap` 异步恢复 token ⇒ 首帧请求可能**不带 token**
+       * ⇒ 后端返 `40100` ⇒ 银行卡 / USDT 地址列表全空。
+       */
+      await waitForToken();
       const [c, a] = await Promise.all([
         api.account.fetchBankCards().catch(() => null),
         api.account.fetchUsdtAddresses().catch(() => null),

@@ -36,6 +36,7 @@ import {
   getUniverseVersion,
 } from '../data/backendUniverse';
 import { subscribeFunds, getFundsVersion } from '../data/funds';
+import { waitForToken } from '../api/tokenReady';
 import { toMs } from '../utils/format';
 import { isAuditMode } from '../utils/audit';
 import type { MarketKey, Quote } from '../types/market';
@@ -52,40 +53,6 @@ const AUDIT = isAuditMode();
 /** 取错误文案 */
 function errMsg(e: unknown): string {
   return e instanceof Error ? e.message : '加载失败';
-}
-
-/**
- * ⚠️ **等待 token 就绪**（2026-11-15）。
- *
- * ## 为什么需要
- *
- * `useSessionBootstrap` 是**异步**恢复 token 的：
- * ```
- * AsyncStorage.getItem('hst.token')  ← 异步
- *   → api.setAccessToken(token)      ← 这时内存里才有 token
- * ```
- * 而各页面/各 hook 的请求在 App 启动时**同时**发出 ⇒
- * 首次请求可能**不带 token** ⇒ 后端返 `40100`。
- *
- * ⚠️ **更糟的后果**：client 里「带了 token 却 401 ⇒ 判定登录失效」的逻辑，
- *   在**内存 token 已恢复、但某个请求用的是更早的空 token** 时，
- *   会触发 `onUnauthorized` ⇒ **清空 token + 清空自选**。
- *
- * ## 做法
- *
- * 轮询 `api.getAccessToken()`，最多等 `timeoutMs`。
- * ⚠️ 若**本来就没登录**（token 始终为空），最多等 1.5s 就放弃 ⇒ 不拖慢首屏。
- */
-async function waitForToken(timeoutMs = 3000): Promise<string | null> {
-  const start = Date.now();
-  for (;;) {
-    const t = api.getAccessToken();
-    if (t) return t;
-    /** 已经登录（store 里有 logged）却一直没 token ⇒ 说明恢复失败，不再等 */
-    if (!useAppStore.getState().user.logged) return null;
-    if (Date.now() - start > timeoutMs) return null;
-    await new Promise((r) => setTimeout(r, 100));
-  }
 }
 
 /* ------------------------------------------------------------------ *
