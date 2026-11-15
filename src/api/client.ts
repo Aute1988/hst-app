@@ -28,13 +28,28 @@ export class ApiError extends Error {
   readonly requestId?: string;
   /** HTTP 状态码 */
   readonly status?: number;
+  /**
+   * ⚠️ **后端原始文案**（2026-11-16）。
+   *
+   * `message` 是**面向用户**的文案（已把「未登录 / token 失效」这类
+   * 后端内部术语翻译成「请先登录」）⇒ 不能直接拿它去排查问题。
+   * ⇒ 原始文案保留在这里，供日志 / 调试使用。
+   */
+  readonly rawMessage?: string;
 
-  constructor(code: number, message: string, requestId?: string, status?: number) {
+  constructor(
+    code: number,
+    message: string,
+    requestId?: string,
+    status?: number,
+    rawMessage?: string,
+  ) {
     super(message);
     this.name = 'ApiError';
     this.code = code;
     this.requestId = requestId;
     this.status = status;
+    this.rawMessage = rawMessage;
   }
 
   /** 是否「未登录 / token 失效」 */
@@ -440,7 +455,17 @@ export async function request<T>(
         }
       }
     }
-    throw new ApiError(env.code, env.message || '请求失败', env.requestId, res.status);
+    /**
+     * ⚠️ **面向用户的文案**（2026-11-16）。
+     *
+     * 后端 `40100` 的原始 message 是「未登录 / token 失效」——
+     * 这是**后端内部术语**，用户看不懂，而且「token 失效」会让人以为是 App 出 bug。
+     * ⇒ 统一改成「请先登录」，同时把原始文案放进 `rawMessage` 供排查。
+     */
+    const rawMessage = env.message || '';
+    const userMessage =
+      env.code === CODE_UNAUTHORIZED ? '请先登录' : rawMessage || '请求失败';
+    throw new ApiError(env.code, userMessage, env.requestId, res.status, rawMessage);
   }
 
   return (env.data ?? null) as T;
