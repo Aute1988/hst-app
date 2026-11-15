@@ -739,7 +739,19 @@ export function TradeScreen() {
                     onChangeText={setPrice}
                     editable={isLimit}
                     keyboardType="decimal-pad"
-                    placeholder={`以市价成交 · 参考 ${q ? fx(livePrice, q.d) : '-'}`}
+                    /**
+                     * ⚠️ **2026-11-15 用户需求** —— 「以市价成交 · 参考 xxx」这段文字**删除**。
+                     *
+                     * ⚠️ 旧实现的 placeholder 是**恒定**的（不分限价 / 市价）：
+                     *   - 限价单：价格框里若被清空，就冒出「以市价成交 · 参考 -」
+                     *     ⇒ **限价单却提示以市价成交，语义自相矛盾**，会误导用户下错单；
+                     *   - 市价单：价格框不可编辑，placeholder 又在提示「参考价」，
+                     *     而**参考价就在上方行情栏里已经显示了**（`fx(livePrice, q.d)`），
+                     *     属于重复信息。
+                     *
+                     * ⇒ 现在：**placeholder 恒为空**，两种单型都不再出现这段文字。
+                     */
+                    placeholder=""
                     placeholderTextColor={colors.t3}
                     style={[
                       s.fiInput,
