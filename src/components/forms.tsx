@@ -563,20 +563,60 @@ export function Note({ children }: { children: React.ReactNode }) {
  *
  * ⚠️ 默认是**强调色描边**（`--ac`），只有 `.mini.off` 才是灰色 —— 故此处
  *    不再使用「active = 强调色」的旧语义，改为 `off = 灰色`。
+ *
+ * ⭐ **2026-11-16** —— 新增 `solid`：**渐变填充**的小药丸。
+ *
+ * 背景：用户反馈「去认缴的按钮太单调了」⇒ 描边空心按钮在白卡片上视觉权重太弱。
+ *   而「申购」按钮是**渐变填充**的（`.fbtn` → `var(--acg)`）⇒ 用户要求「跟申购一样」。
+ *
+ * ⇒ `solid` 时：底色 = `--acg` 渐变、文字转白、去掉描边，
+ *   但**保留 `.mini` 的尺寸**（`padding:3px 10px / radius:12 / 11.5px`）
+ *   —— 它是**行内**按钮，不能变成 `.fbtn` 那种通栏大按钮。
  */
 export function MiniButton({
   label,
   onPress,
   off = false,
+  solid = false,
   style,
 }: {
   label: string;
   onPress?: () => void;
   /** 灰色弱化态（对应原型 `.mini.off`） */
   off?: boolean;
+  /**
+   * ⭐ **渐变填充**（2026-11-16）—— 强调色渐变底 + 白字，
+   * 与 `.fbtn`（申购按钮）同一套视觉语言，但保留行内小尺寸。
+   */
+  solid?: boolean;
   style?: ViewStyle;
 }) {
   const { colors, fontScale } = useTheme();
+
+  if (solid) {
+    return (
+      <ShiftPressable onPress={onPress} style={[st.miniSolidWrap, style]}>
+        <LinearGradient
+          colors={[colors.ac, colors.ac2]}
+          start={{ x: 0, y: 0 }}
+          end={{ x: 1, y: 0 }}
+          style={[
+            st.miniSolid,
+            {
+              /**
+               * ⚠️ 只用 `boxShadow`（不写 legacy `shadow*`）——
+               *    否则 RNW 会把 legacy shadow 追加成多余的一层。
+               */
+              boxShadow: glowShadowCss(colors.glow, 4, 10),
+            },
+          ]}
+        >
+          <Text style={{ color: '#FFFFFF', fontSize: 11.5 * fontScale }}>{label}</Text>
+        </LinearGradient>
+      </ShiftPressable>
+    );
+  }
+
   return (
     <ShiftPressable
       onPress={onPress}
@@ -1201,6 +1241,27 @@ const st = StyleSheet.create({
     paddingVertical: 3,
     borderRadius: 12,
     borderWidth: 1,
+  },
+
+  /**
+   * ⭐ **2026-11-16** —— `MiniButton` 的**渐变填充**（`solid`）变体。
+   *
+   * ⚠️ `padding` 挂在**外层** `miniSolidWrap` 上，
+   *    内层 `miniSolid` 只负责渐变底 + 圆角 + 文字居中 ——
+   *    否则渐变会盖住 padding，文字贴边。
+   */
+  miniSolidWrap: {
+    paddingHorizontal: 10,
+    paddingVertical: 3,
+    borderRadius: 12,
+  },
+  miniSolid: {
+    paddingHorizontal: 10,
+    paddingVertical: 3,
+    borderRadius: 12,
+    alignItems: 'center',
+    justifyContent: 'center',
+    overflow: 'hidden',
   },
 
   progTrack: {

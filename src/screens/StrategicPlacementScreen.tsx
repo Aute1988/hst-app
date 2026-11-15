@@ -605,9 +605,15 @@ export function StrategicPlacementScreen() {
                        * ⇒ 改用 `.mini` 风格的小药丸（`MiniButton`）——
                        *   与 `AccountCenterScreen` 的「复制 / 设为默认 / 删除」等
                        *   **行内操作按钮**保持完全一致。
+                       *
+                       * ⭐ **2026-11-16 追加需求：「太单调了，填充一下，跟申购一样」**
+                       *   ⇒ 加 `solid`：**强调色渐变填充 + 白字**，
+                       *   与上方「申购」按钮（`.fbtn` → `var(--acg)`）同一套视觉语言，
+                       *   但**保留行内小尺寸**（不变成通栏大按钮）。
                        */
                       <MiniButton
                         label="去认缴"
+                        solid
                         onPress={() => {
                           void payPlacement(s.id as number);
                         }}
@@ -736,6 +742,9 @@ const st = StyleSheet.create({
    *
    * ⇒ 现在改用 `MiniButton`（原型 `.mini`），这里只做**行内布局**微调：
    *   `.mini` 自带 `padding:3px 10px / borderRadius:12 / borderWidth:1`。
+   *
+   * ⭐ **2026-11-16** —— 加 `solid`（渐变填充）后，`MiniButton` 的外层
+   *   `miniSolidWrap` 已自带 padding ⇒ 这里**不再需要**任何尺寸覆盖。
    */
   myPayBtn: { flexGrow: 0, flexShrink: 0, alignSelf: 'center' },
   /** 空态 */
