@@ -19,7 +19,16 @@ import * as api from '../api';
 import type { ApiFaq } from '../api/types';
 import type { RootStackParamList } from '../navigation/routes';
 
-type Nav = NativeStackNavigationProp<RootStackParamList>;
+type Nav = NativeStackNavigationProp<RootStackParamList, 'HelpCenter'>;
+
+/**
+ * ⚠️ **2026-11-15 用户需求** —— 不展示的 FAQ 关键词（问题 + 答案一起不显示）。
+ *
+ * - `新股申购后资金如何冻结` —— 用户明确要求删除该问答。
+ *
+ * ⚠️ 后端 `GET /support/faq` 不动 ⇒ 在前端过滤。
+ */
+const HIDDEN_FAQ_KEYS = ['新股申购后资金如何冻结'];
 
 export function HelpCenterScreen() {
   const navigation = useNavigation<Nav>();
@@ -56,8 +65,16 @@ export function HelpCenterScreen() {
   }, []);
 
   const list = useMemo(() => {
-    // ⚠️ 纯后端（2026-11-12）：不再回退静态 FAQ_ENTRIES
-    const base = remoteFaq;
+    /**
+     * ⚠️ **2026-11-15 用户需求** —— 「新股申购后资金如何冻结」这个问题和答案删除。
+     *
+     * 后端 `GET /support/faq` 目前会返回这一条：
+     *   Q: 新股申购后资金如何冻结？
+     *   A: 仅支持现金认购，认购成功即冻结「每手金额 × 手数」，未中签部分在上市日前全额解冻退回法币钱包。
+     *
+     * ⇒ 前端**过滤掉**，不展示（后端数据不动）。
+     */
+    const base = remoteFaq.filter((f) => !HIDDEN_FAQ_KEYS.some((k) => f.q.includes(k)));
     const kw = keyword.trim().toLowerCase();
     if (!kw) return base;
     return base.filter(
