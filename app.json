@@ -8,11 +8,6 @@
     "scheme": "hst",
     "userInterfaceStyle": "automatic",
     "newArchEnabled": true,
-    "splash": {
-      "image": "./assets/splash.png",
-      "resizeMode": "contain",
-      "backgroundColor": "#FFFFFF"
-    },
     "ios": {
       "supportsTablet": true,
       "bundleIdentifier": "com.huashengtong.app",
@@ -46,7 +41,29 @@
       "bundler": "metro"
     },
     "plugins": [
-      "expo-splash-screen",
+      [
+        "expo-splash-screen",
+        {
+          "backgroundColor": "#FFFFFF",
+          "imageWidth": 150,
+          "resizeMode": "contain",
+          "android": {
+            "backgroundColor": "#FFFFFF",
+            "imageWidth": 150,
+            "mdpi": "./assets/splash-go/mdpi.png",
+            "hdpi": "./assets/splash-go/hdpi.png",
+            "xhdpi": "./assets/splash-go/xhdpi.png",
+            "xxhdpi": "./assets/splash-go/xxhdpi.png",
+            "xxxhdpi": "./assets/splash-go/xxxhdpi.png"
+          },
+          "ios": {
+            "backgroundColor": "#FFFFFF",
+            "image": "./assets/splash-go-ios.png",
+            "imageWidth": 220,
+            "resizeMode": "contain"
+          }
+        }
+      ],
       "expo-screen-orientation",
       "./plugins/withAtts",
       [

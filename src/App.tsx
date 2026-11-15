@@ -2,6 +2,7 @@ import React, { useEffect, useState, useSyncExternalStore } from 'react';
 import { StatusBar } from 'expo-status-bar';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
+import * as ExpoSplashScreen from 'expo-splash-screen';
 import { ThemeProvider, useTheme } from './theme/ThemeContext';
 import { IconSemanticsProvider } from './icons/IconContext';
 import { ToastProvider } from './components/toast';
@@ -198,6 +199,58 @@ function SessionGate({ children }: { children: React.ReactNode }) {
   return <>{children}</>;
 }
 
+/**
+ * ⚠️ **Android 冷启动白屏修复（2026-11-16）**
+ *
+ * `index.ts` 已在全局作用域调用 `SplashScreen.preventAutoHideAsync()`，
+ * 让**原生启动屏一直撑着**直到我们主动隐藏。
+ *
+ * 这里在 **JS 首帧真正画出来之后**才调 `hide()` ⇒
+ * - 原生启动屏（`go.png`）覆盖住「Hermes 加载 + JS 执行」那一秒空白；
+ * - 撤掉原生启动屏的瞬间，RN 的启动页画面已经在屏幕上 ⇒ **无缝衔接，不闪白**。
+ *
+ * ⚠️ 为什么等 **两帧** `requestAnimationFrame`：
+ *   第一帧表示 JS 侧已经产出了视图树，第二帧表示这一批视图已经提交给
+ *   原生渲染管线 ⇒ 此时撤掉原生启动屏，屏幕上必然已有内容，不会露出空窗。
+ *
+ * ⚠️ 为什么不用 `InteractionManager`：
+ *   RN **0.88 已把它从核心移除**（访问会直接抛错：
+ *   "InteractionManager has been removed from react-native core"）。
+ */
+function NativeSplashGate({ children }: { children: React.ReactNode }) {
+  useEffect(() => {
+    let done = false;
+    let raf1 = 0;
+    let raf2 = 0;
+
+    const hide = () => {
+      if (done) return;
+      done = true;
+      // `hide()` 在 Web / Expo Go 下是 no-op，天然安全。
+      ExpoSplashScreen.hide();
+    };
+
+    // ⚠️ 兜底：万一动画帧回调没来，最多 1.2 秒后强制隐藏，
+    //    避免启动屏卡住导致「永远进不去 APP」。
+    const timer = setTimeout(hide, 1200);
+
+    raf1 = requestAnimationFrame(() => {
+      raf2 = requestAnimationFrame(() => {
+        clearTimeout(timer);
+        hide();
+      });
+    });
+
+    return () => {
+      clearTimeout(timer);
+      if (raf1) cancelAnimationFrame(raf1);
+      if (raf2) cancelAnimationFrame(raf2);
+    };
+  }, []);
+
+  return <>{children}</>;
+}
+
 export default function App() {
   const [booted, setBooted] = useState(false);
 
@@ -208,7 +261,13 @@ export default function App() {
           <ThemeProvider>
             <IconSemanticsProvider>
               <StatusBar style="light" />
-              <SplashScreen onFinish={() => setBooted(true)} />
+              {/**
+               * ⚠️ 原生启动屏（go.png）一直压着，直到 `NativeSplashGate`
+               *   确认 JS 首帧已渲染 ⇒ 冷启动那 1 秒不再白屏。
+               */}
+              <NativeSplashGate>
+                <SplashScreen onFinish={() => setBooted(true)} />
+              </NativeSplashGate>
             </IconSemanticsProvider>
           </ThemeProvider>
         </SafeAreaProvider>
