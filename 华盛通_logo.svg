@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+<defs>
+ <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#ff6418"/><stop offset=".28" stop-color="#ff101d"/><stop offset=".72" stop-color="#ed0037"/><stop offset="1" stop-color="#b900b8"/></linearGradient>
+ <linearGradient id="white" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#fff"/><stop offset=".72" stop-color="#fffaff"/><stop offset="1" stop-color="#ffdce9"/></linearGradient>
+ <linearGradient id="gloss" x1="0" y1="0" x2=".8" y2="1"><stop stop-color="#fff" stop-opacity=".25"/><stop offset=".5" stop-color="#fff" stop-opacity="0"/><stop offset="1" stop-color="#65002d" stop-opacity=".1"/></linearGradient>
+</defs>
+<rect x="48" y="48" width="928" height="928" rx="218" fill="url(#bg)"/>
+<rect x="48" y="48" width="928" height="928" rx="218" fill="url(#gloss)"/>
+<path fill="url(#white)" d="M150 640 C145 548 178 446 244 352 C278 304 314 267 350 240 C370 225 385 238 378 260 C363 306 357 347 372 359 C391 375 416 344 444 311 C494 252 541 190 584 177 C615 168 626 190 612 220 C588 270 562 331 575 350 C592 375 621 349 653 318 C710 263 761 215 800 207 C832 201 842 222 824 251 C797 296 770 346 782 365 C798 390 835 365 871 339 C907 314 936 304 951 321 C969 341 936 379 906 414 C880 444 865 476 877 511 C906 592 886 684 835 751 C760 849 621 902 434 902 C346 902 272 887 215 865 C369 866 544 845 671 789 C784 739 846 652 839 566 C832 476 757 407 650 385 C516 357 365 408 258 501 C211 542 176 590 150 640Z"/>
+<path fill="#f20b22" d="M150 640 C211 542 365 408 650 385 C757 407 832 476 839 566 C846 652 784 739 671 789 C544 845 369 866 215 865 C355 858 500 823 603 770 C704 718 759 649 752 579 C745 508 677 456 583 446 C437 430 286 509 150 640Z"/>
+<path fill="url(#white)" d="M205 773 L367 641 L433 701 L523 610 L478 565 L687 510 L631 718 L584 670 L437 817 L369 757 L257 848 Q239 844 205 773Z"/>
+<path fill="url(#white)" d="M247 867 C411 872 600 839 714 776 C793 732 842 666 850 596 C861 680 817 768 728 824 C611 899 414 924 247 867Z"/>
+<path d="M188 628 C275 493 432 402 590 395 C696 390 789 429 838 494" fill="none" stroke="#fff" stroke-opacity=".22" stroke-width="13" stroke-linecap="round"/>
+</svg>
