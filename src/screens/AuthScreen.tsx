@@ -90,8 +90,7 @@ export function AuthScreen() {
   /** ⚠️ **后端接入** —— 提交中 / 发码中状态 */
   const [submitting, setSubmitting] = useState(false);
   const [sending, setSending] = useState(false);
-  /** ⚠️ **后端接入（1111）** —— 领取测试机构码中 */
-  const [pickingOrg, setPickingOrg] = useState(false);
+  /** ⚠️ **2026-11-15** —— 「获取机构码」按钮已删除 ⇒ 不再需要 pickingOrg 状态 */
   const [password, setPassword] = useState('');
   const [confirmPw, setConfirmPw] = useState('');
   const [code, setCode] = useState('');
@@ -335,49 +334,14 @@ export function AuthScreen() {
   };
 
   /**
-   * ⚠️ **后端接入（1111 新增）** —— 领取测试机构码（`GET /auth/org-code/pick`）。
+   * ⚠️ **2026-11-15 用户需求** —— 「机构码那里有个获取，删除。不需要获取机构码了。」
    *
-   * 后端返回 `{ org, list, nextAfterId, unusedTotal }` ⇒ 直接填第一个 `code`。
-   * ⚠️ 该接口**不鉴权** ⇒ 注册前也能调。
+   * ⇒ 注册页的「获取」按钮与 `pickOrgCode()` 一并移除，
+   *   机构码改为**纯手动输入**。
    *
-   * ⚠️⚠️ **2026-11-14 实测缺陷** —— 当前部署（`:89`）上该接口返
-   *   `40300 该接口仅在测试环境开放`（**测试环境本身被误判为生产环境**），
-   *   其它端口（88 / 90 / 8080 / 80）也全部不可用
-   *   ⇒ 注册通道实际已关闭。
-   *
-   * ⇒ 后端放开后本函数**无需改动**即可自动恢复；
-   *   现在给出**可操作的降级提示**（引导手动输入 / 找机构码），
-   *   而不是弹一句无信息量的「获取失败」。
+   * （后端 `GET /auth/org-code/pick` 在当前部署上返 `40300 仅在测试环境开放`，
+   *   本来就不可用；保留代码只会让用户点到一个必然失败的按钮。）
    */
-  const pickOrgCode = async () => {
-    if (pickingOrg) return;
-    setPickingOrg(true);
-    try {
-      const r = await api.auth.pickOrgCodes(0, 1);
-      const code = r?.list?.[0]?.code ?? r?.org;
-      if (code) {
-        setOrg(code.toUpperCase());
-        showToast(`已获取机构码：${code}`);
-      } else {
-        showToast('暂无可用机构码');
-      }
-    } catch (e) {
-      /**
-       * ⭐ **降级提示**（2026-11-14）。
-       *
-       * 后端 `40300 该接口仅在测试环境开放` ⇒ 明确告诉用户**怎么办**，
-       * 而不是只说「获取失败」让用户干瞪眼。
-       */
-      const raw =
-        e instanceof api.ApiError ? e.message : `获取失败：${(e as Error)?.message || String(e)}`;
-      const msg = /仅在测试环境开放|40300/.test(raw)
-        ? '机构码暂不可用（后端未开放测试环境），请手动输入所属机构分配的机构码'
-        : raw;
-      showToast(msg);
-    } finally {
-      setPickingOrg(false);
-    }
-  };
 
   const title = mode === 'register' ? '注册账户' : mode === 'forgot' ? '重置密码' : '邮箱登录';
   const sub =
@@ -501,21 +465,6 @@ export function AuthScreen() {
                   },
                 ]}
               />
-              <ScalePressable
-                onPress={pickOrgCode}
-                disabled={pickingOrg}
-                scale={0.9}
-                hitSlop={8}
-              >
-                <Text
-                  style={{
-                    color: pickingOrg ? colors.t3 : colors.ac,
-                    fontSize: FONT_SIZE.body * fontScale,
-                  }}
-                >
-                  {pickingOrg ? '获取中…' : '获取'}
-                </Text>
-              </ScalePressable>
             </View>
           )}
 

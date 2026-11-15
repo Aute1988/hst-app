@@ -41,7 +41,7 @@ import { useToast } from '../components/toast';
 import { useMarketClock } from '../hooks/useLiveQuotes';
 import { marketStatusText } from '../utils/marketSession';
 import { calcChange } from '../utils/format';
-import { useRemoteWatchlist, useRemoteIndices } from '../hooks/useRemoteData';
+import { useRemoteWatchlist, useRemoteIndices, useRemoteTrends } from '../hooks/useRemoteData';
 import { Palette, Search, Trend, Phone, Gear, 自选空状态 } from '../icons/generated';
 import type { RootStackParamList } from '../navigation/routes';
 import type { MarketKey } from '../types/market';
@@ -338,6 +338,16 @@ export function WatchScreen() {
         (MO[findQuote(a)?.mkt ?? 'CN'] - MO[findQuote(b)?.mkt ?? 'CN']) || inner(a, b),
     );
   }, [visible, sortKey, activeDesc, watchlist]);
+
+  /**
+   * ⭐ **2026-11-15 用户需求** —— 「自选的走势线需要将拉取的数据改至 100 条」。
+   *
+   * ⇒ 走势模式下批量拉 100 根 1 分钟 K 线（`period=min`），
+   *   迷你走势线画真实分时曲线（不再是两点直线）。
+   *
+   * ⚠️ 只在**走势模式打开**时才拉（关闭时不需要，省流量）。
+   */
+  useRemoteTrends(spark ? sortedCodes : [], 'min');
 
   /**
    * 点击排序 —— 对应原型 `sortW(n)`（index.html:1217）

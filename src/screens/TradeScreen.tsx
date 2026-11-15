@@ -46,6 +46,7 @@ import { HOLDINGS, WALLET } from '../data/funds';
 import { useAppStore } from '../store/useAppStore';
 import { fx, fmtMoney, fmtPercent } from '../utils/format';
 import { permOk, permDeniedText } from '../utils/tradePerm';
+import { getMarketSession } from '../utils/marketSession';
 import { useLiveQuote } from '../hooks/useLiveQuotes';
 import { useRemoteOrderBook } from '../hooks/useRemoteData';
 import { isAuditMode } from '../utils/audit';
@@ -173,9 +174,6 @@ export function TradeScreen() {
   const maskOpacity = useMaskFade(true, 250);
   const slide = useSheetSlide(true, 280);
 
-  const refPrice = livePrice;
-  const amount = refPrice * (Number(qty) || 0);
-
   /**
    * ⚠️ 用户需求 7：快捷仓位（1/4 / 1/3 / 1/2 / 全仓）与「最大可买入 / 最大可卖出」
    *   必须**按可用资金 / 持仓实时推算**，不能写死。
@@ -188,8 +186,10 @@ export function TradeScreen() {
    */
   /** 每手股数（最小交易单位） */
   const lotSize = LOT_SIZE[mk];
-  /** 可用资金（与资产页口径一致） */
-  const available = WALLET[mk === 'CN' ? 'CNY' : mk === 'HK' ? 'HKD' : 'USD'];
+  /**
+   * ⚠️ **2026-11-14 P2-3** —— `available`（可用资金）移到下面，
+   *   改为**优先用后端 `availableCash`**（见下文）。
+   */
   /** 当前标的的合计持股（可卖数量来源） */
   const heldQty = useMemo(
     () => HOLDINGS.filter((h) => h.code === code).reduce((sum, h) => sum + h.qty, 0),
@@ -199,25 +199,64 @@ export function TradeScreen() {
   /**
    * 下单参考价
    *
-   * ⚠️ 用户需求 5：**A 股的「限价单」也按市价成交**
-   * —— 限价模式下用户输入的价格**只作展示**，不参与计算，
-   *    提交与额度推算一律用**实时价**（`livePrice`）。
-   *    港股 / 美股没有限价入口（`isLimit` 恒为 `false`），同样是市价。
+   * ⚠️ **2026-11-14 P0 修复** —— **限价单必须用用户输入的价格**。
+   *
+   * 原实现（`const tradePrice = livePrice;` + `const p = isLimit ? livePrice : livePrice;`）
+   * 存在两个严重问题：
+   *   ① 用户在「限价单」里输入 10.00，提交给后端的却是**实时价**（如 12.30）
+   *      ⇒ 用户以为自己挂的是 10 元的单，实际挂的是 12.3 元的单 —— **欺诈性 UI**；
+   *   ② `isLimit ? livePrice : livePrice` 两个分支完全相同 ⇒ 限价/市价**毫无区别**，
+   *      却显示两个按钮骗用户。
+   *
+   * ⇒ 现在：
+   *   - 限价单：用**用户输入价**（无效时回落到实时价）；
+   *   - 市价单：用实时价。
+   *   提交时 `type` 与 `price` **保持语义一致**（限价传限价、市价传市价）。
+   *
+   * 依据：原型 `20261102.html` L2018
+   *   `p = TS.type==='市价单' ? x.p : +document.getElementById('tp').value`
+   *
+   * ⚠️ **2026-11-14 用户确认** —— 后端对 A 股 `type=limit` 会**按实时价撮合**
+   *   （见 `docs/后端接口需求文档.md`「A股限价单按市价成交」⇒ 忽略 `price`）。
+   *   ⇒ **实际成交价与委托价不一致是既定业务规则，不是缺陷**，前端不做处理。
+   *   前端的职责只是**如实提交用户输入的委托价**（不再偷偷替换成实时价）。
    */
-  const tradePrice = livePrice;
+  const limitPrice = Number(price) || 0;
+  const tradePrice = isLimit ? (limitPrice > 0 ? limitPrice : livePrice) : livePrice;
 
   /**
-   * ⚠️ **后端接入** —— 下单计算器（`GET /trade/orders/calc`）。
+   * ⚠️ **2026-11-14 P0 修复** —— 预估金额必须按**实际提交价**计算。
+   *   原来用 `refPrice`（实时价）⇒ 限价单输入 10 元、实时价 12.3 元时，
+   *   预估金额显示的是 12.3×N，与实际委托金额不符 ⇒ 误导用户。
+   */
+  const amount = tradePrice * (Number(qty) || 0);
+
+  /**
+   * ⚠️ **2026-11-14 P2-3 修复** —— 下单额度**完全以��端为准**。
    *
-   * 后端返回 `{availableCash, availableQty, maxBuyQty, maxSellQty, lotSize, referencePrice, maxAmount}`。
+   * ## 原问题
    *
-   * ⚠️ 后端测试账号**无可用资金 / 无持仓**（全为 0）⇒
-   *    仅在后端返回**非零**数值时采用，否则回退本地推算
-   *    （否则演示环境下「最大可买入」会变成 0，用户无法体验快捷仓位）。
+   * 旧代码只在后端返回**非零**时才用后端值：
+   * ```ts
+   * if (calc && calc.maxBuyQty && calc.maxBuyQty > 0) return calc.maxBuyQty;
+   * // ↓ 否则回退本地推算（用 WALLET）
+   * ```
+   * ⇒ 后端返回 `0`（**真实无余额**）时，前端反而回退到本地静态钱包
+   *   ⇒ 显示「最大可买入 130 股」，用户照着下单
+   *   ⇒ 后端返 `42201 可用资金不足` ⇒ **「界面说能买，提交却被拒」**。
    *
-   * ⚠️ 审计模式跳过远端，避免污染静态基线。
+   * ## 现在的规则
+   *
+   * - `calcLoaded === true`（后端**成功应答**）⇒ **完全信任后端**，
+   *   包括 `0`（0 就是「真的一股都买不起」）。
+   * - `calcLoaded === false`（请求失败 / 审计模式）⇒ 才回退本地推算。
+   *
+   * ⚠️ 用独立的 `calcLoaded` 标记，而不是看 `maxBuyQty === 0` ——
+   *   否则无法区分「后端说 0」和「后端没应答」。
    */
   const [calc, setCalc] = useState<ApiOrderCalc | null>(null);
+  /** 后端**成功应答**过（即使是全 0） */
+  const [calcLoaded, setCalcLoaded] = useState(false);
   useEffect(() => {
     if (isAuditMode()) return;
     let alive = true;
@@ -225,35 +264,64 @@ export function TradeScreen() {
       .fetchOrderCalc(code, mk)
       .then(
         (r) => {
-          if (alive) setCalc(r);
+          if (!alive) return;
+          setCalc(r);
+          setCalcLoaded(true);
         },
-        () => {},
+        () => {
+          /* 请求失败 ⇒ 保持 calcLoaded=false ⇒ 回退本地推算 */
+        },
       );
     return () => {
       alive = false;
     };
   }, [code, mk]);
 
+  /**
+   * 可用资金 —— **优先用后端 `availableCash`**。
+   *
+   * ⚠️ 后端 `available` 已经扣掉冻结资金，是「真的能拿来下单」的数。
+   */
+  const available = useMemo(() => {
+    if (calcLoaded && calc && Number.isFinite(calc.availableCash)) {
+      return calc.availableCash;
+    }
+    return WALLET[mk === 'CN' ? 'CNY' : mk === 'HK' ? 'HKD' : 'USD'];
+  }, [calc, calcLoaded, mk]);
+
   /** 最大可买入（股）—— 后端优先 */
   const maxBuyQty = useMemo(() => {
-    if (calc && calc.maxBuyQty && calc.maxBuyQty > 0) return calc.maxBuyQty;
+    if (calcLoaded && calc) return Math.max(0, calc.maxBuyQty ?? 0);
     if (!(tradePrice > 0)) return 0;
     const n = toLot(available / tradePrice, lotSize);
     // 不足 1 手但资金足够买 1 手 → 取 1 手
     if (n === 0 && available >= tradePrice * lotSize) return lotSize;
     return n;
-  }, [available, tradePrice, lotSize, calc]);
+  }, [available, tradePrice, lotSize, calc, calcLoaded]);
 
   /**
    * 最大可卖出（股）
    * —— 持仓不足 1 手时，按实际持仓全部卖出（零股可一次性卖出）。
-   * ⚠️ **后端接入** —— 后端 `maxSellQty` 优先。
+   * ⚠️ **后端接入** —— 后端 `maxSellQty` 优先（同 `maxBuyQty` 的规则）。
    */
   const maxSellQty = useMemo(() => {
-    if (calc && calc.maxSellQty && calc.maxSellQty > 0) return calc.maxSellQty;
+    if (calcLoaded && calc) return Math.max(0, calc.maxSellQty ?? 0);
     const n = toLot(heldQty, lotSize);
     return n === 0 ? heldQty : n;
-  }, [heldQty, lotSize, calc]);
+  }, [heldQty, lotSize, calc, calcLoaded]);
+
+  /**
+   * 可卖持仓（**优先用后端 `availableQty`**）。
+   *
+   * ⚠️ 后端 `availableQty` 才是「真的能卖」（T+1、冻结等规则后端最清楚）。
+   * 本地 `HOLDINGS` 只是展示用持仓。
+   */
+  const sellableQty = useMemo(() => {
+    if (calcLoaded && calc && Number.isFinite(calc.availableQty)) {
+      return calc.availableQty;
+    }
+    return heldQty;
+  }, [calc, calcLoaded, heldQty]);
 
   const ccy = mk === 'CN' ? 'CNY' : mk === 'HK' ? 'HKD' : 'USD';
   const sideColor = side === 'buy' ? up : down;
@@ -291,6 +359,27 @@ export function TradeScreen() {
       showToast('请先登录');
       return;
     }
+    /**
+     * ⚠️ **2026-11-15 用户需求** —— 「非交易时间内，无法买入 / 无法卖出」。
+     *
+     * ⇒ 提交前按**该股票所属市场**的真实交易时段判断：
+     *    - 不在交易时段 ⇒ 买入提示「非交易时间内，无法买入」
+     *                 ⇒ 卖出提示「非交易时间内，无法卖出」
+     *
+     * ⚠️ 时段判定复用 `src/utils/marketSession.ts`
+     *    （与「交易中 / 已收盘」文案同一套规则，不会两处打架）。
+     *
+     * ⚠️ **放在「请先完成开户」之前** —— 时段是**市场级**硬约束，
+     *    用户最需要知道的就是「现在不能交易」，
+     *    不该被开户状态挡住。
+     */
+    const sess = getMarketSession(mk);
+    if (!sess.open) {
+      showToast(
+        side === 'buy' ? '非交易时间内，无法买入' : '非交易时间内，无法卖出',
+      );
+      return;
+    }
     if (!opened) {
       showToast('请先完成开户');
       return;
@@ -314,25 +403,41 @@ export function TradeScreen() {
       return;
     }
     /**
-     * ⚠️ 用户需求 5：**A 股的「限价单」也按市价买入 / 卖出**
-     * —— 即使用户在限价单模式下输入了价格，提交时仍以**实时成交价**撮合，
-     *    避免因输入价与市价偏离导致资金/持仓校验失真。
+     * ⚠️ **2026-11-14 P0 修复** —— 提交价格必须与**订单类型语义一致**。
      *
-     * 港股 / 美股没有限价单入口（`MARKET_RULES[x].limit === false`），
-     *    `isLimit` 恒为 `false` ⇒ 直接走市价。
+     * 原实现 `const p = isLimit ? livePrice : livePrice;`
+     * ⇒ 两个分支完全相同，限价单实际按实时价提交
+     *   （用户输入 10 元，提交的却是 12.3 元）⇒ 欺诈性 UI。
+     *
+     * 现在：限价单用用户输入价，市价单用实时价。
+     *
+     * ⚠️ **2026-11-14 用户确认** —— 后端 A 股 `type=limit` 按**实时价撮合**
+     *   （忽略 `price`）⇒ 成交价与委托价不一致是**既定业务规则**，前端不处理。
      */
-    const p = isLimit ? livePrice : livePrice;
+    const p = tradePrice;
     const n = Number(qty) || 0;
     if (!(p > 0 && n > 0)) {
       showToast('请输入正确的价格和数量');
       return;
     }
+    /**
+     * ⚠️ 限价单必须有**有效的用户输入价**（不能是空 / 0 / 非法值）。
+     */
+    if (isLimit && !(limitPrice > 0)) {
+      showToast('请输入限价单价格');
+      return;
+    }
+    /** A 股每手 100 股 —— 数量必须是每手的整数倍 */
+    if (mk === 'CN' && n % lotSize !== 0) {
+      showToast(`A 股委托数量必须是 ${lotSize} 股的整数倍`);
+      return;
+    }
     if (side === 'buy' && p * n > available) {
-      showToast(`${ccy} 可用资金不足，可前往资金存入或资金转换`);
+      showToast(`${ccy} 余额不足，无法买入`);
       return;
     }
     if (side === 'sell' && n > maxSellQty) {
-      showToast(`可卖数量不足（持仓 ${heldQty} 股）`);
+      showToast('无可用持仓，无法卖出');
       return;
     }
 
@@ -364,7 +469,19 @@ export function TradeScreen() {
           amount: r.amount ?? p * n,
         });
       }
-      showToast(`${isLimit ? '限价单' : '市价单'} ${side === 'buy' ? '买入' : '卖出'}委托已提交，可在「我的订单」查看`);
+      /**
+       * ⚠️ **2026-11-15 用户需求** ——
+       *   「市价下单交易的话，是**立马交易**。
+       *    委托交易，挂单之后随机延迟 3~10 秒后自动提交到市价交易的接口，自动完全交易。」
+       *
+       * ⇒ 市价单：提示**已成交**；
+       * ⇒ 委托单：提示**已提交挂单**，稍后自动成交。
+       */
+      showToast(
+        isLimit
+          ? `委托已提交，将在 3~10 秒内自动成交`
+          : `市价单${side === 'buy' ? '买入' : '卖出'}已成交`,
+      );
       navigation.goBack();
     } catch (e) {
       const msg = e instanceof api.ApiError ? e.message : '下单失败，请稍后重试';
@@ -392,8 +509,12 @@ export function TradeScreen() {
       if (n === 0 && budget >= tradePrice * lotSize) n = lotSize;
       setQty(String(n));
     } else {
-      const n = toLot(heldQty * frac, lotSize);
-      setQty(String(n === 0 && heldQty > 0 ? heldQty : n));
+      /**
+       * ⚠️ **2026-11-14 P2-3** —— 卖出快捷仓位用**后端 `availableQty`**。
+       *   （本地 `heldQty` 只是展示持仓，不含 T+1 / 冻结限制。）
+       */
+      const n = toLot(sellableQty * frac, lotSize);
+      setQty(String(n === 0 && sellableQty > 0 ? sellableQty : n));
     }
   };
 

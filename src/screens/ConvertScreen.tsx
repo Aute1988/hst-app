@@ -29,7 +29,7 @@ import {
   fxRate,
   type ExchangeCurrency,
 } from '../data/funds';
-import { fmtMoney } from '../utils/format';
+import { fmtMoney, toMs } from '../utils/format';
 import { useToast } from '../components/toast';
 import { isAuditMode } from '../utils/audit';
 import * as api from '../api';
@@ -49,11 +49,11 @@ const CUR_OPTIONS: { label: string; value: ExchangeCurrency }[] = [
   { label: 'USD', value: 'USD' },
   { label: 'CNY', value: 'CNY' },
   /**
-   * ⚠️ 用户需求 2：货币兑换支持**兑换成 USDT**
-   * —— 卖出方向不提供 USDT（只能从法币卖出），
-   *   买入方向提供 USDT（可以兑换成 USDT）。
+   * ⚠️ **2026-11-15 用户需求** —— 「资金兑换页面的 USDT 兑换选项删除」。
+   *
+   * ⇒ 兑换页**完全不含 USDT**（转入 / 转出都没有）。
+   *   USDT 仍可在「资金存入」（链上充值）与「资金提取」中使用。
    */
-  { label: 'USDT', value: 'USDT' },
 ];
 
 /**
@@ -246,11 +246,7 @@ export function ConvertScreen() {
                 ⇒ 改为「转出 / 转入」。 */}
             <FieldLabel>转出</FieldLabel>
             <View style={st.chipRow}>
-              {/**
-               * ⚠️ 用户需求 2：转出方向**不含 USDT**
-               *   （USDT 是兑换的转入目标，不能再作为转出源）。
-               */}
-              {CUR_OPTIONS.filter((o) => o.value !== 'USDT').map((o) => (
+              {CUR_OPTIONS.map((o) => (
                 <Chip
                   key={o.value}
                   label={o.label}
@@ -271,7 +267,6 @@ export function ConvertScreen() {
                 ⚠️ **2026-11-14 内测反馈 #3**：「买入」→「转入」。 */}
             <FieldLabel>转入</FieldLabel>
             <View style={st.chipRow}>
-              {/* ⚠️ 用户需求 2：转入方向**包含 USDT** —— 可以兑换成 USDT */}
               {CUR_OPTIONS.map((o) => (
                 <Chip
                   key={o.value}
@@ -368,7 +363,18 @@ export function ConvertScreen() {
                     </Text>
                   </View>
                   <Text style={[st.recTime, { color: colors.t3, fontSize: 11 * fontScale }]}>
-                    {x.createdAt ? new Date(x.createdAt).toLocaleDateString() : ''}
+                    {/**
+                     * ⚠️ **2026-11-14 P1-6 修复** —— 必须先过 `toMs()`。
+                     *
+                     * 后端 `GET /fund/exchanges` 的 `createdAt` 是**秒级**时间戳
+                     *   （或后端缺陷值 `2026000`）⇒ 直接 `new Date(x.createdAt)`
+                     *   会显示 **1970/01/01**。
+                     * ⇒ 现在归一；无效值显示 `--`。
+                     */}
+                    {(() => {
+                      const ms = toMs(x.createdAt);
+                      return ms > 0 ? new Date(ms).toLocaleDateString() : '--';
+                    })()}
                   </Text>
                 </View>
               ))}

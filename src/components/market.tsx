@@ -25,6 +25,7 @@ import { fx, fxOrDash, fmtPercent, direction, sign, calcChange } from '../utils/
 import { useBarHeight, useMarquee, useFlash } from '../hooks/useAnimations';
 import { ScalePressable } from './press';
 import { useLiveQuote, useLivePriceMap, usePriceTick } from '../hooks/useLiveQuotes';
+import { useTrendSeries } from '../hooks/useRemoteData';
 
 /* ------------------------------------------------------------------ *
  * 指数卡 —— 对应原型 `.icard`
@@ -188,6 +189,26 @@ export function StockRow({
   /** 是否在「名称」与「价格」之间显示迷你走势图（原型 `stockRow` 的 watch 模式） */
   showSpark = false,
   /**
+   * ⭐ **是否显示涨跌幅色块**（2026-11-14 用户需求）。
+   *
+   * ## 背景
+   *
+   * 原实现里涨跌幅色块**只在 `mode === 'watch'` 渲染** ⇒
+   * `mode="hot"`（热门A股 / 热门港股 / 热门美股）**三档市场全都没有涨跌幅**。
+   *
+   * ## 现在的规则
+   *
+   * ```
+   * showPct === undefined  → 跟随 mode（watch 显示 / hot 不显示）
+   * showPct === true      → 强制显示（热门列表用）
+   * showPct === false     → 强制隐藏
+   * ```
+   *
+   * ⚠️ **搜索结果行**（`SearchScreen`）保持**不显示** ——
+   *    原型 `组件/功能页/78_搜索.html` 的结果行只有 `.p` + `.add`，没有 `.c` 色块。
+   */
+  showPct,
+  /**
    * ⚠️ **后端接入** —— 远端行情覆盖。
    *
    * 用于搜索结果：后端返回的标的可能不在本地静态行情表里
@@ -207,6 +228,8 @@ export function StockRow({
   mode?: 'watch' | 'hot';
   first?: boolean;
   showSpark?: boolean;
+  /** ⭐ 涨跌幅色块开关（undefined = 跟随 mode） */
+  showPct?: boolean;
   /** 远端行情覆盖（名称 / 最新价 / 昨收 / 小数位 / 市场 / 涨跌额） */
   override?: {
     name: string;
@@ -313,7 +336,26 @@ export function StockRow({
         {fxOrDash(price, q2.d)}
       </Animated.Text>
 
-      {mode === 'watch' ? (
+      {/**
+       * ⭐ **涨跌幅色块**（2026-11-14 用户需求：「热门A股，港股，美股，都没有涨跌幅，需要加上」）。
+       *
+       * ## 原来的 bug
+       *
+       * 条件写死 `mode === 'watch'` ⇒ `mode="hot"`（热门A股 / 热门港股 / 热门美股）
+       * **三档市场全部没有涨跌幅**。
+       *
+       * ## 现在的规则
+       *
+       * ```
+       * showPct === undefined → 跟随 mode（watch 显示 / hot 不显示）
+       * showPct === true     → 强制显示（热门列表传 true）
+       * showPct === false    → 强制隐藏
+       * ```
+       *
+       * ⚠️ **搜索结果行**保持不显示 —— 原型 `组件/功能页/78_搜索.html`
+       *    的结果行只有 `.p` + `.add`，没有 `.c` 色块。
+       */}
+      {(showPct ?? mode === 'watch') ? (
         <Text
           style={[
             st.rowPct,
@@ -801,6 +843,13 @@ export function Sparkline({
   const { up, down } = useTheme();
   const q = findQuote(code);
   const live = useLiveQuote(code);
+  /**
+   * ⭐ **2026-11-15 用户需求** —— 「自选的走势线需要将拉取的数据改至 100 条」。
+   *
+   * 真实 1 分钟 K 线序列（100 根）⇒ 画出真实的分时走势。
+   * 未拉到时降级为「昨收 → 现价」两点直线（保留旧行为，不空白）。
+   */
+  const trend = useTrendSeries(code);
   if (!q) return null;
 
   const change = live.change;
@@ -811,11 +860,37 @@ export function Sparkline({
    *
    * 之前是「基于演示数据生成确定性走势」⇒ 迷你图展示的是**编造的波动**。
    *
-   * ⇒ 现在只画**两个真实数据点**：
+   * ⇒ 有真实 K 线时画真实曲线；
+   *   没有时只画**两个真实数据点**：
    *    左端 = 昨收基准线（`prev`），右端 = 当前价（`p`）。
-   *    方向和幅度都是后端真实行情。
    */
   const prev = q.prev || live.p;
+
+  /* ---------- 有真实走势数据 ⇒ 画折线 ---------- */
+  if (trend.length >= 2) {
+    const mn = Math.min(...trend);
+    const mx = Math.max(...trend);
+    const amp2 = mx - mn || Math.max(Math.abs(mn) * 0.002, 0.0001);
+    const stepX = width / (trend.length - 1);
+    const y = (v: number) => {
+      const ratio = (v - mn) / amp2;
+      return height - 2 - ratio * (height - 4);
+    };
+    const d = trend
+      .map((v, i) => `${i === 0 ? 'M' : 'L'}${(i * stepX).toFixed(1)} ${y(v).toFixed(1)}`)
+      .join(' ');
+    const lastY = y(trend[trend.length - 1]);
+    return (
+      <View style={{ width, height }}>
+        <Svg width={width} height={height}>
+          <Path d={d} stroke={c} strokeWidth={1.5} fill="none" strokeLinejoin="round" />
+          <Circle cx={width} cy={lastY} r={1.8} fill={c} />
+        </Svg>
+      </View>
+    );
+  }
+
+  /* ---------- 无数据 ⇒ 降级为两点直线 ---------- */
   const amp = Math.max(Math.abs(change), prev * 0.002);
   const dir = change >= 0 ? 1 : -1;
   /** 左端：昨收水平（中间线）；右端：当前价水平 */

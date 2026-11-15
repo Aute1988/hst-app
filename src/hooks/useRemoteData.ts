@@ -775,6 +775,116 @@ export function useRemoteKline(
   return { series, loading: done !== key, error };
 }
 
+/* ------------------------------------------------------------------ *
+ * 自选股迷你走势线（批量）
+ * ------------------------------------------------------------------ */
+
+/**
+ * ⭐ **2026-11-15 用户需求** —— 「自选的走势线需要将拉取的数据改至 100 条」。
+ *
+ * ## 背景
+ *
+ * 原型 `spark()` 只画**两个点**（昨收 → 现价）⇒ 迷你图是一条直线，
+ * 完全看不出盘中走势。
+ *
+ * ⇒ 现在改成拉**真实 K 线**（`period=min`，1 分钟线）**100 根**，
+ *   画成真实的分时走势。
+ *
+ * ## 为什么是「批量」而不是每行一个请求
+ *
+ * 自选列表可能几十行 ⇒ 每行一个 `fetchKline` 会打出几十个并发请求。
+ * ⇒ 改成：整页**一次性**批量拉取，结果放进模块级缓存，
+ *   `Sparkline` 按 code 取用。
+ */
+
+/** 每个标的的走势点数（用户需求：100 条） */
+export const TREND_POINTS = 100;
+
+/** 模块级缓存：code → 收盘价序列 */
+const trendCache = new Map<string, number[]>();
+/** 缓存版本号（拉到新数据时递增，触发订阅者重渲染） */
+let trendVersion = 0;
+const trendListeners = new Set<() => void>();
+
+function emitTrend() {
+  trendVersion += 1;
+  trendListeners.forEach((l) => {
+    try {
+      l();
+    } catch {
+      /* 忽略单个订阅者异常 */
+    }
+  });
+}
+
+function subscribeTrend(cb: () => void) {
+  trendListeners.add(cb);
+  return () => {
+    trendListeners.delete(cb);
+  };
+}
+
+function getTrendVersion() {
+  return trendVersion;
+}
+
+/**
+ * 读取某个标的的走势序列（实时订阅缓存变化）。
+ *
+ * @param code 前端纯代码
+ * @returns 收盘价序列（长度 ≤ `TREND_POINTS`），未拉到时为空数组
+ */
+export function useTrendSeries(code: string): number[] {
+  useSyncExternalStore(subscribeTrend, getTrendVersion, getTrendVersion);
+  return trendCache.get(code) ?? EMPTY_TREND;
+}
+
+const EMPTY_TREND: number[] = [];
+
+/**
+ * 批量拉取自选股走势线。
+ *
+ * @param codes 前端纯代码数组
+ * @param period 后端周期（默认 `min` = 1 分钟线）
+ */
+export function useRemoteTrends(
+  codes: string[],
+  period: api.market.KlinePeriod = 'min',
+): void {
+  const codesKey = codes.join(',');
+  const key = `${period}|${codesKey}`;
+
+  useEffect(() => {
+    if (AUDIT) return;
+    const list = codesKey.split(',').filter(Boolean);
+    if (!list.length) return;
+
+    let alive = true;
+    /**
+     * ⚠️ 串行拉取（不是 Promise.all）—— 避免几十个并发请求打爆后端。
+     * 逐个拉、逐个写缓存 ⇒ 前面的行先出图，后面的行陆续补上。
+     */
+    (async () => {
+      for (const code of list) {
+        if (!alive) return;
+        const r = await api.market.fetchKline(code, period, TREND_POINTS).catch(() => null);
+        if (!alive) return;
+        const arr = (r?.list ?? [])
+          .map((k) => Number(k.c))
+          .filter((c) => Number.isFinite(c) && c > 0);
+        if (arr.length) {
+          trendCache.set(code, arr.slice(-TREND_POINTS));
+          emitTrend();
+        }
+      }
+    })();
+
+    return () => {
+      alive = false;
+    };
+  }, [key, codesKey, period]);
+}
+
 /** 盘口档位 */
 export interface BookLevel {
   price: number;
