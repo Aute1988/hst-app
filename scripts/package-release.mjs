@@ -75,15 +75,67 @@ function topEntries({ includeNodeModules }) {
     .map((e) => e.name);
 }
 
+/**
+ * ⚠️ **中文文件名编码（2026-11-15 实测踩坑）**
+ *
+ * Windows 上的 bsdtar 默认用 **本地代码页（GBK/CP936）** 存 zip 条目名，
+ * 并且 **不设置 UTF-8 标志位（bit 0x800）**。
+ * ⇒ 中文文件名在 Linux / macOS / Python 上解压出来全是乱码：
+ *     `PRD-╗¬╩ó═¿H5 (2).md`、`华盛通_logo.svg` → `╗¬╩ó═¿_logo.svg`
+ *    用户看到的现象就是「zip 解压出来文件名全是乱码 / 看起来像损坏」。
+ *
+ * ✅ 修复：给 bsdtar 传 `--options hdrcharset=UTF-8`，
+ *    强制用 UTF-8 存条目名 **并** 正确置上 UTF-8 标志位。
+ */
+const TAR_UTF8_OPTS = ['--options', 'hdrcharset=UTF-8'];
+
 /** 生成 zip */
 function makeZip(name, includeNodeModules) {
   const zip = path.join(OUT, name);
   if (fs.existsSync(zip)) fs.unlinkSync(zip);
   const entries = topEntries({ includeNodeModules });
-  run(tarBin, ['-a', '-c', '-f', zip, ...entries]);
+  run(tarBin, ['-a', '-c', '-f', zip, ...TAR_UTF8_OPTS, ...entries]);
+  verifyZip(zip);
   const mb = (fs.statSync(zip).size / 1024 / 1024).toFixed(2);
   console.log(`  ✓ ${name}  (${mb} MB)`);
   return zip;
+}
+
+/**
+ * ⚠️ **打包后自检**：确认中文条目名的 UTF-8 标志位已置上 —— 否则不能上传。
+ */
+function verifyZip(zip) {
+  const buf = fs.readFileSync(zip);
+  let p = buf.indexOf(Buffer.from([0x50, 0x4b, 0x01, 0x02]));
+  let entries = 0;
+  let utf8Names = 0;
+  let nonAscii = 0;
+  while (p > 0) {
+    const flag = buf.readUInt16LE(p + 8);
+    const nameLen = buf.readUInt16LE(p + 28);
+    const extraLen = buf.readUInt16LE(p + 30);
+    const commentLen = buf.readUInt16LE(p + 32);
+    const name = buf.slice(p + 46, p + 46 + nameLen);
+    entries++;
+    if (nameLen > 0) {
+      const isAscii = name.every((b) => b >= 0x20 && b < 0x7f);
+      if (!isAscii) {
+        nonAscii++;
+        if (flag & 0x800) utf8Names++;
+      }
+    }
+    p += 46 + nameLen + extraLen + commentLen;
+    if (buf.slice(p, p + 4).toString('binary') !== 'PK\x01\x02') break;
+  }
+  const ok = nonAscii === 0 || utf8Names === nonAscii;
+  console.log(
+    `  自检: 条目 ${entries}，非 ASCII 名 ${nonAscii}，带 UTF-8 标志 ${utf8Names} ` +
+      `${ok ? '✓' : '❌ 中文名未标记 UTF-8！'}`,
+  );
+  if (!ok) {
+    console.error('❌ zip 中文文件名编码有问题，中止打包');
+    process.exit(1);
+  }
 }
 
 if (wantFull) {
@@ -108,7 +160,7 @@ if (wantBundle) {
   } else {
     const zip = path.join(OUT, `hst-app-bundle-${STAMP}.zip`);
     if (fs.existsSync(zip)) fs.unlinkSync(zip);
-    run(tarBin, ['-a', '-c', '-f', zip, '-C', dist, '.']);
+    run(tarBin, ['-a', '-c', '-f', zip, ...TAR_UTF8_OPTS, '-C', dist, '.']);
     const mb = (fs.statSync(zip).size / 1024 / 1024).toFixed(2);
     console.log(`  ✓ hst-app-bundle-${STAMP}.zip  (${mb} MB)`);
   }
