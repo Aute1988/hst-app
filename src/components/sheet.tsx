@@ -28,6 +28,7 @@ import { FONT_SIZE } from '../theme/tokens';
 import { glowShadowCss } from '../theme/shadows';
 import { useMaskFade, useSheetSlide } from '../hooks/useAnimations';
 import { useKeyboardHeight } from '../hooks/useKeyboardHeight';
+import { ToastHost } from './toast';
 import { ScalePressable } from './press';
 
 /** 弹层内容（不含遮罩与 Modal） */
@@ -165,6 +166,11 @@ export function Sheet({
             </SheetBody>
           </Animated.View>
         </KeyboardAvoidingView>
+
+        {/* ⭐ 2026-11-15：Toast 渲染在 Modal 内部、且是**最后一个子节点** ——
+            1) Android Dialog / iOS presented VC 是独立窗口 ⇒ Modal 外的 Toast 会被遮住；
+            2) RN 里后渲染的兄弟节点在上层 ⇒ 放最后才能盖住遮罩和弹层。 */}
+        <ToastHost modal />
       </View>
     </Modal>
   );

@@ -39,7 +39,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useNavigation, useRoute, RouteProp } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { useTheme } from '../theme/ThemeContext';
-import { useToast } from '../components/toast';
+import { useToast, ToastHost } from '../components/toast';
 import { StockPickerSheet } from '../components/StockPickerSheet';
 import { ALL_QUOTES, MARKET_RULES, findQuote } from '../data/quotes';
 import { HOLDINGS, WALLET } from '../data/funds';
@@ -961,6 +961,13 @@ export function TradeScreen() {
           </Animated.View>
         </KeyboardAvoidingView>
 
+        {/* ⭐ 2026-11-15：Toast 渲染在 Modal 内部 ——
+            1) Android Dialog / iOS presented VC 是独立窗口 ⇒ Modal 外的 Toast 会被遮住；
+            2) RN 里后渲染的兄弟节点在上层 ⇒ 放最后才能盖住遮罩和买卖面板。
+            ⚠️ 放在「选择股票弹层」**之前** —— 嵌套 Modal 打开时，
+               由嵌套 Modal 内的 ToastHost 接管（栈顶独占），避免重影。 */}
+        <ToastHost modal />
+
         {/* 选择股票弹层 */}
         <Modal
           visible={pickerVisible}
@@ -988,6 +995,9 @@ export function TradeScreen() {
                 }}
               />
             </KeyboardAvoidingView>
+
+            {/* ⭐ 2026-11-15：嵌套 Modal 的 ToastHost 在**最后** ⇒ 层级最高 */}
+            <ToastHost modal />
           </View>
         </Modal>
       </View>

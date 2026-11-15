@@ -456,8 +456,12 @@ export function MeScreen() {
            *   —— 不再传 `onPress`，`Carousel` 会渲染成静态 `View`（不可按压、无跳页）。
            *   同时 `CarouselItem.image` 支持**后台自行上传图片**
            *   （配置了图片地址就用图片铺底，未配置则保持渐变背景）。
+           *
+           * ⚠️ **2026-11-15 用户需求** —— 轮播图**高度写死 138**（宽度不变，仍由
+           *   `inset` + 屏宽决定）。运营位上传的是 7680×2383 的横幅图，
+           *   112 太扁会裁掉上下内容 ⇒ 放大到 138 让画面更完整。
            */}
-          <Carousel inset={16} items={carouselItems} />
+          <Carousel inset={16} height={138} items={carouselItems} />
         </HeaderBackground>
 
         {/* ---------------- 功能宫格 ---------------- */}

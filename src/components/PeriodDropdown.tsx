@@ -28,6 +28,7 @@ import { View, Text, Pressable, Modal, StyleSheet } from 'react-native';
 import { useTheme } from '../theme/ThemeContext';
 import { elevatedShadowCss } from '../theme/shadows';
 import { ScalePressable } from './press';
+import { ToastHost } from './toast';
 
 /** 下拉项 */
 export interface DropdownOption {
@@ -273,6 +274,11 @@ export function PeriodDropdown({
           >
             {menu}
           </View>
+
+          {/* ⭐ 2026-11-15：Toast 渲染在 Modal 内部、且是**最后一个子节点** ——
+              1) Android Dialog / iOS presented VC 是独立窗口 ⇒ Modal 外的 Toast 会被遮住；
+              2) RN 里后渲染的兄弟节点在上层 ⇒ 放最后才能盖住遮罩和菜单。 */}
+          <ToastHost modal />
         </Pressable>
       </Modal>
     </>

@@ -35,6 +35,7 @@ import {
 import { useToggleKnob } from '../hooks/useAnimations';
 import { ScalePressable, ShiftPressable } from './press';
 import { 显示密码, 隐藏密码 } from '../icons/generated';
+import { ToastHost } from './toast';
 
 /**
  * 与透明色混合（近似 `color-mix(in srgb, c N%, transparent)`）
@@ -141,6 +142,11 @@ export function SelectField<T extends string>({
               );
             })}
           </Pressable>
+
+          {/* ⭐ 2026-11-15：Toast 渲染在 Modal 内部、且是**最后一个子节点** ——
+              1) Android Dialog / iOS presented VC 是独立窗口 ⇒ Modal 外的 Toast 会被遮住；
+              2) RN 里后渲染的兄弟节点在上层 ⇒ 放最后才能盖住遮罩和选项框。 */}
+          <ToastHost modal />
         </Pressable>
       </Modal>
     </>

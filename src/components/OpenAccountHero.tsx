@@ -21,6 +21,7 @@ import Svg, { Defs, LinearGradient, RadialGradient, Stop, Path } from 'react-nat
 import { useTheme } from '../theme/ThemeContext';
 import { ScalePressable } from './press';
 import { useSheetSlide, useMaskFade, useOaEnter, useOaFloat, useOaDrift } from '../hooks/useAnimations';
+import { ToastHost } from './toast';
 
 const SCENE = require('../../assets/oa-scene.png');
 const ARROW = require('../../assets/oa-arrow.png');
@@ -450,6 +451,11 @@ function AdvisorSheet({
             </Pressable>
           </View>
         </Animated.View>
+
+        {/* ⭐ 2026-11-15：Toast 渲染在 Modal 内部、且是**最后一个子节点** ——
+            1) Android Dialog / iOS presented VC 是独立窗口 ⇒ Modal 外的 Toast 会被遮住；
+            2) RN 里后渲染的兄弟节点在上层 ⇒ 放最后才能盖住遮罩和弹层。 */}
+        <ToastHost modal />
       </View>
     </Modal>
   );
