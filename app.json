@@ -67,7 +67,7 @@
                 "enableProguardInReleaseBuilds": true,
                 "enableShrinkResourcesInReleaseBuilds": true,
                 "usesCleartextTraffic": true,
-                "extraProguardRules": "-keep class com.swmansion.reanimated.** { *; }\n-keep class com.facebook.react.turbomodule.** { *; }"
+                "extraProguardRules": "-keep class com.swmansion.reanimated.** { *; }\n-keep class com.facebook.react.turbomodule.** { *; }\n-keep class com.facebook.react.uimanager.** { *; }\n-keep class com.webview.** { *; }\n-keep class com.facebook.react.webview.** { *; }"
               },
               "ios": {
                 "deploymentTarget": "16.4"
