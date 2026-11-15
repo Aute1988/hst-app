@@ -31,6 +31,7 @@
 import { getAccessToken } from './client';
 import { API_BASE } from './config';
 import { toBack } from './codeAdapter';
+import { toUserMessage } from './userMessage';
 
 /** Socket 服务端口（后端默认，`1111.html` Socket 卡片标注 `ws://host:2348/api`） */
 const SOCKET_PORT = 2348;
@@ -341,9 +342,16 @@ function openSocket(): void {
           message?: string;
           data?: unknown;
         };
+        /**
+         * ⚠️ **面向用户的文案**（2026-11-16）。
+         *
+         * Socket RPC 响应体与 HTTP 同构（`{ code, message, data }`），
+         * 后端也会返回「未登录 / token 失效」这类内部术语 ⇒ 走同一套翻译规则。
+         */
+        const rawMessage = body?.message ?? '';
         p.resolve({
           code: body?.code ?? 0,
-          message: body?.message ?? '',
+          message: toUserMessage(body?.code ?? 0, rawMessage, ''),
           data: (body?.data ?? null) as unknown,
         });
         return;

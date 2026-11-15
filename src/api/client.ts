@@ -19,6 +19,7 @@ import {
 } from './config';
 import { USE_LEGACY_FETCH } from './env';
 import { xhrFetch } from './xhrFetch';
+import { toUserMessage, toUserServerError } from './userMessage';
 
 /** 业务异常 */
 export class ApiError extends Error {
@@ -398,16 +399,16 @@ export async function request<T>(
      * 实测会走到这里的接口：`POST /fund/exchanges`（`update_time` 截断）、
      * `POST /ipo/subscribe`（同一根因）。
      *
-     * ⇒ 这里从 HTML 里**抽取可读信息**：
-     *   ① 优先抓 SQL 错误信息（`SQLSTATE[...]`）；
-     *   ② 其次抓异常类名 + 消息（`[think\db\exception\PDOException]`）；
-     *   ③ 都没有 ⇒ 给出「服务暂时不可用」的兜底文案。
+     * ⇒ 从 HTML 里抽出原始错误（供排查），但**给用户的只是一句通用文案**
+     *   —— PHP 堆栈 / SQLSTATE 是开发者信息，不该出现在手机上。
      */
+    const rawServerError = extractServerError(text) || `服务暂时不可用（HTTP ${res.status}）`;
     throw new ApiError(
       -1,
-      extractServerError(text) || `服务暂时不可用（HTTP ${res.status}）`,
+      toUserServerError(),
       undefined,
       res.status,
+      rawServerError,
     );
   }
 
@@ -460,11 +461,10 @@ export async function request<T>(
      *
      * 后端 `40100` 的原始 message 是「未登录 / token 失效」——
      * 这是**后端内部术语**，用户看不懂，而且「token 失效」会让人以为是 App 出 bug。
-     * ⇒ 统一改成「请先登录」，同时把原始文案放进 `rawMessage` 供排查。
+     * ⇒ 统一翻译（`toUserMessage`），同时把原始文案放进 `rawMessage` 供排查。
      */
     const rawMessage = env.message || '';
-    const userMessage =
-      env.code === CODE_UNAUTHORIZED ? '请先登录' : rawMessage || '请求失败';
+    const userMessage = toUserMessage(env.code, rawMessage, '请求失败');
     throw new ApiError(env.code, userMessage, env.requestId, res.status, rawMessage);
   }
 
