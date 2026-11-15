@@ -197,6 +197,18 @@ export function OpenAccountScreen() {
     return Math.min(account.openStep ?? 0, 3);
   });
 
+  /**
+   * ⚠️ **2026-11-14** —— 实名认证**审核中**标志。
+   *
+   * 后端 `POST /account/identity` 在审核中会返
+   *   `40302 实名认证资料审核中，请勿重复提交`。
+   *
+   * ⇒ 审核中时**只展示状态，不提供提交入口**（避免用户反复提交被后端拒绝）。
+   */
+  const identityPending =
+    account.auditStatus === 'pending' ||
+    (!!account.identitySubmitted && account.auditStatus !== 'rejected' && account.auditStatus !== 'approved');
+
   /* ---------------- 步骤 1：实名认证 ---------------- */
   /**
    * ⚠️ 用户需求 7：**不再默认填写「张三」** —— 真实姓名必须由用户自己输入。
@@ -205,7 +217,14 @@ export function OpenAccountScreen() {
   const [realName, setRealName] = useState(account.realName ?? '');
   const [idCard, setIdCard] = useState(account.idCard ?? '');
   const [accountType, setAccountType] = useState<'cn' | 'hk' | 'us'>(
-    account.accountType ?? 'cn',
+    /**
+     * ⚠️ **2026-11-14** —— 后端默认 `accountType` 是 **`'comprehensive'`**
+     *   （`AccountOpen::of()` 建记录时写死），而「开户市场」下拉只有
+     *   `cn` / `hk` / `us` 三个选项 ⇒ 直接透传会显示成 `comprehensive`。
+     *
+     * ⇒ 归一化：只有 `hk` / `us` 保留，其余回落 `cn`。
+     */
+    account.accountType === 'hk' || account.accountType === 'us' ? account.accountType : 'cn',
   );
   const [idFront, setIdFront] = useState(account.idFront ?? false);
   const [idBack, setIdBack] = useState(account.idBack ?? false);
@@ -234,8 +253,11 @@ export function OpenAccountScreen() {
   /**
    * ⚠️ 用户需求 1：开户流程需要设置**资金密码**
    * —— 提现时需要输入；设置页可修改。
+   *
+   * ⚠️ **2026-11-14 P0 安全修复** —— 本地**不再保存**资金密码
+   *   （原 `account.fundPassword` 是明文落盘）⇒ 这里一律从空开始。
    */
-  const [fundPassword, setFundPassword] = useState(account.fundPassword ?? '');
+  const [fundPassword, setFundPassword] = useState('');
   const [fundPassword2, setFundPassword2] = useState('');
   /** 资金密码规则：6 位纯数字（与银行/券商资金密码一致） */
   const fundPwValid = /^\d{6}$/.test(fundPassword);
@@ -457,8 +479,8 @@ export function OpenAccountScreen() {
           accountType,
           accountNo,
           riskAnswers,
-          /** 用户需求 1：资金密码在开户流程中设置 */
-          fundPassword,
+          /** ⚠️ **2026-11-14 P0** —— 只记「已设置」标志，不落明文密码 */
+          hasFundPassword: true,
         });
         setCountdown(3);
         setStep(3);
@@ -537,15 +559,42 @@ export function OpenAccountScreen() {
         {/* ---------------- 步骤 1 ---------------- */}
         {step === 0 && (
           <>
+            {/* ⚠️ **2026-11-14** —— 实名**审核中** ⇒ 明确告知，禁止重复提交 */}
+            {identityPending ? (
+              <>
+                <Note>
+                  您的实名认证资料已提交，正在审核中（审核通过后即可继续绑定银行卡）。
+                  审核期间请勿重复提交，如有疑问请联系客服。
+                </Note>
+                <View style={[st.card, { backgroundColor: colors.card }]}>
+                  <FormRow label="真实姓名">
+                    <Text style={{ color: colors.t1, fontSize: FONT_SIZE.bodyLg * fontScale }}>
+                      {realName || '--'}
+                    </Text>
+                  </FormRow>
+                  <FormRow label={cfg.number}>
+                    <Text style={{ color: colors.t1, fontSize: FONT_SIZE.bodyLg * fontScale }}>
+                      {idCard || '--'}
+                    </Text>
+                  </FormRow>
+                  <FormRow label="审核状态">
+                    <Text style={{ color: colors.t3, fontSize: FONT_SIZE.bodyLg * fontScale }}>
+                      审核中
+                    </Text>
+                  </FormRow>
+                </View>
+              </>
+            ) : (
+              <>
             {/**
              * ⚠️ 用户需求 9：实名认证按**所开通的市场**选择对应证件。
              *
-             * 原型依据（`20261102.html` L1935）：
-             *   `<div class="fnote">请按所开通的市场选择对应证件。证件须为本人持有且在有效期内；
-             *     当前页面为前端演示，提交后不会连接真实监管或券商核验系统。</div>`
+             * ⚠️ **2026-11-15 用户需求** —— 删除「当前页面为前端演示，
+             *   提交后不会连接真实监管或券商核验系统。」这句演示痕迹。
+             *   （原型 `20261102.html` L1935 有这句，但线上不该暴露。）
              */}
             <Note>
-              请按所开通的市场选择对应证件。证件须为本人持有且在有效期内；当前页面为前端演示，提交后不会连接真实监管或券商核验系统。
+              请按所开通的市场选择对应证件。证件须为本人持有且在有效期内。
             </Note>
 
             <View style={[st.card, { backgroundColor: colors.card }]}>
@@ -669,6 +718,8 @@ export function OpenAccountScreen() {
              * —— 原型里的 `<i class="mini off" id="faceBtn">◷ 开始识别</i>` 整块移除，
              *    开户流程不再需要人脸识别（`facePassed` 也不参与校验）。
              */}
+              </>
+            )}
           </>
         )}
 
@@ -915,6 +966,22 @@ export function OpenAccountScreen() {
 
       {/* 底部按钮 */}
       {step < 3 ? (
+        /**
+         * ⚠️ **2026-11-14** —— 实名审核中 ⇒ **不显示提交按钮**（改用提示文案），
+         *   避免用户反复提交被后端 `40302` 拒绝。
+         */
+        identityPending && step === 0 ? (
+          <View
+            style={[
+              st.footer,
+              { backgroundColor: colors.card, borderTopColor: colors.line, paddingBottom: insets.bottom },
+            ]}
+          >
+            <View style={[st.primaryBtn, st.primaryBtnWrap, { opacity: 0.6 }]}>
+              <Text style={[st.primaryText, { color: colors.card }]}>实名认证审核中</Text>
+            </View>
+          </View>
+        ) : (
         <View
           style={[
             st.footer,
@@ -950,6 +1017,7 @@ export function OpenAccountScreen() {
             </AccentGradient>
           </ScalePressable>
         </View>
+        )
       ) : (
         <View
           style={[

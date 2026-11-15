@@ -29,7 +29,18 @@
  *    后端没有 ⇒ 页面显示 `--`（诚实空状态）。
  */
 import { QUOTES, ALL_QUOTES } from '../data/quotes';
-import { WALLET, WALLET_USDT, HOLDINGS, FXR, bumpFundsVersion } from '../data/funds';
+import {
+  WALLET,
+  WALLET_USDT,
+  WALLET_FROZEN,
+  WALLET_PENDING_SETTLE,
+  WALLET_SETTLE_AT,
+  SETTLE_RULES,
+  HOLDINGS,
+  HOLDING_LOCKS,
+  FXR,
+  bumpFundsVersion,
+} from '../data/funds';
 import {
   registerBackendQuote,
   hasBackendCodes,
@@ -204,12 +215,32 @@ export function applyRemoteWallet(wallets: {
   total: number;
   available: number;
   frozen: number;
+  /** ⭐ v2.8：T+1 在途资金（已卖出未交收） */
+  pendingSettle?: number;
+  /** ⭐ v2.8：在途交收时间（毫秒时间戳） */
+  settleAt?: number | null;
+  /** ⭐ v2.8：在途笔数 */
+  settleCount?: number;
 }[]): void {
   /** 先全部归零 —— 后端少返回某个币种时，前端不能残留上一次的旧值 */
   WALLET.CNY = 0;
   WALLET.HKD = 0;
   WALLET.USD = 0;
   WALLET_USDT.v = 0;
+  /**
+   * ⚠️ **2026-11-14 P2-2** —— 冻结金额也要归零并回填
+   *   （「可取资金 = 可用 − 冻结」，见 `walletWithdrawable()`）。
+   */
+  WALLET_FROZEN.CNY = 0;
+  WALLET_FROZEN.HKD = 0;
+  WALLET_FROZEN.USD = 0;
+  /** ⭐ v2.8：在途交收金额 / 时间也要归零 */
+  WALLET_PENDING_SETTLE.CNY = 0;
+  WALLET_PENDING_SETTLE.HKD = 0;
+  WALLET_PENDING_SETTLE.USD = 0;
+  WALLET_SETTLE_AT.CNY = 0;
+  WALLET_SETTLE_AT.HKD = 0;
+  WALLET_SETTLE_AT.USD = 0;
 
   for (const w of wallets) {
     const cur = String(w.currency ?? '').toUpperCase();
@@ -220,10 +251,39 @@ export function applyRemoteWallet(wallets: {
     }
     if (cur !== 'CNY' && cur !== 'HKD' && cur !== 'USD') continue;
     WALLET[cur] = avail;
+    /** ⚠️ 后端 `frozen` = 挂单冻结的资金 */
+    WALLET_FROZEN[cur] = Number.isFinite(w.frozen) ? w.frozen : 0;
+    /** ⭐ v2.8：T+1 在途资金 */
+    WALLET_PENDING_SETTLE[cur] = Number.isFinite(w.pendingSettle)
+      ? (w.pendingSettle as number)
+      : 0;
+    /** ⭐ v2.8：在途交收时间 */
+    WALLET_SETTLE_AT[cur] = Number.isFinite(w.settleAt) ? (w.settleAt as number) : 0;
   }
   /**
    * ⚠️ **资金版本号** —— 通知订阅页面重算（钱包 / 持仓 / 汇率）。
    */
+  bumpFundsVersion();
+}
+
+/**
+ * ⭐ **v2.8** —— 写入 T+1 交收规则（`GET /fund/settle` 的 `rules`）。
+ *
+ * 实测：
+ * ```json
+ * { "CN": { "posDays": 1, "fundDays": 1 },
+ *   "HK": { "posDays": 0, "fundDays": 2 },
+ *   "US": { "posDays": 0, "fundDays": 1 } }
+ * ```
+ */
+export function applySettleRules(
+  rules: Record<string, { posDays: number; fundDays: number }>,
+): void {
+  for (const k of Object.keys(SETTLE_RULES)) delete SETTLE_RULES[k];
+  for (const [k, v] of Object.entries(rules ?? {})) {
+    if (!v) continue;
+    SETTLE_RULES[k] = { posDays: v.posDays ?? 0, fundDays: v.fundDays ?? 0 };
+  }
   bumpFundsVersion();
 }
 
@@ -241,6 +301,12 @@ export function applyRemotePositions(
     qty: number;
     cost: number;
     price: number;
+    /** ⭐ v2.8：T+1 锁定股数 */
+    lockedQty?: number;
+    /** ⭐ v2.8：解锁时间（毫秒时间戳） */
+    unlockAt?: number | null;
+    /** ⭐ v2.8：解锁日期（`YYYY-MM-DD`） */
+    unlockDate?: string | null;
   }[],
 ): void {
   /**
@@ -251,6 +317,8 @@ export function applyRemotePositions(
    * ⇒ 现在以**后端为准**：空就是空。
    */
   HOLDINGS.length = 0;
+  /** ⭐ v2.8：T+1 锁定信息也要重置 */
+  for (const k of Object.keys(HOLDING_LOCKS)) delete HOLDING_LOCKS[k];
   for (const p of positions) {
     const cost = p.cost || p.price || 0;
     HOLDINGS.push({
@@ -260,6 +328,14 @@ export function applyRemotePositions(
       qty: p.qty,
       cost,
     });
+    /** ⭐ v2.8：记录 T+1 锁定信息（有才记） */
+    if (p.lockedQty && p.lockedQty > 0) {
+      HOLDING_LOCKS[p.code] = {
+        lockedQty: p.lockedQty,
+        unlockAt: p.unlockAt ?? null,
+        unlockDate: p.unlockDate ?? null,
+      };
+    }
   }
   bumpFundsVersion();
 }

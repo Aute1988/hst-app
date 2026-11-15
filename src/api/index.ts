@@ -70,7 +70,7 @@ export * as user from './user';
 export * as content from './content';
 export * as files from './files';
 export * as margin from './margin';
-export * as auction from './auction';
+export * as limitUp from './limitUp';
 export * as socket from './socket';
 
 // —— 类型 ——

@@ -25,7 +25,7 @@ import { Note, SegRow } from '../components/forms';
 import { ScalePressable } from '../components/press';
 import { useChevron, useCollapseAuto } from '../hooks/useAnimations';
 import { FEE_RATE_NOTE, hms, mdSlash, type FeeItem } from '../data/funds';
-import { fmtMoney } from '../utils/format';
+import { fmtMoney, toMs } from '../utils/format';
 import { isAuditMode } from '../utils/audit';
 import * as api from '../api';
 import type { ApiFeeGroups } from '../api/types';
@@ -150,7 +150,17 @@ export function FeeDetailScreen() {
     const td = new Date().toDateString();
     records.forEach((r) => {
       total += r.total;
-      if (new Date(r.ts).toDateString() === td) today += r.total;
+      /**
+       * ⚠️ **2026-11-14 P1-6 修复** —— 必须先过 `toMs()`。
+       *
+       * 后端 `GET /fund/fees` 的 `ts` 可能是**秒级**时间戳或**年份×1000**
+       *   （如 `2026000`）⇒ 直接 `new Date(r.ts)` 会得到 1970 年
+       *   ⇒ 「当日费用」恒为 0。
+       *
+       * ⇒ 现在用 `toMs()` 归一；无效值直接跳过（不计入当日）。
+       */
+      const ms = toMs(r.ts);
+      if (ms > 0 && new Date(ms).toDateString() === td) today += r.total;
       amt += r.amt;
     });
     return { total, today, amt, count: records.length };

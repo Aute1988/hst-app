@@ -38,12 +38,16 @@ import { ActionGrid, HeroCard } from '../components/hero';
 import { ScalePressable } from '../components/press';
 import {
   HOLDINGS,
+  HOLDING_LOCKS,
   holdingRate,
   walletTotal,
+  WALLET_PENDING_SETTLE,
+  WALLET_SETTLE_AT,
+  settleRuleText,
   type Currency,
 } from '../data/funds';
 import { ALL_QUOTES } from '../data/quotes';
-import { useRemoteFunds } from '../hooks/useRemoteData';
+import { useRemoteFunds, useFundsVersion } from '../hooks/useRemoteData';
 import { useQuotesVersion } from '../hooks/useLiveQuotes';
 import { fmtMoney } from '../utils/format';
 import type { RootStackParamList } from '../navigation/routes';
@@ -87,6 +91,13 @@ export function MyFundsScreen() {
    */
   const quotesVersion = useQuotesVersion();
 
+  /**
+   * ⚠️ **资金版本号** —— `applyRemoteWallet()` / `applyRemotePositions()` 原地改写
+   * `WALLET_PENDING_SETTLE` / `HOLDING_LOCKS` / `HOLDINGS`，
+   * 但 memo 依赖里没有它 ⇒ 后端资金到达后不会重算。
+   */
+  const fundsVersion = useFundsVersion();
+
   const rows = useMemo(
     () =>
       HOLDINGS.map((h) => {
@@ -96,12 +107,32 @@ export function MyFundsScreen() {
         const pl = ((q?.p ?? h.cost) - h.cost) * h.qty * rate;
         return { h, q, rate, mv, pl };
       }),
-    [cur, quotesVersion],
+    [cur, quotesVersion, fundsVersion],
   );
 
   const mv = rows.reduce((s, r) => s + r.mv, 0);
   const pl = rows.reduce((s, r) => s + r.pl, 0);
   const cash = walletTotal(cur);
+
+  /**
+   * ⭐ **v2.8** —— T+1 在途交收（已卖出但**尚未交收**的资金）。
+   *
+   * ⚠️ 后端 `wallets[].pendingSettle` 的钱**既不在「可用」也不在「可取」**里
+   *   ⇒ 不显示的话用户会以为钱「凭空消失」了。
+   *
+   * 💡 **改动最小的做法** —— 不新建页面，直接挂在资产卡下面一行。
+   */
+  const pendingSettle = WALLET_PENDING_SETTLE[cur] ?? 0;
+  const settleAt = WALLET_SETTLE_AT[cur] ?? 0;
+  const settleRule = settleRuleText(cur);
+
+  /**
+   * ⭐ **v2.8** —— 取某标的的 T+1 锁定信息。
+   */
+  const lockOf = (code: string) => {
+    const l = HOLDING_LOCKS[code];
+    return l && l.lockedQty > 0 ? l : undefined;
+  };
 
   /** 快捷按钮（原型 `.fact` 四宫格） */
   const actions = [
@@ -151,7 +182,63 @@ export function MyFundsScreen() {
               color: colors.heroIsLight ? 'rgba(0,0,0,0.14)' : 'rgba(255,255,255,0.55)',
             },
           ]}
-        />
+        >
+          {/* ⭐ **v2.8** —— T+1 在途交收行 */}
+          {pendingSettle > 0 ? (
+            <View
+              style={{
+                flexDirection: 'row',
+                alignItems: 'flex-start',
+                marginTop: 12,
+                paddingTop: 12,
+                borderTopWidth: 1,
+                borderTopColor: colors.heroIsLight ? '#F1F3F7' : 'rgba(255,255,255,0.16)',
+              }}
+            >
+              <View style={{ flex: 1 }}>
+                <Text
+                  style={{
+                    color: colors.heroIsLight ? colors.t3 : 'rgba(255,255,255,0.7)',
+                    fontSize: 11 * fontScale,
+                    marginBottom: 2,
+                  }}
+                >
+                  T+1 在途交收
+                </Text>
+                <Text
+                  style={{
+                    color: colors.heroIsLight ? colors.t1 : '#FFFFFF',
+                    fontSize: 13.5 * fontScale,
+                    fontWeight: '600',
+                    fontVariant: ['tabular-nums'],
+                    letterSpacing: 0.2,
+                  }}
+                >
+                  {fmtMoney(pendingSettle)}
+                  {settleAt ? (
+                    <Text
+                      style={{
+                        color: colors.heroIsLight ? colors.t3 : 'rgba(255,255,255,0.7)',
+                        fontSize: 10.5 * fontScale,
+                        fontWeight: '400',
+                      }}
+                    >
+                      {'  '}
+                      {new Date(settleAt).toLocaleString('zh-CN', {
+                        month: '2-digit',
+                        day: '2-digit',
+                        hour: '2-digit',
+                        minute: '2-digit',
+                      })}
+                      {' 交收'}
+                      {settleRule ? `（${settleRule}）` : ''}
+                    </Text>
+                  ) : null}
+                </Text>
+              </View>
+            </View>
+          ) : null}
+        </HeroCard>
 
         {/* 原型 `<div class="fact">` */}
         <ActionGrid
@@ -190,17 +277,37 @@ export function MyFundsScreen() {
             >
               {/* 第一列：`${Q[k].name}<small>${n}股</small>` */}
               <View style={[st.tblCell, { flex: COLS[0] }]}>
-                <Text
-                  numberOfLines={1}
-                  style={[st.tblName, { color: colors.t1, fontSize: 12.5 * fontScale, lineHeight: 19 }]}
-                >
-                  {q?.name ?? h.name}
-                </Text>
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
+                  <Text
+                    numberOfLines={1}
+                    style={[st.tblName, { color: colors.t1, fontSize: 12.5 * fontScale, lineHeight: 19 }]}
+                  >
+                    {q?.name ?? h.name}
+                  </Text>
+                  {/**
+                   * ⭐ **v2.8** —— T+1 锁定标签（A股当日买入不可卖）。
+                   */}
+                  {lockOf(h.code) ? (
+                    <View
+                      style={{
+                        paddingHorizontal: 4,
+                        paddingVertical: 1,
+                        borderRadius: 3,
+                        backgroundColor: 'rgba(240,160,32,0.16)',
+                      }}
+                    >
+                      <Text style={{ color: '#E09020', fontSize: 9.5 * fontScale }}>
+                        T+1{lockOf(h.code)?.unlockDate ? ` ${lockOf(h.code)!.unlockDate!.slice(5)}` : ''}
+                      </Text>
+                    </View>
+                  ) : null}
+                </View>
                 <Text
                   numberOfLines={1}
                   style={[st.tblSub, { color: '#98A1B2', fontSize: 10.5 * fontScale, lineHeight: 15 }]}
                 >
                   {h.qty}股
+                  {lockOf(h.code) ? ` · 锁定 ${lockOf(h.code)!.lockedQty.toLocaleString('en-US')} 股` : ''}
                 </Text>
               </View>
 

@@ -10,6 +10,7 @@ import type {
   ApiFundRecords,
   ApiFxRates,
   ApiPositions,
+  ApiSettle,
   ApiUsdtDepositConfig,
   ApiWallet,
   ApiWithdrawOrder,
@@ -27,10 +28,37 @@ export async function fetchWallet(): Promise<ApiWallet> {
   };
 }
 
+/**
+ * ⭐ **v2.8** —— T+1 交收明细（`GET /fund/settle`）
+ *
+ * ⚠️ **2026-11-14 实测** —— 无参即可，响应结构：
+ * ```json
+ * { "enable": true,
+ *   "rules": { "CN": { "posDays": 1, "fundDays": 1 },
+ *              "HK": { "posDays": 0, "fundDays": 2 },
+ *              "US": { "posDays": 0, "fundDays": 1 } },
+ *   "funds": [], "positions": [], "items": [], "done": [],
+ *   "summary": { "fundTotal": 0, "lockedQtySum": 0, "pendingCount": 0 } }
+ * ```
+ * - `rules` 很有价值：**CN 股票 T+1 / 港股股票 T+0 / 港股资金 T+2**。
+ * - `items` = 在途（待交收）；`done` = 已交收。
+ */
+export async function fetchSettle(): Promise<ApiSettle> {
+  const data = await get<ApiSettle>('/fund/settle');
+  return {
+    ...data,
+    rules: data?.rules ?? {},
+    funds: data?.funds ?? [],
+    positions: data?.positions ?? [],
+    items: data?.items ?? [],
+    done: data?.done ?? [],
+    summary: data?.summary ?? { fundTotal: 0, lockedQtySum: 0, pendingCount: 0 },
+  };
+}
+
 /* ------------------------------------------------------------------ *
  * 5.2 汇率（CNY 基准 · 实时）
  * ------------------------------------------------------------------ */
-
 export async function fetchFxRates(): Promise<ApiFxRates> {
   return get<ApiFxRates>('/fund/fx-rates');
 }

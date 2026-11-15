@@ -25,6 +25,7 @@ import { NavBar } from '../components/ui';
 import { ScalePressable } from '../components/press';
 import { useToast } from '../components/toast';
 import { useWatchToggle } from '../hooks/useWatchToggle';
+import { useRemoteWatchlist } from '../hooks/useRemoteData';
 import { ALL_QUOTES } from '../data/quotes';
 import { fx, fxOrDash, fmtPercent, calcChange } from '../utils/format';
 import { isAuditMode } from '../utils/audit';
@@ -50,7 +51,9 @@ export function ArticleScreen() {
 
   /**
    * ⚠️ **后端接入** —— 加自选同步后端（`POST /user/watchlist` / `DELETE /user/watchlist/{code}`）。
+   * 并拉取后端自选列表来同步本地状态。
    */
+  useRemoteWatchlist();
   const toggleWatch = useWatchToggle();
 
   const title = route.params?.title ?? '资讯详情';

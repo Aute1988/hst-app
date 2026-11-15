@@ -7,7 +7,9 @@ import { useTheme } from '../theme/ThemeContext';
 import { FONT_SIZE } from '../theme/tokens';
 import { NavBar, Block, SectionHeader, Button } from '../components/ui';
 import { useAppStore } from '../store/useAppStore';
+import { clearTokens } from '../hooks/useSession';
 import { FEATURE_ROUTES } from '../navigation/featureRoutes';
+import * as api from '../api';
 import type { RootStackParamList } from '../navigation/routes';
 
 type Nav = NativeStackNavigationProp<RootStackParamList>;
@@ -40,8 +42,20 @@ export function FeatureScreen() {
         navigation.navigate('Auth');
         break;
       case '退出登录':
-        logout();
-        navigation.goBack();
+        /**
+         * ⚠️ **2026-11-14 P0 修复** —— 与「我的 / 设置」页保持一致：
+         *   服务端注销 + 清 `AsyncStorage` token + 清本地 store。
+         */
+        void (async () => {
+          try {
+            await api.auth.logout();
+          } catch {
+            /* 后端不可用 ⇒ 仍清本地 */
+          }
+          await clearTokens();
+          logout();
+          navigation.goBack();
+        })();
         break;
       case '开户':
         navigation.navigate('OpenAccount');

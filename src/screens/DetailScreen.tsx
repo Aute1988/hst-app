@@ -87,29 +87,20 @@ import { View, Text, ScrollView, StyleSheet, Animated } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useNavigation, useRoute, RouteProp } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
-import Svg, {
-  Path,
-  Line,
-  Rect,
-  Circle,
-  Defs,
-  LinearGradient,
-  Stop,
-  Polyline,
-  Text as SvgText,
-} from 'react-native-svg';
-import { LinearGradient as LinearGradientView } from 'expo-linear-gradient';
 import { useTheme } from '../theme/ThemeContext';
-import { cardShadowCss, glowShadowCss } from '../theme/shadows';
+import { glowShadowCss } from '../theme/shadows';
 import { NavBar, SecTitle } from '../components/ui';
 import { findQuote } from '../data/quotes';
 import { type Constituent } from '../api/market';
 import { useAppStore } from '../store/useAppStore';
 import { useWatchToggle } from '../hooks/useWatchToggle';
-import { fx, fxOrDash, sign, fmtPercent, fmtVolume, fmtCompact } from '../utils/format';
+import { fx, fxOrDash, sign, fmtPercent } from '../utils/format';
 import { useLiveQuote, useMarketClock } from '../hooks/useLiveQuotes';
 import { marketStatusText } from '../utils/marketSession';
 import { useRemoteKline, useRemoteOrderBook } from '../hooks/useRemoteData';
+import { KLineChart } from '../components/KLineChart';
+import { FiveDayChart } from '../components/FiveDayChart';
+import { PeriodDropdown } from '../components/PeriodDropdown';
 import { applyRemoteQuotes } from '../api/remoteCache';
 import { useFlash } from '../hooks/useAnimations';
 import { useAccountGuard } from '../hooks/useAccountGuard';
@@ -120,13 +111,28 @@ import { ScalePressable } from '../components/press';
 import { useToast } from '../components/toast';
 import { Search } from '../icons/generated';
 import type { RootStackParamList } from '../navigation/routes';
-import type { ApiFundFlow } from '../api/types';
+import { StockFundFlow } from '../components/StockFundFlow';
 
 type Nav = NativeStackNavigationProp<RootStackParamList>;
 type Rt = RouteProp<RootStackParamList, 'Detail'>;
 
 /** K 线周期 —— 原型 `['分时','五日','日K','周K','月K']` */
 const PERIODS = ['分时', '五日', '日K', '周K', '月K'];
+
+/**
+ * ⭐ **分钟级周期下拉项**（2026-11-14 用户要求）。
+ *
+ * > 「多加上15分钟，半小时，1小时4小时线，做一个下拉选择。在月K后面」
+ *
+ * ⚠️ 后端**没有**分钟级 period（实测 `15m/30m/60m/240m` 全回落成 `day`）
+ * ⇒ 统一用 `fiveDay`（5 分钟粒度）拉数据，前端聚合。
+ */
+const MINUTE_OPTIONS = [
+  { key: '15分钟', label: '15分钟' },
+  { key: '30分钟', label: '30分钟' },
+  { key: '1小时', label: '1小时' },
+  { key: '4小时', label: '4小时' },
+];
 
 /**
  * 数值兜底 —— 把 `undefined` / `null` / `NaN` / `Infinity` 一律转成 `0`。
@@ -149,240 +155,35 @@ function num(v: unknown): number {
  *   最高/最低价标签、成交量柱、渐变面积、昨收虚线、末端脉冲圆点
  *   K 线：空心阳线 + MA5(#F5A623) / MA10(#7B61FF)
  * ------------------------------------------------------------------ */
-const CW = 360;
-const CH = 240;
-const CP = 6;
-/** 原型网格线：P + i*(H-40-P*2)/4 = 6, 53, 100, 147, 194 */
-const GRID_Y = [6, 53, 100, 147, 194];
 
+
+/* ------------------------------------------------------------------ *
+ * K 线图 —— 复用 `components/KLineChart`（商业级视窗实现）
+ *
+ * ⭐ **2026-11-14** —— 详情页 K 线升级为可交互视窗：
+ *   - 左右拖动查看历史行情
+ *   - 双指捏合放大 / 缩小（可见根数 12 ~ 500）
+ *   - 底部 X 轴显示真实日期 / 时间
+ *   - 拖到最左边界自动加载更多历史（渐进加载）
+ *   - 价格区 / 成交量区 严格分离
+ *
+ * ⇒ 统一用 `KLineChart`（横屏页同款），避免两套实现分歧。
+ * ------------------------------------------------------------------ */
 function DetailChart({ code, period }: { code: string; period: string }) {
-  const { up, down, colors } = useTheme();
-  const q = findQuote(code);
-  const live = useLiveQuote(code);
-
-  /**
-   * ⚠️ **后端 K 线接入**（2026-11-12）。
-   *
-   * 之前这里在**后端没有 K 线时**回退到 `seriesFor()` —— 那是用
-   * LCG 伪随机数**编造**的一条价格曲线 ⇒ 页面上显示的是假行情。
-   *
-   * ⇒ 现在：**只有后端有真实 K 线才画图**；没有就显示诚实空状态。
-   */
-  const { series: remoteSeries, loading } = useRemoteKline(code, period);
-
-  /**
-   * 分时：末端脉冲圆点（原型的 `<animate attributeName="r" values="3;6;3" dur="1.5s">`）。
-   * 用 `useState` 持有 `Animated.Value`（避免在 render 中读取 ref）。
-   */
-  const [pulse] = useState(() => new Animated.Value(0));
-  const [pulseR, setPulseR] = useState(3);
-
-  useEffect(() => {
-    const id = pulse.addListener(({ value }) => setPulseR(3 + value * 3));
-    return () => pulse.removeListener(id);
-  }, [pulse]);
-
-  /** 原型 `kl = dtPeriod !== '分时'` —— 注意「五日」也走 K 线分支 */
-  const kline = period !== '分时';
-
-  useEffect(() => {
-    if (kline) return;
-    const loop = Animated.loop(
-      Animated.sequence([
-        Animated.timing(pulse, { toValue: 1, duration: 750, useNativeDriver: false }),
-        Animated.timing(pulse, { toValue: 0, duration: 750, useNativeDriver: false }),
-      ]),
-    );
-    loop.start();
-    return () => loop.stop();
-  }, [pulse, kline]);
-
-  if (!q) return null;
-
-  const base = live.p;
-  const prev = q.prev;
-  /** ⚠️ **只用后端真实 K 线 —— 没有就不画**（后端没数据时显示诚实空状态）。 */
-  const s = remoteSeries ?? [];
-
-  /**
-   * 后端无 K 线 => 诚实空状态（2026-11-12）。
-   *
-   * 之前是 `seriesFor(code, n, kline, base, prev)` —— LCG 伪随机**编造**的曲线。
-   * => 现在直接提示「后端暂未提供该周期 K 线数据」。
-   */
-  if (!s.length) {
-    return (
-      <View
-        style={[
-          st.chartEmpty,
-          { backgroundColor: colors.card, borderColor: colors.cardBorder },
-        ]}
-      >
-          <Text style={[st.chartEmptyText, { color: colors.t3 }]}>
-          {loading ? '行情加载中…' : '后端暂未提供该周期 K 线数据'}
-        </Text>
-      </View>
-    );
-  }
-
-  /**
-   * ⚠️ **纵轴范围必须剔除「无效价位」** —— 否则会算出 60 万像素级的畸形 SVG。
-   *
-   * 背景（2026-11-12 实测）：后端对 **A 股指数**（`sh000001` / `sh000300` …）
-   *   返回的 K 线是 `[{o:0, h:0, l:0, c:3655.6556, v:0}]` —— **开/高/低全是 0**，
-   *   只有收盘价 `c` 有值。
-   *   若直接 `vals = s.flatMap(a => [a.h, a.l])` ⇒ `mx = 0, mn = 0, rng = 1`
-   *   ⇒ `Y(3655.66) = 6 + ((0 - 3655.66) / 1) * 188 ≈ -687,257`
-   *   ⇒ SVG 渲染出 `<rect y="-687257" height="687263">`（**68 万像素高**）。
-   *   ⇒ 安卓上 `react-native-svg` 遇到这种退化坐标会出问题（甚至崩溃）。
-   *
-   * ⇒ 修复：把 `h/l` 为 0（或非有限）的点视为**无效**，
-   *    改用 `o/c` 参与计算；`o` 也为 0 时退回 `c`。
-   */
-  const norm = s.map((a) => {
-    const h = num(a.h);
-    const l = num(a.l);
-    const o = num(a.o);
-    const c = num(a.c);
-    /** 有效 high/low：任一为 0（后端未提供）⇒ 用 o/c 兜底 */
-    const hi = h > 0 ? h : Math.max(o, c);
-    const lo = l > 0 ? l : Math.min(o, c);
-    return { o, h: hi, l: lo, c, v: num(a.v) };
-  });
-  /**
-   * 纵轴取值范围 —— K 线用 `h/l`，分时用 `c`。
-   * 全部非有限数已在 `num()` 里归零，且 `rng` 有下限 ⇒ 不会出现 NaN / 除零。
-   */
-  const vals = kline
-    ? norm.flatMap((a) => [a.h, a.l])
-    : [...norm.map((a) => a.c), prev];
-  const mx = Math.max(...vals);
-  const mn = Math.min(...vals);
-  /** ⚠️ `rng` 下限 —— `mx === mn`（指数横盘）时也要保证 `Y()` 有限 */
-  const rng = mx - mn > 0 ? mx - mn : 1;
-  /** 原型 `Y(v)=P+(mx-v)/rng*(H-40-P*2)` → 有效区间 6..206 */
-  const Y = (v: number) => CP + ((mx - v) / rng) * (CH - 40 - CP * 2);
-  const col = base >= prev ? up : down;
-
-  /* 成交量柱：⚠️ 2026-11-12 改用后端真实成交量（`v`），不再用 `Math.sin()` 编造 */
-  const maxV = Math.max(...norm.map((a) => a.v), 0);
-  const volBars = norm.map((a, i) => {
-    /** 真实成交量归一化到 0.2~1；后端未提供成交量（v=0）⇒ 不画柱（诚实） */
-    const hasV = maxV > 0 && a.v > 0;
-    const c = hasV ? 0.2 + (a.v / maxV) * 0.8 : 0;
-    const w = Math.max(0.8, (CW / norm.length) * 0.45);
-    const c2 = a.c >= a.o ? up : down;
-    if (!hasV) return null;
-    return (
-      <Rect
-        key={`v${i}`}
-        x={i * (CW / norm.length) + (CW / norm.length - w) / 2}
-        y={CH - 2 - c * 30}
-        width={w}
-        height={c * 30}
-        rx={0.6}
-        fill={c2}
-        fillOpacity={0.45}
-      />
-    );
-  });
-
-  if (!kline) {
-    const pts = norm.map(
-      (a, i) => `${((i / (norm.length - 1)) * CW).toFixed(1)},${Y(a.c).toFixed(1)}`,
-    );
-    const areaPath = `M0,${CH - 40} L${pts.join(' L')} L${CW},${CH - 40}Z`;
-    return (
-      // 原型 L1789：`<svg viewBox="0 0 360 240" preserveAspectRatio="none">`
-      <Svg width="100%" height={CH} viewBox={`0 0 ${CW} ${CH}`} preserveAspectRatio="none">
-        <Defs>
-          <LinearGradient id="ga" x1="0" y1="0" x2="0" y2="1">
-            <Stop offset="0" stopColor={col} stopOpacity={0.25} />
-            <Stop offset="1" stopColor={col} stopOpacity={0} />
-          </LinearGradient>
-        </Defs>
-        {GRID_Y.map((gy) => (
-          <Line key={gy} x1={0} x2={CW} y1={gy} y2={gy} stroke="#f0f0f0" strokeWidth={1} />
-        ))}
-        {/* 最高 / 最低价标签 */}
-        <SvgText x={2} y={CP + 10} fill="#999">
-          {fx(mx, q.d)}
-        </SvgText>
-        <SvgText x={2} y={CH - 44} fill="#999">
-          {fx(mn, q.d)}
-        </SvgText>
-        {/* 昨收基准虚线 */}
-        <Line
-          x1={0}
-          x2={CW}
-          y1={Y(prev)}
-          y2={Y(prev)}
-          stroke="#bbb"
-          strokeWidth={1}
-          strokeDasharray="4 3"
-        />
-        <Path d={areaPath} fill="url(#ga)" />
-        <Polyline points={pts.join(' ')} fill="none" stroke={col} strokeWidth={1.6} />
-        <Circle cx={CW} cy={Y(norm[norm.length - 1].c)} r={pulseR} fill={col} />
-        {volBars}
-      </Svg>
-    );
-  }
-
-  /* K 线 */
-  const bw = CW / norm.length;
-  const candles = norm.map((a, i) => {
-    const rise = a.c >= a.o;
-    const c = rise ? up : down;
-    const cx = i * bw + bw / 2;
-    return (
-      <React.Fragment key={i}>
-        <Line x1={cx} x2={cx} y1={Y(a.h)} y2={Y(a.l)} stroke={c} strokeWidth={1} />
-        <Rect
-          x={i * bw + 1}
-          width={bw - 2}
-          y={Y(Math.max(a.o, a.c))}
-          height={Math.max(1, Math.abs(Y(a.o) - Y(a.c)))}
-          fill={rise ? '#fff' : c}
-          stroke={c}
-          strokeWidth={1}
-        />
-      </React.Fragment>
-    );
-  });
-
-  /** MA5 / MA10 —— 原型 `[5,10].forEach((m,j)=>...)`，颜色 `#F5A623` / `#7B61FF` */
-  const maLines = [5, 10].map((m, j) => {
-    const p = norm
-      .map((_, i) => {
-        if (i < m - 1) return null;
-        const v = norm.slice(i - m + 1, i + 1).reduce((a, b) => a + b.c, 0) / m;
-        return `${i * bw + bw / 2},${Y(v)}`;
-      })
-      .filter(Boolean)
-      .join(' ');
-    return <Polyline key={m} points={p} fill="none" stroke={j ? '#7B61FF' : '#F5A623'} strokeWidth={1.2} />;
-  });
-
+  const { colors } = useTheme();
   return (
-    // 原型 L1799：`<svg viewBox="0 0 360 240" preserveAspectRatio="none">`
-    <Svg width="100%" height={CH} viewBox={`0 0 ${CW} ${CH}`} preserveAspectRatio="none">
-      {GRID_Y.map((gy) => (
-        <Line key={gy} x1={0} x2={CW} y1={gy} y2={gy} stroke="#f0f0f0" strokeWidth={1} />
-      ))}
-      <SvgText x={2} y={CP + 10} fill="#999">
-        {fx(mx, q.d)}
-      </SvgText>
-      <SvgText x={2} y={CH - 44} fill="#999">
-        {fx(mn, q.d)}
-      </SvgText>
-      {candles}
-      {maLines}
-      {volBars}
-    </Svg>
+    <View style={[st.chartWrap, { backgroundColor: colors.card }]}>
+      {/* ⭐ **2026-11-14 用户要求：「五日改成 5 日分时走势图」**
+       * ⇒ 五日走专用组件（连续折线 + 每日分隔线 + 昨收中轴），
+       *   其余周期（分时 / 日K / 周K / 月K / 分钟级）走通用 `KLineChart`。 */}
+      {period === '五日' ? (
+        <FiveDayChart code={code} height={240} />
+      ) : (
+        <KLineChart code={code} period={period} height={240} />
+      )}
+    </View>
   );
 }
-
 /* ------------------------------------------------------------------ *
  * 五档盘口 —— 原型 `.ob`（`index.html` L1517）
  *   `[1,2,3,4,5].map(i=>{const t=x.p*0.0005*i; return bid_i + ask_i })`
@@ -450,363 +251,6 @@ function OrderBook({ code }: { code: string }) {
   );
 }
 
-/* ------------------------------------------------------------------ *
- * 个股「资金流向」区块 —— 对应原型 `stkFlowHtml(k)`（20261102.html L2439-2460）
- * ------------------------------------------------------------------ */
-
-/**
- * ⚠️ **2026-11-12：确定性随机数 `rng()` 已彻底移除**。
- *
- * 之前用它伪造个股资金流向（分档流入/流出、近 5 日主力、主动买卖、买卖占比）。
- * ⇒ 现在全部改为后端真实数据 / 诚实空状态。
- */
-
-/** 金额格式化：亿 / 万 */
-function flowAmt(v: number): string {
-  const a = Math.abs(v);
-  return `${v < 0 ? '-' : ''}${a >= 1e8 ? `${(a / 1e8).toFixed(2)}亿` : `${(a / 1e4).toFixed(2)}万`}`;
-}
-
-const FLOW_PERIODS = ['今日', '5日', '20日'] as const;
-type FlowPeriod = (typeof FLOW_PERIODS)[number];
-
-/**
- * ⚠️ **2026-11-12：后端「资金流向」只有市场级，没有个股级**
- *
- * 后端实测（`GET /market/fund-flow?market=CN`）：
- *   `{ name:'A股', cur:'亿元', net:-35.88, inflow:1136.51, outflow:1172.4,
- *      extra:[{label:'北向资金',value:53.94},{label:'融资余额变动',value:22.82}],
- *      distribution:[{label:'超大单',value:-32.61},{label:'大单',value:31.42},
- *                    {label:'中单',value:-14.91},{label:'小单',value:20.81}],
- *      sectors:[{name:'半导体',value:44.34}] }`
- *
- * ⚠️ **该接口忽略 `code` 参数**（实测 `?market=CN&code=600519` 与不带 code 完全一致）
- * ⇒ **后端没有「个股资金流向」接口**。
- *
- * ⇒ 个股页的资金流向区块改为：
- *   - **主力净流入** → 来自 `GET /market/fund-flow/ranking?type=stock`
- *     （实测只返回 1 条：`300750 宁德时代 main:12.3`）
- *   - **分档分布（超大单/大单/中单/小单）** → 来自市场级 `distribution`，
- *     并**明确标注为「大盘分档」**，不冒充个股数据
- *   - **近 5 日主力净流入** → 后端**无历史序列** ⇒ 显示诚实空状态
- *   - **成交统计** → 来自真实 K 线 / 行情快照（成交量、成交额、换手率、均价）
- */
-
-function StockFundFlow({ code, p }: { code: string; p: number }) {
-  const { colors, fontScale, up, down } = useTheme();
-  const [period, setPeriod] = useState<FlowPeriod>('今日');
-
-  /**
-   * ⚠️ **2026-11-12：全部改为后端真实数据**（不再有随机数伪造）。
-   *
-   * 之前这里用 `rng()` 随机数**伪造**了整套个股资金流向：
-   *   - 分档流入 / 流出（超大单 / 大单 / 中单 / 小单）
-   *   - 近 5 日主力净流入柱状图
-   *   - 成交量 / 成交额 / 换手率 / 均价 / 主动买 / 主动卖
-   *   - 买卖占比
-   *
-   * ⇒ 现在：
-   *   - **大盘分档净额** ← `GET /market/fund-flow?market=`（`distribution`）
-   *   - **本股主力净流入** ← `GET /market/fund-flow/ranking?type=stock`
-   *   - **成交统计** ← 真实日 K（`/market/kline`）
-   *   - 后端**没有**的（近 5 日序列 / 主动买卖 / 买卖占比 / 个股换手率）
-   *     ⇒ 显示**诚实空状态**（`--` / 提示文案），不再编造数字。
-   */
-  const q = findQuote(code);
-  const mkt = (q?.mkt ?? 'CN') as 'CN' | 'HK' | 'US';
-
-  /** 市场级资金流向（大盘分档分布） */
-  const [mktFlow, setMktFlow] = useState<ApiFundFlow | null>(null);
-  /** 个股主力净流入（后端排行里若含本股才有值） */
-  const [stockMain, setStockMain] = useState<number | null>(null);
-  /** 真实日 K 最后一根（成交统计用） */
-  const [lastBar, setLastBar] = useState<{ v: number; c: number } | null>(null);
-
-  useEffect(() => {
-    if (isAuditMode()) return;
-    let alive = true;
-    api.market.fetchFundFlow(mkt).then(
-      (r) => {
-        if (alive) setMktFlow(r ?? null);
-      },
-      () => {},
-    );
-    api.market.fetchFundFlowRanking(mkt, 'stock').then(
-      (list) => {
-        if (!alive) return;
-        const hit = (list ?? []).find((r) => r.code === code);
-        setStockMain(hit ? hit.main : null);
-      },
-      () => {},
-    );
-    return () => {
-      alive = false;
-    };
-  }, [code, mkt]);
-
-  /** 真实日 K（成交统计：成交量 / 成交额 / 均价） */
-  useEffect(() => {
-    if (isAuditMode()) return;
-    let alive = true;
-    api.market
-      .fetchKline(code, 'day', 2)
-      .then((r) => {
-        if (!alive) return;
-        const list = r?.list ?? [];
-        const last = list[list.length - 1];
-        if (!last) return;
-        setLastBar({ v: Number(last.v) || 0, c: Number(last.c) || 0 });
-      })
-      .catch(() => {});
-    return () => {
-      alive = false;
-    };
-  }, [code]);
-
-  /**
-   * 分档数据 —— **大盘分档净额**（后端 `distribution`）。
-   *
-   * ⚠️ 后端 `distribution` 只有**净额**（没有分档流入 / 流出拆分）
-   * ⇒ 这里只渲染「净额」一列，**不编造**流入 / 流出数值。
-   */
-  const tier = useMemo(
-    () => (mktFlow?.distribution ?? []).map((d) => ({ n: d.label, net: d.value })),
-    [mktFlow],
-  );
-
-  /** 大盘主力净流入（后端 `net`） */
-  const mktNet = mktFlow?.net ?? null;
-  /** 本股主力净流入（后端排行命中才有值） */
-  const main = stockMain;
-  /** 币种单位（后端 `cur`：亿元 / 亿港元 / 亿美元） */
-  const flowCur = mktFlow?.cur ?? '';
-  /** 大盘主力流入 / 流出 */
-  const mktIn = mktFlow?.inflow ?? null;
-  const mktOut = mktFlow?.outflow ?? null;
-
-  /** 有无任何后端资金流数据 */
-  const hasFlow = tier.length > 0 || main !== null || mktNet !== null;
-
-  /** 成交统计 —— 真实数据（缺失项为 `null` ⇒ 显示 `--`） */
-  const trade = useMemo(() => {
-    const vol = lastBar?.v ?? 0;
-    const close = lastBar?.c ?? p;
-    return {
-      vol,
-      /** 成交额 ≈ 成交量 × 收盘价（后端无独立成交额字段） */
-      amt: vol > 0 ? vol * close : 0,
-      avg: close,
-      /** 换手率 —— 后端行情快照未提供个股换手率 */
-      turnover: null as number | null,
-      /** 主动买入 / 主动卖出 —— 后端无该接口 */
-      ins: null as number | null,
-      outs: null as number | null,
-    };
-  }, [lastBar, p]);
-
-  const mainColor = (main ?? mktNet ?? 0) >= 0 ? up : down;
-
-  return (
-    <View style={[st.blk, { backgroundColor: colors.card }]}>
-      {/* `.sec-h` 资金流向 + `.segs` 周期切换 */}
-      <View style={st.sfHead}>
-        <SecTitle title="资金流向" fontScale={fontScale} />
-        {/* `.segs` 周期切换 —— 原型 L687 容器底色：浅色 `#F1F3F7` / 暗色 `#18223A`（L727） */}
-        <View
-          style={[
-            st.sfSegs,
-            { backgroundColor: colors.isDark ? '#18223A' : 'rgba(241,243,247,0.9)' },
-          ]}
-        >
-          {FLOW_PERIODS.map((t) => {
-            const active = period === t;
-            return (
-              <ScalePressable
-                key={t}
-                onPress={() => setPeriod(t)}
-                scale={0.94}
-                duration={120}
-                /**
-                 * 原型 `20261102.html` L687-689：
-                 *   `.segs{display:flex;background:#F1F3F7;border-radius:8px;padding:2px;flex:none}`
-                 *   `.segs span{padding:4px 10px;font-size:12px;border-radius:6px;color:#677085}`
-                 *   `.segs span.on{background:#fff;color:var(--ink);box-shadow:var(--sh1);font-weight:600}`
-                 * ⇒ **容器**才有底色，**未选中项透明**；选中项是**白底 + ink 文字 + 阴影**。
-                 * 暗色（L727/728）：容器 `#18223A`，选中项 `background:var(--card);color:var(--t1)`。
-                 */
-                style={[
-                  st.sfSegItem,
-                  {
-                    backgroundColor: active ? colors.card : 'transparent',
-                    /**
-                     * ⚠️ **必须用 `boxShadow`** —— legacy `shadow*` + `elevation`
-                     *    在 Android 上会渲染成系统黑色阴影（用户实测反馈）。
-                     */
-                    boxShadow: active ? cardShadowCss(colors.isDark) : 'none',
-                  },
-                ]}
-              >
-                <Text
-                  style={{
-                    color: active ? (colors.isDark ? colors.t1 : colors.ink) : '#677085',
-                    fontSize: 12 * fontScale,
-                    fontWeight: active ? '600' : '400',
-                  }}
-                >
-                  {t}
-                </Text>
-              </ScalePressable>
-            );
-          })}
-        </View>
-      </View>
-
-      {/* ⚠️ 2026-11-12：后端只支持「今日」⇒ 非今日显示诚实提示 */}
-      {period !== '今日' ? (
-        <View style={st.sfEmpty}>
-          <Text style={{ color: '#98A1B2', fontSize: 12.5 * fontScale, textAlign: 'center' }}>
-            后端暂未提供 {period} 周期资金流向数据
-          </Text>
-        </View>
-      ) : !hasFlow ? (
-        <View style={st.sfEmpty}>
-          <Text style={{ color: '#98A1B2', fontSize: 12.5 * fontScale, textAlign: 'center' }}>
-            暂无资金流向数据
-          </Text>
-        </View>
-      ) : (
-        <>
-          {/* `.sf-top` 主力净流入 */}
-          <View style={st.sfTop}>
-            <View style={st.sfMainBox}>
-              <Text style={{ color: '#98A1B2', fontSize: 11 * fontScale }}>
-                {main !== null ? '本股主力净流入' : '大盘主力净流入'}
-              </Text>
-              <Text style={[st.sfMainValue, { color: mainColor, fontSize: 22 * fontScale }]}>
-                {main !== null
-                  ? `${main >= 0 ? '+' : ''}${main.toFixed(2)}${flowCur}`
-                  : mktNet !== null
-                    ? `${mktNet >= 0 ? '+' : ''}${mktNet.toFixed(2)}${flowCur}`
-                    : '--'}
-              </Text>
-              {main === null && mktNet !== null ? (
-                <Text style={{ color: '#A3ABBA', fontSize: 10.5 * fontScale, marginTop: 2 }}>
-                  后端未提供本股资金流向
-                </Text>
-              ) : null}
-            </View>
-            {mktIn !== null && mktOut !== null ? (
-              <View style={st.sfLg}>
-                {[
-                  { c: up, label: '大盘主力流入', v: mktIn },
-                  { c: down, label: '大盘主力流出', v: mktOut },
-                ].map((it) => (
-                  <View key={it.label} style={st.sfLgRow}>
-                    <View style={[st.sfLgDot, { backgroundColor: it.c }]} />
-                    <Text style={{ color: '#677085', fontSize: 12 * fontScale }}>{it.label}</Text>
-                    <Text style={[st.sfLgValue, { color: colors.ink, fontSize: 12 * fontScale }]}>
-                      {`${it.v.toFixed(2)}${flowCur}`}
-                    </Text>
-                  </View>
-                ))}
-              </View>
-            ) : null}
-          </View>
-
-          {/* `.sf-sub` 大盘分档净额 —— ⚠️ 明确标注为「大盘」，不冒充个股数据 */}
-          <Text style={[st.sfSub, { color: '#98A1B2', fontSize: 12 * fontScale }]}>
-            {`大盘分档净额（${flowCur}）`}
-          </Text>
-          <View style={st.sfTable}>
-            <View style={[st.sfRow, st.sfCellHdRow]}>
-              {['类型', '净额'].map((t, i) => (
-                <Text
-                  key={i}
-                  style={[st.sfCell, st.sfCellHd, i === 0 ? st.sfCellType : st.sfCellRight]}
-                >
-                  {t}
-                </Text>
-              ))}
-            </View>
-            {tier.map((t) => (
-              <View key={t.n} style={st.sfRow}>
-                <Text style={[st.sfCell, st.sfCellType, { color: colors.t1 }]}>{t.n}</Text>
-                <Text
-                  style={[
-                    st.sfCell,
-                    st.sfCellRight,
-                    { color: t.net >= 0 ? up : down, fontWeight: '600' },
-                  ]}
-                >
-                  {`${t.net >= 0 ? '+' : ''}${t.net.toFixed(2)}`}
-                </Text>
-              </View>
-            ))}
-            {mktNet !== null ? (
-              <View style={[st.sfRow, st.sfSumRow]}>
-                <Text style={[st.sfCell, st.sfCellType, { fontWeight: '600', color: colors.t1 }]}>
-                  大盘合计
-                </Text>
-                <Text
-                  style={[
-                    st.sfCell,
-                    st.sfCellRight,
-                    { color: mktNet >= 0 ? up : down, fontWeight: '600' },
-                  ]}
-                >
-                  {`${mktNet >= 0 ? '+' : ''}${mktNet.toFixed(2)}`}
-                </Text>
-              </View>
-            ) : null}
-          </View>
-
-          {/* `.sec-h` 成交统计 + `.sf-st` */}
-          <View style={st.sfSubHead}>
-            <SecTitle title="成交统计" fontScale={fontScale} />
-            <Text style={{ color: '#98A1B2', fontSize: 11 * fontScale }}>{period}</Text>
-          </View>
-          <View style={st.sfSt}>
-            {[
-              { l: '成交量', v: trade.vol ? fmtVolume(trade.vol) : '--' },
-              { l: '成交额', v: trade.amt ? fmtCompact(trade.amt) : '--' },
-              {
-                l: '换手率',
-                v: trade.turnover !== null ? `${trade.turnover.toFixed(2)}%` : '--',
-              },
-              { l: '均价', v: trade.avg ? fx(trade.avg, 2) : '--' },
-              { l: '主动买入', v: trade.ins !== null ? flowAmt(trade.ins) : '--' },
-              { l: '主动卖出', v: trade.outs !== null ? flowAmt(trade.outs) : '--' },
-            ].map((it) => (
-              <View key={it.l} style={st.sfStItem}>
-                <Text style={{ color: '#98A1B2', fontSize: 11 * fontScale }}>{it.l}</Text>
-                <Text
-                  style={{
-                    color: colors.t1,
-                    fontSize: 14 * fontScale,
-                    fontWeight: '600',
-                    marginTop: 2,
-                  }}
-                >
-                  {it.v}
-                </Text>
-              </View>
-            ))}
-          </View>
-
-          {/* `.fnote` 说明 */}
-          <Text
-            style={[
-              st.sfNote,
-              { backgroundColor: colors.tint, color: colors.ink, fontSize: 11.5 * fontScale },
-            ]}
-          >
-            成交单量口径：超大单 ≥ 100 万、大单 20~100 万、中单 4~20 万、小单 &lt; 4 万
-          </Text>
-        </>
-      )}
-    </View>
-  );
-}
 /* ------------------------------------------------------------------ *
  * 主组件
  * ------------------------------------------------------------------ */
@@ -921,13 +365,13 @@ export function DetailScreen() {
    *
    * ⚠️ 仅**个股**（非指数）检测；A 股才有涨跌停制度 ⇒ 只在 `mkt === 'CN'` 时请求。
    */
-  const [limitUp, setLimitUp] = useState<api.auction.LimitUpCheck | null>(null);
+  const [limitUp, setLimitUp] = useState<api.limitUp.LimitUpCheck | null>(null);
   useEffect(() => {
     if (isAuditMode()) return;
     if (q?.idx) return;
     if (q?.mkt !== 'CN') return;
     let alive = true;
-    api.auction
+    api.limitUp
       .fetchLimitUpCheck(code, 'CN')
       .then((r) => {
         if (alive) setLimitUp(r);
@@ -1241,10 +685,20 @@ export function DetailScreen() {
                 </ScalePressable>
               );
             })}
+            {/**
+             * ⭐ **分钟级周期下拉**（2026-11-14 用户要求）：
+             *   「多加上15分钟，半小时，1小时4小时线，做一个下拉选择。在月K后面」
+             *
+             * ⚠️ 选中分钟级周期后，上面的常规 Tab 全部取消高亮
+             *   （`active = p2 === period` 自动成立 —— 分钟级 key 不在 `PERIODS` 里）。
+             */}
+            <PeriodDropdown
+              value={MINUTE_OPTIONS.some((o) => o.key === period) ? period : ''}
+              options={MINUTE_OPTIONS}
+              onChange={(k) => setPeriod(k)}
+            />
           </View>
-          <View style={st.chartWrap}>
-            <DetailChart code={code} period={period} />
-          </View>
+          <DetailChart code={code} period={period} />
         </View>
 
         {/* ---------- `.ob` 五档盘口（仅个股） ---------- */}
@@ -1524,6 +978,9 @@ const st = StyleSheet.create({
   obLabel: {},
   obPrice: { fontVariant: ['tabular-nums'], letterSpacing: 0.2 },
   obVol: { fontVariant: ['tabular-nums'], letterSpacing: 0.2 },
+  /** ⚠️ 2026-11-12：后端无五档数据时的诚实空状态 */
+  obEmptyWrap: { paddingVertical: 12, paddingHorizontal: 16, alignItems: 'center' },
+  obEmptyText: { fontSize: 12 },
 
   /* `.blk`（二级页扁平白块） —— 原型 L373 `.sub .blk{margin:8px 0 0;border-radius:0;box-shadow:none}` */
   blk: { marginTop: 8 },
@@ -1560,175 +1017,6 @@ const st = StyleSheet.create({
   tblName: { fontWeight: '500' },
   tblCode: { marginTop: 2 },
   tblNum: { fontVariant: ['tabular-nums'], letterSpacing: 0.2 },
-
-  /* `.sf-*` 资金流向区块 —— 20261102.html L992-1016 */
-  sfHead: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    paddingHorizontal: 14,
-    paddingTop: 12,
-    paddingBottom: 8,
-  },
-  /**
-   * 原型 L687 `.segs{background:#F1F3F7}` / L727 暗色 `#app[data-theme=dark] .segs{background:#18223A}`
-   */
-  sfSegs: {
-    flexDirection: 'row',
-    borderRadius: 8,
-    padding: 2,
-    backgroundColor: 'rgba(241,243,247,0.9)',
-  },
-  sfSegItem: { paddingHorizontal: 10, paddingVertical: 4, borderRadius: 6 },
-  /** 原型 L992 `.sf-top{display:flex;align-items:center;gap:18px;padding:6px 16px 4px}` */
-  sfTop: { flexDirection: 'row', alignItems: 'center', gap: 18, paddingHorizontal: 16, paddingTop: 6, paddingBottom: 4 },
-  sfPie: { width: 118, height: 118, borderRadius: 59, alignItems: 'center', justifyContent: 'center' },
-  /**
-   * ⚠️ 饼图 SVG 必须绝对定位 —— 否则会被 column flex 压缩（实测被压成 118×42）。
-   */
-  sfPieSvg: { position: 'absolute', top: 0, left: 0 },
-  sfPieInner: {
-    width: 76,
-    height: 76,
-    borderRadius: 38,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  /** 原型 L995 `.sf-pie small{font-size:10px;color:#98A1B2;font-weight:400;margin-bottom:2px}` */
-  sfPieLabel: { fontWeight: '400', marginBottom: 2, textAlign: 'center' },
-  /** 原型 L994 `.sf-pie>div{font-size:13px;font-weight:700;text-align:center}` */
-  sfPieValue: { fontWeight: '700', textAlign: 'center' },
-  sfLg: { flex: 1, gap: 8 },
-  sfLgRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
-  sfLgDot: { width: 8, height: 8, borderRadius: 2 },
-  /** 原型 L997 `.sf-lg b{margin-left:auto}` → 数值右对齐 */
-  sfLgValue: { marginLeft: 'auto', fontWeight: '600' },
-  /** ⚠️ 2026-11-12：主力净流入数值块（后端真实数据） */
-  sfMainBox: { flex: 1, paddingHorizontal: 16, paddingTop: 6, paddingBottom: 4 },
-  sfMainValue: { fontWeight: '700', marginTop: 4 },
-  /** ⚠️ 2026-11-12：诚实空状态容器 */
-  sfEmpty: { paddingVertical: 28, paddingHorizontal: 16, alignItems: 'center' },
-  chartEmpty: {
-    height: CH,
-    marginHorizontal: 12,
-    borderRadius: 12,
-    borderWidth: 1,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  chartEmptyText: { fontSize: 13 },
-  obEmptyWrap: { paddingVertical: 12, paddingHorizontal: 16, alignItems: 'center' },
-  obEmptyText: { fontSize: 12 },
-  /** 原型 L998 `.sf-sub{padding:14px 16px 4px;font-size:12px;color:#98A1B2}` */
-  sfSub: { paddingHorizontal: 16, paddingTop: 14, paddingBottom: 4 },
-  sfBars: { flexDirection: 'row', gap: 8, paddingHorizontal: 16, height: 120 },
-  sfBarCol: { flex: 1, alignItems: 'center' },
-  sfBarTrack: {
-    flex: 1,
-    width: 14,
-    position: 'relative',
-  },
-  /** 原型 L1003 `.sf-bars span:before{left:-10px;right:-10px;top:50%;height:1px;background:rgba(120,135,165,.2)}` */
-  sfBarAxis: {
-    position: 'absolute',
-    left: -10,
-    right: -10,
-    top: '50%',
-    height: 1,
-    backgroundColor: 'rgba(120,135,165,0.2)',
-  },
-  sfBarFill: { position: 'absolute', left: 0, width: 14, borderRadius: 3 },
-  /**
-   * 原型 `sfInner()` L2456 / L2458：
-   *   `<div class="sec-h" style="padding-top:18px"><b>流入和流出</b><small>单位：${cur}</small></div>`
-   *   `<div class="sec-h" style="padding-top:18px"><b>成交统计</b><small>${SF.t}</small></div>`
-   * ⇒ padding `18px 14px 8px`（`.sec-h` 默认 L481 `padding:12px 14px 8px`，此处仅覆盖 padding-top）。
-   */
-  sfSubHead: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    paddingHorizontal: 14,
-    paddingTop: 18,
-    paddingBottom: 8,
-  },
-  sfSecTitle: { fontWeight: '600' },
-  sfTable: { paddingHorizontal: 16 },
-  /**
-   * 原型 L1009 `.sf-r{grid-template-columns:.8fr 1fr 1.2fr 1fr 1fr;gap:6px;padding:9px 0;font-size:12.5px}`
-   * ⇒ 5 列宽度比 0.8 : 1 : 1.2 : 1 : 1（实测 computed：53.1 / 66.4 / 79.7 / 66.4 / 66.4）
-   */
-  sfRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-    paddingVertical: 9,
-    borderTopWidth: 1,
-    borderTopColor: 'rgba(120,135,165,0.08)',
-  },
-  /** 原型 L1011 `.sf-hd{border-top:0}` */
-  sfCellHdRow: { borderTopWidth: 0 },
-  sfCell: { fontSize: 12.5 },
-  /** `.8fr` 列 */
-  sfCellType: { flex: 0.8 },
-  sfCellHd: { fontSize: 11, color: '#98A1B2' },
-  sfCellRight: { textAlign: 'right', flex: 1 },
-  /** `1.2fr` 列（表头占位） */
-  sfCellBb: { flex: 1.2 },
-  /** `1.2fr` 列 */
-  sfBb: { flex: 1.2, flexDirection: 'row', height: 6, justifyContent: 'center' },
-  /** 原型 L1012 `.sf-bb i.u{margin-left:auto;border-radius:3px 0 0 3px}` */
-  sfBbUp: { height: 6, backgroundColor: '#F4511E', borderTopLeftRadius: 3, borderBottomLeftRadius: 3, marginLeft: 'auto' },
-  /** 原型 L1012 `.sf-bb i.d{border-radius:0 3px 3px 0}` */
-  sfBbDown: { height: 6, backgroundColor: '#0B7A4B', borderTopRightRadius: 3, borderBottomRightRadius: 3 },
-  sfSumRow: {},
-  /**
-   * 原型 L1013 `.sf-st{display:grid;grid-template-columns:repeat(3,1fr);gap:12px 8px;padding:4px 16px}`
-   *
-   * ⚠️ 上下内边距都是 **4px**（原型实测 `padding: 4px 16px`，区块高 104px）。
-   *    漏掉 `paddingBottom:4` 会让区块只有 92px（少 12px），
-   *    进而整个「资金流向」区块比原型矮 14px（104 vs 92 + 2px 边框）。
-   */
-  sfSt: {
-    paddingHorizontal: 16,
-    paddingTop: 4,
-    paddingBottom: 4,
-    rowGap: 12,
-    columnGap: 8,
-  },
-  sfStRow: { flexDirection: 'row', columnGap: 8 },
-  /**
-   * 原型 `.sf-st` 的**每个格子**实测高 **42px**（`gridTemplateRows: "42px 42px"`），
-   * 构成：small(16, display:block) + margin-bottom(2) + 基线留白(3) + b(20) + 尾部(1)。
-   *
-   * ⚠️ RN 的 flex 布局不会产生「基线留白」，直接堆叠只有 38px，
-   *    会让「成交统计」区块比原型矮 8px（96 vs 104）。
-   *    这里显式给 `minHeight: 42` 还原原型的格子高度。
-   */
-  sfStItem: { flex: 1, minWidth: 0, minHeight: 42 },
-  sfRatio: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 16, paddingTop: 12 },
-  sfRatioTrack: {
-    flex: 1,
-    flexDirection: 'row',
-    height: 6,
-    borderRadius: 3,
-    overflow: 'hidden',
-    gap: 2,
-  },
-  /**
-   * 原型 L647 `.fnote{margin:10px 12px 0;padding:8px 12px;border-radius:10px;background:var(--tint);…}`
-   * 但 `sfInner()` 内联覆盖为 `style="margin:12px 14px 14px"`（L2460）
-   */
-  sfNote: {
-    marginHorizontal: 14,
-    marginTop: 12,
-    marginBottom: 14,
-    paddingHorizontal: 12,
-    paddingVertical: 8,
-    borderRadius: 10,
-    backgroundColor: 'rgba(241,243,247,0.9)',
-    lineHeight: 17.25,
-  },
 
   /* `.dt-bot` —— L278 / L507 */
   dtBot: {

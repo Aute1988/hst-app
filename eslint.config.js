@@ -26,6 +26,14 @@ module.exports = [
       '.expo/**',
       '.tmp*/**',
       'dist/**',
+      /**
+       * ⚠️ `dist-web/` —— H5 导出产物（`expo export --platform web`）。
+       *
+       * ⚠️ **2026-11-15** —— 之前没被忽略 ⇒ `npm run lint` 会去 lint
+       *   压缩后的 bundle 产物 ⇒ 报几百条 `no-var` / `no-undef` 假错误。
+       */
+      'dist-web/**',
+      'release/**',
       'src/icons/generated/**',
     ],
   },

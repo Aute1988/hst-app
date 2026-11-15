@@ -27,6 +27,7 @@ import { FCard, ProgressBar } from '../components/forms';
 import { HeroGradient, GridTexture, GradientButton } from '../components/hero';
 import { ScalePressable } from '../components/press';
 import { useToast } from '../components/toast';
+import { useAccountGuard } from '../hooks/useAccountGuard';
 import { useAppStore, type TradePermStatus } from '../store/useAppStore';
 import { PERM_MKT_NAME, permNeed, type OpenMkt } from '../utils/tradePerm';
 import { isAuditMode } from '../utils/audit';
@@ -47,6 +48,16 @@ const MKTS: MarketKey[] = ['CN', 'HK', 'US'];
  *   `rate = FXR[cur] / FXR.CNY`
  */
 const FXR: Record<string, number> = { HKD: 1, USD: 7.78, CNY: 1.08, USDT: 7.77 };
+
+/**
+ * ⚠️ **2026-11-15 用户需求** —— 「入金计数 **USDT 记为 USD**」。
+ *
+ * ⇒ 统计**累计净入金**时，凡币种为 `USDT` 的记录，
+ *   一律按 **USD** 的汇率折算（不按 USDT 的独立汇率）。
+ */
+function fxOf(cur: string): number {
+  return FXR[cur === 'USDT' ? 'USD' : cur] ?? 1;
+}
 
 /** 进度条分母（最高门槛 50 万） */
 const MAX_NEED = 500000;
@@ -70,12 +81,17 @@ export function TradePermissionScreen() {
   const { colors, fontScale, down } = useTheme();
   const { showToast } = useToast();
 
+  /**
+   * ⚠️ **2026-11-15** —— 「去入金」按钮必须走**账户守卫**
+   *   （未开户不许进充值页）。
+   */
+  const guardAccount = useAccountGuard('account');
+
   const depositOrders = useAppStore((s) => s.depositOrders);
   const withdrawOrders = useAppStore((s) => s.withdrawOrders);
   const tradePerms = useAppStore((s) => s.account.tradePerms);
   const accountType = useAppStore((s) => s.account.accountType);
   const setTradePerm = useAppStore((s) => s.setTradePerm);
-  const addDepositOrder = useAppStore((s) => s.addDepositOrder);
   const pushMessage = useAppStore((s) => s.pushMessage);
 
   /**
@@ -117,14 +133,8 @@ export function TradePermissionScreen() {
    * ⚠️ **后端已提供权威值**（`summary.netDeposit`）⇒ 有则优先用后端。
    */
   const localNet = useMemo(() => {
-    const inc = depositOrders.reduce(
-      (a, o) => a + (o.amount * (FXR[o.currency] ?? 1)) / FXR.CNY,
-      0,
-    );
-    const out = withdrawOrders.reduce(
-      (a, o) => a + (o.amount * (FXR[o.currency] ?? 1)) / FXR.CNY,
-      0,
-    );
+    const inc = depositOrders.reduce((a, o) => a + (o.amount * fxOf(o.currency)) / FXR.CNY, 0);
+    const out = withdrawOrders.reduce((a, o) => a + (o.amount * fxOf(o.currency)) / FXR.CNY, 0);
     return inc - out;
   }, [depositOrders, withdrawOrders]);
 
@@ -258,21 +268,13 @@ export function TradePermissionScreen() {
     }
   };
 
-  /** 演示入金 —— 对应原型 `permDemo()`（模拟入金达标） */
-  const demo = () => {
-    const need = Math.max(0, MAX_NEED - net);
-    if (need <= 0) {
-      showToast('已达标');
-      return;
-    }
-    addDepositOrder({
-      currency: 'CNY',
-      amount: Math.ceil(need),
-      fee: 0,
-      method: 'bank',
-    });
-    showToast(`已模拟入金 ${Math.ceil(need)} CNY`);
-  };
+  /**
+   * ⚠️ **2026-11-15 用户需求** —— 删除「演示：模拟入金达标」按钮及演示文案。
+   *
+   * 原实现会在本地伪造一笔充值订单把门槛「刷」达标 —— 演示环境痕迹，
+   * 且会让用户误以为入金门槛可以绕过。
+   * ⇒ 现在只保留真实口径：净入金不足时走「去入金」按钮。
+   */
 
   /** 顶部进度条百分比（以最高门槛为 100%） */
   const maxNeed = remotePerms?.summary?.maxNeed ?? MAX_NEED;
@@ -446,7 +448,10 @@ export function TradePermissionScreen() {
                   onPress={() => apply(mkt)}
                 />
               ) : (
-                <GradientButton label="去入金" onPress={() => navigation.navigate('Deposit')} />
+                <GradientButton
+                  label="去入金"
+                  onPress={() => guardAccount(() => navigation.navigate('Deposit'))}
+                />
               )}
             </FCard>
           );
@@ -455,21 +460,8 @@ export function TradePermissionScreen() {
         {/* ---------------- `.fnote` 底部说明 ---------------- */}
         <View style={[st.fnote, { backgroundColor: colors.tint }]}>
           <Text style={{ color: colors.ink, fontSize: 11.5 * fontScale, lineHeight: 17.25 }}>
-            权限门槛以账户累计净入金（存入 − 提取，折合人民币）计算；开户市场默认开通，其他市场需另行申请。演示环境可点下方按钮模拟入金达标。
+            权限门槛以账户累计净入金（存入 − 提取，折合人民币）计算；开户市场默认开通，其他市场需另行申请。
           </Text>
-          {/* `.perm-demo` —— 强调色文字按钮 */}
-          <ScalePressable
-            onPress={demo}
-            scale={0.98}
-            duration={120}
-            style={st.permDemo}
-            accessibilityRole="button"
-            accessibilityLabel="演示：模拟入金达标"
-          >
-            <Text style={{ color: colors.ac, fontSize: 11.5 * fontScale, fontWeight: '600' }}>
-              演示：模拟入金达标
-            </Text>
-          </ScalePressable>
         </View>
       </ScrollView>
     </View>
@@ -525,6 +517,4 @@ const st = StyleSheet.create({
     paddingVertical: 8,
     borderRadius: 10,
   },
-  /** 原型 `.perm-demo{ display:inline-block; margin-left:6px; color:var(--ac); font-weight:600 }` */
-  permDemo: { alignSelf: 'flex-start', marginTop: 6 },
 });

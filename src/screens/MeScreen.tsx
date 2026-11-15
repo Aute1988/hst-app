@@ -34,8 +34,10 @@ import {
 import { FEATURE_ROUTES } from '../navigation/featureRoutes';
 import { useAccountGuard } from '../hooks/useAccountGuard';
 import { useToast } from '../components/toast';
+import { ConfirmDialog } from '../components/confirmDialog';
 import { openProgress } from '../utils/openProgress';
 import { isAuditMode } from '../utils/audit';
+import { clearTokens } from '../hooks/useSession';
 import * as api from '../api';
 import type { RootStackParamList } from '../navigation/routes';
 import { TABBAR_CONTENT_PADDING } from '../navigation/RootNavigator';
@@ -161,6 +163,11 @@ export function MeScreen() {
    */
   const [remoteBanners, setRemoteBanners] = useState<api.ApiBanner[]>([]);
 
+  /**
+   * ⚠️ **2026-11-14 P2-6** —— 退出登录二次确认弹窗可见性。
+   */
+  const [logoutVisible, setLogoutVisible] = useState(false);
+
   useEffect(() => {
     if (isAuditMode()) return;
     let alive = true;
@@ -200,18 +207,42 @@ export function MeScreen() {
   /**
    * ⚠️ 用户需求：机构码**只在注册时填写** ⇒ 登录后可能没有机构码，
    *    此时不要显示 '8888' 占位，直接省略前缀。
+   *
+   * ⭐ **BUG 修复（2026-11-14）** —— **优先显示昵称**。
+   * 原代码硬编码 `${org} · ${phone||email}`，完全忽略了 `user.nickname`
+   * ⇒ 用户在「设置」里改完昵称回到「我的」页看到的还是旧的手机号/邮箱前缀。
+   * 原型 `nickName()`（`20261102.html` L2246）也是 `FS.nick || (org · email)`。
    */
   const displayName = user.logged
-    ? `${user.org ? `${user.org} · ` : ''}${user.phone || user.email?.split('@')[0] || 'demo'}`
+    ? user.nickname ||
+      `${user.org ? `${user.org} · ` : ''}${user.phone || user.email?.split('@')[0] || 'demo'}`
     : '登录 / 注册';
   const displaySub = user.logged
     ? account.opened
       ? `已开户 · ${ACCOUNT_TYPE_LABEL[account.accountType ?? 'cn']}${user.email ? ` ${maskEmail(user.email)}` : ''}`
-      : '未开户 · 立即完成实名认证'
+      : /**
+       * ⚠️ **2026-11-14** —— 实名**审核中**不要再显示「未开户 · 立即完成实名认证」
+       *   （用户会以为没实名成功，反复提交 ⇒ 后端 `40302` 拒绝 ⇒ 死循环）。
+       */
+        account.auditStatus === 'pending'
+        ? '实名审核中 · 通过后即可完成开户'
+        : account.auditStatus === 'rejected'
+          ? `实名未通过${account.auditRemark ? ` · ${account.auditRemark}` : ''} · 请重新提交`
+          : '未开户 · 立即完成实名认证'
     : '使用邮箱登录 / 注册';
 
+  /**
+   * ⭐ **BUG 修复（2026-11-14）** —— 头像文字：
+   * 原型 `avHtml()`（`20261102.html` L2377）：
+   * `a.p!=null ? 预设字 : (nickName().replace(/^.*· /,'')[0]||'华')`
+   * ⇒ **没设置过预设头像**时显示**昵称首字**，不是固定的 '华'。
+   */
   const avatarIndex = user.avatar ?? 0;
   const AVATAR_CH = ['华', '牛', '稳', '金', '星', '投'];
+  const avatarChar =
+    user.avatar != null
+      ? AVATAR_CH[avatarIndex] ?? '华'
+      : (displayName.replace(/^.*· /, '')[0] || '华').toUpperCase();
 
   /** 开户进度（用户需求 2 / 4）—— 显示当前阶段并支持跳转到对应步骤 */
   const progress = openProgress(account);
@@ -374,7 +405,7 @@ export function MeScreen() {
                       { color: user.logged ? (isLightHeader ? colors.ac : '#FFFFFF') : colors.ac, fontSize: 25 },
                     ]}
                   >
-                    {user.logged ? AVATAR_CH[avatarIndex] ?? '华' : '?'}
+                    {user.logged ? avatarChar : '?'}
                   </Text>
                 )}
               </View>
@@ -636,22 +667,7 @@ export function MeScreen() {
         {user.logged && (
           <Block>
             <ScalePressable
-              onPress={async () => {
-                /**
-                 * ⚠️ 用户需求 3：用 `logout()` 而不是 `setUser({ logged:false })`，
-                 *    否则 `account.opened` 不变 ⇒ 底栏「资产」图标不会回归「开户」。
-                 */
-                /**
-                 * ⚠️ **后端接入** —— 先调 `POST /auth/logout` 注销服务端会话，
-                 *    再清本地状态（无论后端成败都清本地，保证用户能退出）。
-                 */
-                try {
-                  await api.auth.logout();
-                } catch {
-                  /* 后端不可用 ⇒ 仍清本地 */
-                }
-                logout();
-              }}
+              onPress={() => setLogoutVisible(true)}
               scale={0.98}
               duration={120}
               style={st.logout}
@@ -664,6 +680,48 @@ export function MeScreen() {
         )}
       </ScrollView>
 
+      {/* ---------------- 退出登录二次确认 ---------------- */}
+      {/**
+       * ⚠️ **2026-11-14 P2-6 修复** —— 退出登录必须**二次确认**。
+       *
+       * 之前点击「退出登录」**直接登出**，无任何提示
+       *   ⇒ 资金类 App 误触即登出（用户反馈「明明还想看持仓，一碰就退出了」）。
+       *
+       * ⇒ 现在弹确认框：标题「确认退出登录？」+ 说明 + 确定 / 取消。
+       *   取消按钮文案用「再想想」降低误触成本。
+       */}
+      <ConfirmDialog
+        visible={logoutVisible}
+        title="确认退出登录？"
+        message="退出后需重新登录才能查看持仓、委托和资金记录。"
+        confirmText="退出登录"
+        cancelText="再想想"
+        onConfirm={async () => {
+          setLogoutVisible(false);
+          /**
+           * ⚠️ 用户需求 3：用 `logout()` 而不是 `setUser({ logged:false })`，
+           *    否则 `account.opened` 不变 ⇒ 底栏「资产」图标不会回归「开户」。
+           */
+          /**
+           * ⚠️ **后端接入** —— 先调 `POST /auth/logout` 注销服务端会话，
+           *    再清本地状态（无论后端成败都清本地，保证用户能退出）。
+           *
+           * ⚠️ **2026-11-14 P0 修复** —— 必须调 `clearTokens()`：
+           *   `api.auth.logout()` 只清了**内存**里的 token，
+           *   `AsyncStorage` 里的 `hst.token` / `hst.refreshToken` 仍在
+           *   ⇒ 重启 App 时 `useSessionBootstrap` 会**自动恢复会话**，
+           *     用户明明点了「退出登录」，却又变成已登录状态。
+           */
+          try {
+            await api.auth.logout();
+          } catch {
+            /* 后端不可用 ⇒ 仍清本地 */
+          }
+          await clearTokens();
+          logout();
+        }}
+        onCancel={() => setLogoutVisible(false)}
+      />
     </View>
   );
 }

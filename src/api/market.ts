@@ -90,6 +90,15 @@ function toQuote(q: ApiQuote): Quote {
     amount: q.amount,
     /** ⚠️ **2026-11-14 实测** —— 后端行情快照带 `avg`（均价），此前被丢弃 */
     avg: q.avg,
+    /**
+     * ⭐ **2026-11-14 后端新增** —— 主动买入 / 主动卖出 / 主动净额。
+     *
+     * 用途：详情页「资金流向 → 成交统计」的「主动买入 / 主动卖出」两行
+     * 此前是 `--`（后端没数据）⇒ 现在有真实值。
+     */
+    activeBuy: q.activeBuy,
+    activeSell: q.activeSell,
+    activeNet: q.activeNet,
     marketCap: q.marketCap,
     mktCap: q.mktCap,
     pe: q.pe,
@@ -411,10 +420,27 @@ export async function fetchRank(
  * 3.11 / 3.12 资金流向
  * ------------------------------------------------------------------ */
 
+/**
+ * 大盘资金流向。
+ *
+ * @param market 市场
+ * @param period 周期（后端 `period` 字段，如 `5d`；不传 = 当日）
+ * @param days   天数（后端 `days` 字段；不传 = 后端默认）
+ *
+ * ⚠️ **2026-11-14 后端新增字段**（实测样本见 `ApiFundFlow`）：
+ *   `period` / `days` / `trend[]`（近 N 日主力净额序列）/
+ *   `real` / `turnover` / `activeBuy` / `activeSell` / `activeNet` / `trackCount`
+ *
+ * ⚠️ 老版本后端**没有**这些字段 ⇒ 前端全部按「可选」处理，缺失时降级。
+ */
 export async function fetchFundFlow(
   market: 'CN' | 'HK' | 'US',
+  period?: string,
+  days?: number,
 ): Promise<ApiFundFlow> {
-  return get<ApiFundFlow>('/market/fund-flow', { query: { market } });
+  return get<ApiFundFlow>('/market/fund-flow', {
+    query: { market, period, days },
+  });
 }
 
 export async function fetchFundFlowRanking(

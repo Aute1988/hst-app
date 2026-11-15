@@ -26,6 +26,7 @@ import { chooseImageSource } from '../utils/imagePicker';
 import { useAppStore } from '../store/useAppStore';
 import { isAuditMode } from '../utils/audit';
 import { waitForToken } from '../api/tokenReady';
+import { useRequireAccount } from '../hooks/useRequireAccount';
 import type { ApiDepositChannels, ApiUsdtDepositConfig } from '../api/types';
 import * as api from '../api';
 import type { RootStackParamList } from '../navigation/routes';
@@ -49,6 +50,15 @@ export function DepositScreen() {
   const { showToast } = useToast();
   /** ⚠️ 用户需求 1：提交充值时生成充值订单 */
   const addDepositOrder = useAppStore((s) => s.addDepositOrder);
+
+  /**
+   * ⚠️ **2026-11-15 用户反馈：「登录账号还没开户，居然就可以充值了」**
+   *
+   * ⇒ 充值属于**资金类**功能，必须**已开户**才能进（原型 `needAcct()`）。
+   *   这里做**页面级**拦截（而不只是在入口按钮拦截），
+   *   保证任何路径（资产页快捷按钮 / 我的页 / 交易大厅 / 深链）都进不来。
+   */
+  const allowed = useRequireAccount();
 
   /**
    * ⚠️ **2026-11-15 用户需求** —— 默认币种改为 **USD**。
@@ -285,6 +295,22 @@ export function DepositScreen() {
       setSubmitting(false);
     }
   };
+
+  /**
+   * ⚠️ **2026-11-15** —— 未开户（或未登录）时**不渲染充值页内容**。
+   *
+   * 用户反馈：「没开户就可以打开充值页面」。
+   * ⇒ 页面级门禁：判定未通过 ⇒ 只显示空壳（保留状态栏背景，避免闪白）。
+   */
+  if (!allowed) {
+    return (
+      <View style={[st.root, { backgroundColor: colors.bg }]}>
+        <View style={{ paddingTop: insets.top, backgroundColor: colors.card }}>
+          <NavBar title="资金存入" onBack={() => navigation.goBack()} />
+        </View>
+      </View>
+    );
+  }
 
   return (
     <View style={[st.root, { backgroundColor: colors.bg }]}>

@@ -90,10 +90,12 @@ import { AvatarSheet, NicknameSheet, PasswordSheet } from '../components/profile
 import { FundPasswordSheet } from '../components/fundPassword';
 import { ScalePressable, ShiftPressable } from '../components/press';
 import { useToast } from '../components/toast';
+import { ConfirmDialog } from '../components/confirmDialog';
 import { useToggleKnob } from '../hooks/useAnimations';
 import { useAppStore } from '../store/useAppStore';
 import { clearCache, isCacheCleared } from '../utils/cache';
 import { isAuditMode } from '../utils/audit';
+import { clearTokens } from '../hooks/useSession';
 import * as api from '../api';
 import type { RootStackParamList } from '../navigation/routes';
 
@@ -270,6 +272,10 @@ export function SettingsScreen() {
   /** ⚠️ 用户需求 1：设置页可**修改资金密码** */
   const [fundPwVisible, setFundPwVisible] = useState(false);
   /**
+   * ⚠️ **2026-11-14 P2-6** —— 退出登录二次确认弹窗可见性。
+   */
+  const [logoutVisible, setLogoutVisible] = useState(false);
+  /**
    * 缓存大小（清除缓存）—— 对应原型 `#cacheSz`。
    *
    * 原型 `20261102.html` L2250：`${FS.cache0?'0 KB':'12.6 MB'}`
@@ -281,7 +287,7 @@ export function SettingsScreen() {
   const user = useAppStore((s) => s.user);
   const setUser = useAppStore((s) => s.setUser);
   const logout = useAppStore((s) => s.logout);
-  /** ⚠️ 用户需求 1：资金密码保存在 `account.fundPassword` */
+  /** ⚠️ **2026-11-14 P0** —— 只存「是否已设置」标志，不存明文密码 */
   const account = useAppStore((s) => s.account);
   const setAccount = useAppStore((s) => s.setAccount);
 
@@ -458,12 +464,12 @@ export function SettingsScreen() {
             <View style={st.nm}>
               <Text style={labelStyle}>资金密码</Text>
               <Text style={subStyle}>
-                {account.fundPassword
+                {account.hasFundPassword
                   ? '已设置，用于资金提取等敏感操作'
                   : '未设置，设置后可用于资金提取'}
               </Text>
             </View>
-            <Text style={frStyle}>{account.fundPassword ? '修改' : '去设置'} ›</Text>
+            <Text style={frStyle}>{account.hasFundPassword ? '修改' : '去设置'} ›</Text>
           </ShiftPressable>
         </FCard>
 
@@ -672,10 +678,7 @@ export function SettingsScreen() {
          * 覆写为 `background:var(--card); color:var(--up)`。
          */}
         <ScalePressable
-          onPress={() => {
-            logout();
-            navigation.goBack();
-          }}
+          onPress={() => setLogoutVisible(true)}
           scale={0.98}
           duration={120}
           style={[
@@ -760,8 +763,43 @@ export function SettingsScreen() {
       <FundPasswordSheet
         visible={fundPwVisible}
         onClose={() => setFundPwVisible(false)}
-        hasPassword={!!account.fundPassword}
-        onSuccess={(pw) => setAccount({ fundPassword: pw })}
+        hasPassword={!!account.hasFundPassword}
+        onSuccess={() => setAccount({ hasFundPassword: true })}
+      />
+
+      {/* ---------------- 退出登录二次确认 ---------------- */}
+      {/**
+       * ⚠️ **2026-11-14 P2-6 修复** —— 退出登录必须**二次确认**。
+       *
+       * 之前点击「退出登录」**直接登出**，无任何提示 ⇒ 误触即登出。
+       * 与 `MeScreen` 的退出入口保持一致。
+       */}
+      <ConfirmDialog
+        visible={logoutVisible}
+        title="确认退出登录？"
+        message="退出后需重新登录才能查看持仓、委托和资金记录。"
+        confirmText="退出登录"
+        cancelText="再想想"
+        onConfirm={async () => {
+          setLogoutVisible(false);
+          /**
+           * ⚠️ **2026-11-14 P0 修复** —— 退出登录必须做三件事：
+           *   ① `POST /auth/logout` 注销服务端会话（原来**完全没调**）；
+           *   ② `clearTokens()` 清掉 `AsyncStorage` 里的 `hst.token` /
+           *      `hst.refreshToken`
+           *      （原来只清了内存 ⇒ 重启 App 会**自动登录回来**）；
+           *   ③ `logout()` 清本地 store（登录态 / 账户 / 消息 / 角标）。
+           */
+          try {
+            await api.auth.logout();
+          } catch {
+            /* 后端不可用 ⇒ 仍清本地 */
+          }
+          await clearTokens();
+          logout();
+          navigation.goBack();
+        }}
+        onCancel={() => setLogoutVisible(false)}
       />
     </View>
   );

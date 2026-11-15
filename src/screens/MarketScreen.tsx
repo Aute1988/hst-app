@@ -44,7 +44,7 @@ import { useMarketClock } from '../hooks/useLiveQuotes';
 import { ALL_QUOTES } from '../data/quotes';
 import { marketStatusText } from '../utils/marketSession';
 import { calcChange } from '../utils/format';
-import { useRemoteMarket, useRemoteIndices } from '../hooks/useRemoteData';
+import { useRemoteWatchlist, useRemoteMarket, useRemoteIndices } from '../hooks/useRemoteData';
 import { useAccountGuard } from '../hooks/useAccountGuard';
 import { useWatchToggle } from '../hooks/useWatchToggle';
 import { isAuditMode } from '../utils/audit';
@@ -157,6 +157,14 @@ export function MarketScreen() {
   const guardLogin = useAccountGuard('login');
 
   const mkt = LABEL_TO_MKT[tab];
+
+  /**
+   * ⚠️ **2026-11-14** —— 自选列表同步（`GET /user/watchlist`）。
+   *
+   * 用户在「热门列表」加自选后需要立即反应（按钮从「+」变「✓」）。
+   * 这里拉一次后端自选列表来验证本地状态。
+   */
+  useRemoteWatchlist();
 
   /**
    * ⚠️ **后端行情接入** —— 拉取当前市场的真实行情。
@@ -650,6 +658,12 @@ export function MarketScreen() {
           first={i === 0}
           onPress={() => openDetail(code)}
           showAdd
+          /**
+           * ⭐ **2026-11-14 用户需求** —— 「热门A股，港股，美股，都没有涨跌幅，需要加上」。
+           *
+           * ⇒ 热门列表**强制显示涨跌幅色块**（`mode="hot"` 默认不显示）。
+           */
+          showPct
           watched={watchlist.includes(code)}
           onAddWatch={() => toggleWatch(code)}
         />

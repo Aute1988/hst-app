@@ -37,7 +37,6 @@ jobs:
 
       - name: 边框颜色检查（防 RN 黑色默认边框）
         run: npm run check:borders
-
       - name: 导出 Android Bundle
         run: npx expo export --platform android --output-dir .ci-export-android
 

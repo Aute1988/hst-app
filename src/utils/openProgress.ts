@@ -54,6 +54,34 @@ export function openProgress(account: AccountState): OpenProgress {
     };
   }
 
+  /**
+   * ⚠️ **2026-11-14** —— 实名**审核中 / 已驳回** ⇒ 单独文案。
+   *
+   * 后端 `open_step` 在审核通过前一直是 `0`（只有 `SmrzAuditService::recalcStep()`
+   * 通过后才推进）⇒ 不能用 `step` 判断用户是否已实名。
+   *
+   * - 审核中：显示「实名审核中」，**不提供提交入口**（后端会返 `40302`）。
+   * - 已驳回：显示「实名未通过」，允许重新提交。
+   */
+  if (account.auditStatus === 'pending') {
+    return {
+      step: 0,
+      label: '实名审核中',
+      status: '审核中',
+      nextLabel: '等待审核通过',
+      done: false,
+    };
+  }
+  if (account.auditStatus === 'rejected') {
+    return {
+      step: 0,
+      label: '实名认证',
+      status: '未通过',
+      nextLabel: '重新提交实名认证',
+      done: false,
+    };
+  }
+
   return {
     step,
     label: STEP_LABEL[step],

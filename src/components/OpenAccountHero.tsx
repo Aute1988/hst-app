@@ -362,10 +362,20 @@ export function OpenAccountHero({
                 { borderRadius: 8.9 * q },
               ]}
             >
+              {/**
+               * ⚠️ **2026-11-15 用户需求** —— 这段文字**居中**。
+               *   （原为绝对定位 + 左内边距，文字偏左。）
+               */}
               <Text
                 style={[
                   st.advisorText,
-                  { left: 5 * q, fontSize: 3.4 * q, lineHeight: 8.9 * q },
+                  {
+                    left: 0,
+                    right: 6 * q,
+                    textAlign: 'center',
+                    fontSize: 3.4 * q,
+                    lineHeight: 8.9 * q,
+                  },
                 ]}
               >
                 一键联系客服，为您提供专业咨询
@@ -408,7 +418,7 @@ function AdvisorSheet({
   onClose: () => void;
   onOnline: () => void;
 }) {
-  const { colors, fontScale } = useTheme();
+  const { fontScale } = useTheme();
   const maskOpacity = useMaskFade(visible, 220);
   const slide = useSheetSlide(visible, 240);
 
@@ -522,7 +532,8 @@ const st = StyleSheet.create({
     justifyContent: 'center',
     overflow: 'hidden',
   },
-  advisorText: { position: 'absolute', color: '#333333' },
+  /** ⚠️ 2026-11-15：文字居中（left/right 由 JSX 注入） */
+  advisorText: { position: 'absolute', color: '#333333', textAlign: 'center' },
   advisorArrow: { position: 'absolute', color: '#555555' },
 
   /* `.sr-only` */

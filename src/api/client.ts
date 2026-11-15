@@ -17,6 +17,8 @@ import {
   CODE_UNAUTHORIZED,
   type ApiEnvelope,
 } from './config';
+import { USE_LEGACY_FETCH } from './env';
+import { xhrFetch } from './xhrFetch';
 
 /** 业务异常 */
 export class ApiError extends Error {
@@ -115,6 +117,35 @@ export function setUnauthorizedHandler(fn: UnauthorizedHandler | null): void {
  *     而不是被回退机制带进黑洞。
  *   - 业务错误码（`4xxxx` / `40100`）本来也不该触发回退，行为不变。
  * ------------------------------------------------------------------ */
+
+/**
+ * ⚠️ **实际使用的 fetch 实现**（2026-11-15）。
+ *
+ * RN 0.88 + New Architecture 的内置 fetch 在 **multipart/form-data** 上
+ * 请求**发不出去**（后端 access log 里看不到 `POST /files/upload`）
+ * ⇒ 客户端直接抛 `TypeError: Network request failed` ⇒ 用户看到「网络异常」。
+ *
+ * ⇒ 通过环境变量 `EXPO_PUBLIC_USE_LEGACY_FETCH=1` 回退到 **XHR 版 fetch**
+ *    （走老网络栈，multipart 正常）。
+ *
+ * ⚠️ **Web 端永远用浏览器原生 fetch** —— 那里没有 RN 的网络栈问题，
+ *    且浏览器 fetch 支持流式响应 / `headers.get()` 等完整 API。
+ */
+const IS_WEB = typeof document !== 'undefined';
+
+const nativeFetch: typeof fetch =
+  !IS_WEB && typeof fetch === 'function' ? fetch : (globalThis.fetch as typeof fetch);
+
+function doFetch(url: string, init: RequestInit): Promise<Response> {
+  if (
+    USE_LEGACY_FETCH &&
+    !IS_WEB &&
+    typeof XMLHttpRequest !== 'undefined'
+  ) {
+    return xhrFetch(url, init as Parameters<typeof xhrFetch>[1]) as unknown as Promise<Response>;
+  }
+  return nativeFetch(url, init);
+}
 
 /**
  * ⚠️ **当前使用的地址** —— 单地址，直接返回 `API_BASE`。
@@ -216,6 +247,17 @@ function extractServerError(html: string): string | null {
     return `服务器内部错误：${exc[2].trim().slice(0, 160)}`;
   }
 
+  /**
+   * ②-b ThinkPHP 的 `<h1>` 异常消息（2026-11-14）。
+   *
+   * 例：`数据表字段不存在:[update_time]`（`part_ipo_order` 缺 `update_time` 列）。
+   * ⇒ 直接把消息抽出来给用户/日志，比「服务暂时不可用」有用得多。
+   */
+  const h1 = /<h1[^>]*>\s*([^<]{2,200}?)\s*<\/h1>/i.exec(html);
+  if (h1) {
+    return `服务器内部错误：${h1[1].trim().slice(0, 160)}`;
+  }
+
   /* ③ 兜底 */
   if (/系统发生错误|<title>\s*error/i.test(html)) {
     return '服务暂时不可用，请稍后重试';
@@ -277,7 +319,7 @@ export async function request<T>(
 
   let res: Response;
   try {
-    res = await fetch(url, {
+    res = await doFetch(url, {
       method,
       headers,
       body: form !== undefined ? form : body === undefined ? undefined : JSON.stringify(body),
@@ -434,7 +476,7 @@ async function renewAccessToken(): Promise<string | null> {
     try {
       const ctrl = new AbortController();
       const timer = setTimeout(() => ctrl.abort(), API_TIMEOUT);
-      const res = await fetch(`${currentBase()}/auth/refresh`, {
+      const res = await doFetch(`${currentBase()}/auth/refresh`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
         body: JSON.stringify({ refreshToken: rt }),

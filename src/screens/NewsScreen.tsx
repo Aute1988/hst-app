@@ -13,7 +13,7 @@
  *   `.headline li` 头条点击            → 跳转文章详情
  */
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { View, Text, ScrollView, StyleSheet, Animated, Pressable } from 'react-native';
+import { View, Text, ScrollView, StyleSheet, Animated, Pressable, Image } from 'react-native';
 import { LinearGradient } from 'expo-linear-gradient';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useNavigation } from '@react-navigation/native';
@@ -94,6 +94,12 @@ export type NewsItemData = {
   down?: boolean;
   /** ⚠️ **后端接入** —— 资讯 ID（`GET /news/{id}` 拉正文） */
   id?: string;
+  /**
+   * ⚠️ **2026-11-15 用户需求** —— 图片地址（`GET /news/list` 的 `thumbUrl`）。
+   *
+   * ⇒ **没有图片就不渲染缩略图块**（不显示占位图），文字铺满整行。
+   */
+  thumbUrl?: string;
 };
 
 /**
@@ -150,11 +156,20 @@ function NewsItem({
           <Text style={[st.newsTime, { color: colors.t3, fontSize: 11.5 * fontScale }]}>{item.time}</Text>
         </View>
       </View>
-      <View style={[st.newsThumb, { backgroundColor: item.bg[0] }]}>
-        <Text style={[st.newsThumbText, { color: '#FFFFFF', fontSize: 17 * fontScale }]}>
-          {item.thumb}
-        </Text>
-      </View>
+      {/**
+       * ⚠️ **2026-11-15 用户需求** —— 「要识别有没有图片，没有图片的话
+       *    不要显示一个占位图」。
+       *
+       * ⇒ 有 `thumbUrl` ⇒ 渲染真实图片；
+       * ⇒ 无 `thumbUrl` ⇒ **不渲染任何缩略图块**（文字铺满整行）。
+       */}
+      {item.thumbUrl ? (
+        <Image
+          source={{ uri: item.thumbUrl }}
+          style={[st.newsThumb, { backgroundColor: item.bg[0] }]}
+          resizeMode="cover"
+        />
+      ) : null}
     </ScalePressable>
   );
 }
@@ -626,6 +641,7 @@ export function NewsScreen() {
             tag: n.tag ?? '',
             time: n.time ?? '',
             thumb: n.thumb ?? '',
+            thumbUrl: n.thumbUrl ?? '',
             bg: (n.bg?.length ? n.bg : ['#6FB6F2', '#2D73C7']) as [string, string],
             top: n.top,
             down: n.down,
@@ -1098,8 +1114,8 @@ const st = StyleSheet.create({
     borderRadius: 8,
     alignItems: 'center',
     justifyContent: 'center',
+    overflow: 'hidden',
   },
-  newsThumbText: { fontWeight: '900', textAlign: 'center', lineHeight: 20.4 },
 
   /* `.ipo-ent` */
   ipoEntWrap: { marginHorizontal: 12, marginTop: 10, borderRadius: 14, overflow: 'hidden' },

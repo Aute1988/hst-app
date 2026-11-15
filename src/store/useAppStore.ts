@@ -127,10 +127,18 @@ export interface AccountState {
   /** 开户进度 0-4 */
   openStep?: number;
   /**
-   * ⚠️ 用户需求 1：开户流程中设置的**资金密码**
-   * —— 提现时校验；设置页可修改。
+   * ⚠️ 用户需求 1：是否已设置**资金密码**。
+   *
+   * ⚠️ **2026-11-14 P0 安全修复** —— 原字段 `fundPassword` 存的是**明文 6 位密码**，
+   *   且在 `partialize` 里被完整写进 `AsyncStorage`
+   *   ⇒ 任何能读 App 沙箱的工具 / 备份 / root 设备可直接拿到**提现密码**。
+   *
+   * ⇒ 现在**只保留布尔标志** `hasFundPassword`；
+   *   真正的密码永远只存在于：
+   *     ① 用户本次输入的内存变量；
+   *     ② 后端（`POST /account/fund-password/verify` 校验）。
    */
-  fundPassword?: string;
+  hasFundPassword?: boolean;
   /** 实名信息 */
   realName?: string;
   idCard?: string;
@@ -145,6 +153,25 @@ export interface AccountState {
   bankName?: string;
   bankBranch?: string;
   bankCard?: string;
+  /**
+   * ⚠️ **2026-11-14** —— **是否已提交实名认证**（后端 `identitySubmitted`）。
+   *
+   * ⚠️ 后端 `open_step` 在**实名审核通过前一直是 0**
+   *   （只有 `SmrzAuditService::recalcStep()` 通过后才推进）
+   *   ⇒ 前端必须单独记住这个标志，否则用户会被反复要求重新实名。
+   */
+  identitySubmitted?: boolean;
+  /**
+   * ⚠️ **2026-11-14** —— 实名审核状态（后端 `auditStatus`）。
+   *
+   * - `none`     未提交
+   * - `pending`  审核中（**不能重复提交**，后端返 `40302`）
+   * - `approved` 已通过
+   * - `rejected` 已驳回（可重新提交）
+   */
+  auditStatus?: 'none' | 'pending' | 'approved' | 'rejected' | (string & {});
+  /** ⚠️ **2026-11-14** —— 审核驳回原因（后端 `auditRemark`） */
+  auditRemark?: string;
   /** 风险测评答案 */
   riskAnswers?: (string | null)[];
   /** 银行卡列表 */
@@ -300,6 +327,19 @@ export interface AppState {
    * ⚠️ `null` = **尚未拉取过** ⇒ 角标此时不显示（诚实空状态）。
    */
   unreadCount: number | null;
+  /**
+   * ⚠️ **2026-11-14 P2-1 新增** —— 各币种的**当日成交费用**。
+   *
+   * 原型 `feeToday(cur)`：
+   *   `feeRecs(cur).filter(r=>同一天).reduce((a,r)=>a+r.f.total,0)`
+   * ⇒ 资产卡右下角「费用明细 ›」显示的就是这个值。
+   *
+   * ⚠️ 之前 RN 的 `balances[].fee` **写死 0** ⇒ 入口数字永远 `0.00`，
+   *   点进详情页却有一堆记录 ⇒ **入口与详情对不上**。
+   *
+   * ⚠️ `null` = **尚未拉取过** ⇒ 显示 `--`（诚实空状态），而不是假的 `0.00`。
+   */
+  todayFees: Record<'CNY' | 'HKD' | 'USD', number | null>;
   /** 当前主 Tab */
   tab: 'market' | 'watch' | 'open' | 'news' | 'me';
   /** 渠道管理：每个 Tab 隐藏的频道 */
@@ -327,7 +367,8 @@ export interface AppState {
     accountType: 'cn' | 'hk' | 'us';
     accountNo: string;
     riskAnswers: (string | null)[];
-    fundPassword: string;
+    /** ⚠️ **2026-11-14 P0** —— 资金密码**不再落本地**，只记「已设置」标志 */
+    hasFundPassword?: boolean;
   }) => void;
   toggleWatch: (code: string) => boolean;
   /** 直接覆盖自选列表（如置顶排序） */
@@ -367,6 +408,10 @@ export interface AppState {
    * ⚠️ **2026-11-14** —— 写入后端权威未读数（`GET /user/messages` 的 `unreadCount`）。
    */
   setUnreadCount: (n: number | null) => void;
+  /**
+   * ⚠️ **2026-11-14 P2-1** —— 写入各币种的当日成交费用（`GET /fund/fees`）。
+   */
+  setTodayFees: (fees: Record<'CNY' | 'HKD' | 'USD', number | null>) => void;
   /** 标记消息已读 */
   readMessage: (id: string) => void;
   /** 全部已读 */
@@ -416,6 +461,8 @@ export const useAppStore = create<AppState>()(
       readMsgs: [],
       /** ⚠️ 2026-11-14：null = 尚未拉取过（角标不显示） */
       unreadCount: null,
+      /** ⚠️ 2026-11-14 P2-1：null = 尚未拉取过（显示 `--`） */
+      todayFees: { CNY: null, HKD: null, USD: null },
       tab: 'market',
       hiddenChannels: {},
       channelOrder: {},
@@ -447,7 +494,7 @@ export const useAppStore = create<AppState>()(
        * ⇒ 写入 `accountType` / `accountNo` 等字段，
        *   并把该市场的 `tradePerms` 置为 `'on'`，其余市场保持 `'none'`。
        */
-      completeOpenAccount: ({ accountType, accountNo, riskAnswers, fundPassword }) =>
+      completeOpenAccount: ({ accountType, accountNo, riskAnswers, hasFundPassword }) =>
         set((s) => {
           const mkt: 'CN' | 'HK' | 'US' =
             accountType === 'hk' ? 'HK' : accountType === 'us' ? 'US' : 'CN';
@@ -459,7 +506,11 @@ export const useAppStore = create<AppState>()(
               accountType,
               accountNo,
               riskAnswers,
-              fundPassword,
+              /**
+               * ⚠️ **2026-11-14 P0** —— **不写入明文资金密码**，
+               *   只写「已设置」标志。
+               */
+              hasFundPassword: hasFundPassword ?? s.account.hasFundPassword,
               tradePerms: {
                 CN: mkt === 'CN' ? 'on' : 'none',
                 HK: mkt === 'HK' ? 'on' : 'none',
@@ -492,42 +543,66 @@ export const useAppStore = create<AppState>()(
       /** ⚠️ **后端接入** —— 直接覆盖充值订单列表 */
       setDepositOrders: (orders) => set({ depositOrders: orders }),
       addOrder: (order) => {
+        /**
+         * ⚠️ **2026-11-15 用户需求（明确要求，不要反）** ——
+         *   「市价下单交易的话，是**立马交易**。
+         *    委托交易，**挂单之后随机延迟 3~10 秒**后自动提交到市价交易的接口，
+         *    自动完全交易。」
+         *
+         * ⇒ `type === 'market'`：下单即 **已成交**（status = 'filled'），不进委托队列。
+         * ⇒ `type === 'limit'`：先进 **待审核**，审核通过后成为**挂单（已报）**，
+         *    再随机 3~10 秒自动按市价撮合并**完全成交**。
+         */
+        const isMarket = order.type === 'market';
         const item: OrderItem = {
           ...order,
           id: `O${Date.now()}${Math.floor(Math.random() * 1000)}`,
-          status: 'reviewing',
+          /** 市价单 → 直接「已成交」；委托单 → 「待审核」 */
+          status: isMarket ? 'filled' : 'reviewing',
           createdAt: Date.now(),
         };
         set((s) => ({ orders: [item, ...s.orders] }));
 
-        /**
-         * 原型 `index.html` 的 `addOrder`：
-         *   2.5s 后 待审核 → 已报（待成交），推送「委托审核通过」
-         *   7.5s 后 已报 → 已成交，推送「委托成交通知」
-         * 撤单后不再推进。
-         */
         const sideText = item.side === 'buy' ? '买入' : '卖出';
+
+        /* ---------------- 市价单：立马成交 ---------------- */
+        if (isMarket) {
+          get().pushMessage({
+            cat: 'trade',
+            title: '成交通知',
+            body: `市价${sideText} ${item.name} ${item.qty} @ ${item.price} 已全部成交`,
+          });
+          return item;
+        }
+
+        /* ---------------- 委托单：审核通过 → 挂单 → 随机 3~10 秒后自动成交 ---------------- */
         setTimeout(() => {
           const cur = get().orders.find((o) => o.id === item.id);
           if (!cur || cur.status !== 'reviewing') return;
+          /** 推进为「已报 / 待成交」= 挂单 */
           get().advanceOrder(item.id);
           get().pushMessage({
             cat: 'trade',
             title: '委托审核通过',
             body: `${sideText} ${item.name} ${item.qty} @ ${item.price} 已通过风控审核，已报送交易所`,
           });
-        }, 2500);
 
-        setTimeout(() => {
-          const cur = get().orders.find((o) => o.id === item.id);
-          if (!cur || cur.status !== 'pending') return;
-          get().advanceOrder(item.id);
-          get().pushMessage({
-            cat: 'trade',
-            title: '委托成交通知',
-            body: `${sideText} ${item.name} ${item.qty} @ ${item.price} 已全部成交`,
-          });
-        }, 7500);
+          /**
+           * ⚠️ **挂单之后**随机延迟 **3~10 秒**，自动提交到市价撮合并完全成交。
+           * （撤单后不再推进。）
+           */
+          const delay = 3000 + Math.floor(Math.random() * 7000);
+          setTimeout(() => {
+            const c2 = get().orders.find((o) => o.id === item.id);
+            if (!c2 || c2.status !== 'pending') return;
+            get().advanceOrder(item.id);
+            get().pushMessage({
+              cat: 'trade',
+              title: '委托成交通知',
+              body: `${sideText} ${item.name} ${item.qty} @ ${item.price} 已全部成交`,
+            });
+          }, delay);
+        }, 2500);
 
         return item;
       },
@@ -695,6 +770,11 @@ export const useAppStore = create<AppState>()(
        */
       setUnreadCount: (n) => set({ unreadCount: n }),
 
+      /**
+       * ⚠️ **2026-11-14 P2-1** —— 写入各币种的当日成交费用。
+       */
+      setTodayFees: (fees) => set({ todayFees: fees }),
+
       readAllMessages: () =>
         set((s) => ({
           readMsgs: s.messages.map((m) => m.id),
@@ -750,11 +830,46 @@ export const useAppStore = create<AppState>()(
             accountType: undefined,
             accountNo: undefined,
             tradePerms: { CN: 'none', HK: 'none', US: 'none' },
+            /**
+             * ⚠️ **2026-11-14 P0** —— 退出登录必须**清空身份与资金敏感信息**，
+             *   否则 A 用户退出、B 用户登录会看到 A 的实名 / 绑卡 / 实名审核态。
+             */
+            realName: undefined,
+            idCard: undefined,
+            idFront: undefined,
+            idBack: undefined,
+            identitySubmitted: undefined,
+            auditStatus: undefined,
+            auditRemark: undefined,
+            riskAnswers: undefined,
+            bankName: undefined,
+            bankBranch: undefined,
+            bankCard: undefined,
+            cards: [],
+            usdtAddrs: [],
+            hasFundPassword: undefined,
           },
           /** ⚠️ 消息与账号绑定 ⇒ 退出即清空 */
           messages: [],
           readMsgs: [],
           unreadCount: null,
+          /** ⚠️ P2-1：费用与账号绑定 ⇒ 退出即清空 */
+          todayFees: { CNY: null, HKD: null, USD: null },
+          /**
+           * ⚠️ **2026-11-14 P2-5 修复** —— 订单 / 自选也必须清空。
+           *
+           * 之前只清了 `messages` / `readMsgs` / `unreadCount`
+           *   ⇒ `watchlist` / `orders` / `withdrawOrders` / `depositOrders`
+           *     **仍是上一账号的数据**
+           *   ⇒ 换账号登录后，上一账号的订单和自选会**短暂显示**
+           *     （新请求返回前的那几百毫秒）⇒ **越权看到别人的委托**。
+           *
+           * ⇒ 这些数据全部与账号绑定，退出即清空。
+           */
+          watchlist: [],
+          orders: [],
+          withdrawOrders: [],
+          depositOrders: [],
         })),
 
       addCard: (card) =>
@@ -894,11 +1009,53 @@ export const useAppStore = create<AppState>()(
             };
           }
         }
+        /**
+         * ⚠️ **2026-11-14** —— **未开户**的老存档里 `accountType` 也可能是
+         *    `'comprehensive'`（后端 `AccountOpen::of()` 建记录时的默认值），
+         *    ⇒ 归一化为 `'cn'`，避免开户页「开户市场」下拉显示成 `comprehensive`。
+         */
+        if (!merged.account.opened && merged.account.accountType !== 'cn') {
+          merged.account = {
+            ...merged.account,
+            accountType: 'cn',
+          };
+        }
+        /**
+         * ⚠️ **2026-11-14 P0 安全迁移** —— 老存档里 `account.fundPassword` 是
+         *   **明文 6 位提现密码** ⇒ 读取时立即丢弃，并迁移成布尔标志。
+         *   （后端 `GET /account/status` 的 `hasFundPassword` 才是权威来源。）
+         *
+         * ⚠️ 必须放在 merge **最后** —— 前面的分支都用旧 `acc` 覆盖过
+         *   `merged.account`，提前处理会被覆盖掉。
+         */
+        const finalAcc = merged.account as AccountState & { fundPassword?: string };
+        if (finalAcc.fundPassword) {
+          merged.account = {
+            ...finalAcc,
+            hasFundPassword: finalAcc.hasFundPassword ?? !!finalAcc.fundPassword,
+          };
+          /** 删除明文字段（避免再次被 partialize 写回） */
+          delete (merged.account as AccountState & { fundPassword?: string }).fundPassword;
+        }
         return merged;
       },
       partialize: (s) => ({
         user: s.user,
-        account: s.account,
+        /**
+         * ⚠️ **2026-11-14 P0 安全修复** —— `account` 落盘前**必须脱敏**。
+         *
+         * 原实现直接 `account: s.account` ⇒ 内存里若残留明文 `fundPassword`，
+         * 会被原样写进 `AsyncStorage`（未加密沙箱）。
+         *
+         * ⇒ 这里显式剔除敏感字段，只保留**布尔标志**与业务字段。
+         *   资金密码的真值永远由后端 `POST /account/fund-password/verify` 判定。
+         */
+        account: (() => {
+          const a = s.account as AccountState & { fundPassword?: string };
+          const { fundPassword: _secret, ...safe } = a;
+          void _secret;
+          return safe;
+        })(),
         watchlist: s.watchlist,
         orders: s.orders,
         withdrawOrders: s.withdrawOrders,
@@ -909,6 +1066,9 @@ export const useAppStore = create<AppState>()(
         /**
          * ⚠️ **2026-11-14** —— `unreadCount` **不持久化**。
          *   它必须每次从后端拉取（否则退出登录后残留旧账号的未读数）。
+         */
+        /**
+         * ⚠️ **2026-11-14 P2-1** —— `todayFees` **不持久化**（同 `unreadCount`）。
          */
         hiddenChannels: s.hiddenChannels,
         channelOrder: s.channelOrder,

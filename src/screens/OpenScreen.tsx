@@ -8,7 +8,7 @@
  *   3. 快捷按钮卡：资金存入 / 资金提取 / 交易大厅 / 资金转换 / 我的订单
  *   4. 持仓分布 / 当日订单 双 Tab
  */
-import React, { useMemo, useState } from 'react';
+import React, { useCallback, useMemo, useState } from 'react';
 import { View, Text, ScrollView, StyleSheet, Animated, Pressable } from 'react-native';
 import Svg, { Path } from 'react-native-svg';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -16,7 +16,7 @@ import { useNavigation } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { useTheme } from '../theme/ThemeContext';
 import { FONT_SIZE } from '../theme/tokens';
-import { Block, MailBadge } from '../components/ui';
+import { Block, MailButton } from '../components/ui';
 import { GridTexture, HeroGradient } from '../components/hero';
 import { OpenAccountHero } from '../components/OpenAccountHero';
 import {
@@ -29,23 +29,35 @@ import {
   资金转换,
   订单,
   Common客服,
-  Mail,
 } from '../icons/generated';
 import { useAppStore } from '../store/useAppStore';
 import {
   hms,
   HOLDINGS,
+  HOLDING_LOCKS,
   WALLET,
+  WALLET_SETTLE_AT,
+  walletPendingSettle,
+  walletWithdrawable,
+  settleRuleText as settleRuleTextOf,
 } from '../data/funds';
 import { findQuote } from '../data/quotes';
-import { useRemoteFunds, useFundsVersion } from '../hooks/useRemoteData';
+import {
+  useRemoteFunds,
+  useFundsVersion,
+  useRemoteOrders,
+  useRemoteTodayFees,
+} from '../hooks/useRemoteData';
 import { FEATURE_ROUTES } from '../navigation/featureRoutes';
 import { useAccountGuard } from '../hooks/useAccountGuard';
 import { useTradePermGuard } from '../hooks/useTradePermGuard';
 import { useChevron, useCollapse } from '../hooks/useAnimations';
-import { ScalePressable } from '../components/press';
+import { ScalePressable, ShiftPressable } from '../components/press';
 import { useLiveQuote, useQuotesVersion } from '../hooks/useLiveQuotes';
-import { calcChange } from '../utils/format';
+import { useToast } from '../components/toast';
+import { calcChange, toMs } from '../utils/format';
+import * as api from '../api';
+import type { OrderItem } from '../store/useAppStore';
 import type { RootStackParamList } from '../navigation/routes';
 import { TABBAR_CONTENT_PADDING } from '../navigation/RootNavigator';
 
@@ -85,6 +97,12 @@ interface Holding {
   price: number;
   /** 昨收（后端行情） */
   prev: number;
+  /**
+   * ⭐ **v2.8** —— T+1 锁定股数（A股当日买入不可卖）。
+   */
+  lockedQty: number;
+  /** ⭐ **v2.8** —— 解锁日期（`YYYY-MM-DD`） */
+  unlockDate: string | null;
 }
 
 /** 各币种资产数据 —— **由后端持仓 + 行情 + 钱包实时算出** */
@@ -95,9 +113,22 @@ interface Balance {
   today: number;
   available: number;
   withdrawable: number;
-  fee: number;
+  /**
+   * ⚠️ **2026-11-14 P2-1** —— 当日成交费用。
+   *
+   * ⚠️ `null` = **尚未拉取过** ⇒ 显示 `--`（不是假的 `0.00`）。
+   */
+  fee: number | null;
   /** ⚠️ 该币种**没有任何后端数据**（未登录 / 接口 401 / 空） */
   empty: boolean;
+  /**
+   * ⭐ **v2.8** —— T+1 在途交收金额（已卖出未交收）。
+   *
+   * ⚠️ 这笔钱既不在 `available` 也不在 `frozen` ⇒ 不显示用户会以为钱丢了。
+   */
+  pendingSettle: number;
+  /** ⭐ **v2.8** —— 在途资金的交收时间（毫秒时间戳，`0` = 无在途） */
+  settleAt: number;
 }
 
 const CUR_LABEL: Record<Cur, string> = { CNY: 'CNY', HKD: 'HKD', USD: 'USD' };
@@ -161,7 +192,7 @@ function fmtOrderAmount(amount: number, mkt: 'CN' | 'HK' | 'US'): string {
 
 function HoldingRow({ h }: { h: Holding }) {
   const navigation = useNavigation<Nav>();
-  const { colors, up, down } = useTheme();
+  const { colors, fontScale, up, down } = useTheme();
   const live = useLiveQuote(h.code);
   /**
    * ⚠️ 交易权限守卫 —— 用户需求：
@@ -202,8 +233,27 @@ function HoldingRow({ h }: { h: Holding }) {
       style={[st.hmT, { borderBottomColor: colors.line }]}
     >
       <View style={st.hmTName}>
-        <Text style={[st.hmTNameText, { color: colors.t1 }]}>{h.name}</Text>
-        <Text style={st.hmTSub}>{h.code}</Text>
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
+          <Text style={[st.hmTNameText, { color: colors.t1 }]}>{h.name}</Text>
+          {h.lockedQty > 0 ? (
+            <View
+              style={{
+                paddingHorizontal: 4,
+                paddingVertical: 1,
+                borderRadius: 3,
+                backgroundColor: 'rgba(240,160,32,0.16)',
+              }}
+            >
+              <Text style={{ color: '#E09020', fontSize: 9.5 * fontScale }}>
+                T+1{h.unlockDate ? ` ${h.unlockDate.slice(5)}` : ''}
+              </Text>
+            </View>
+          ) : null}
+        </View>
+        <Text style={st.hmTSub}>
+          {h.code}
+          {h.lockedQty > 0 ? ` · 锁定 ${h.lockedQty.toLocaleString('en-US')} 股` : ''}
+        </Text>
       </View>
       <View style={st.hmTCell1}>
         <Text style={[st.hmTValue, { color: colors.t1 }]}>{num(mv)}</Text>
@@ -389,6 +439,7 @@ export function OpenScreen() {
   const navigation = useNavigation<Nav>();
   const insets = useSafeAreaInsets();
   const { colors, fontScale, up, down } = useTheme();
+  const { showToast } = useToast();
   const [cur, setCur] = useState<Cur>('HKD');
   const [holdTab, setHoldTab] = useState<'pos' | 'ord'>('pos');
   const [expanded, setExpanded] = useState<Record<string, boolean>>({ CN: true, HK: true, US: true });
@@ -399,10 +450,58 @@ export function OpenScreen() {
   const logged = useAppStore((s) => s.user.logged);
   /** 订单列表（用户需求 6 —— mock 模式下已有数据） */
   const orders = useAppStore((s) => s.orders);
+  /** 撤单（走真实后端） */
+  const cancelOrder = useAppStore((s) => s.cancelOrder);
+  /**
+   * ⚠️ **2026-11-14 P2-1** —— 各币种的当日成交费用（`null` = 尚未拉取过）。
+   */
+  const todayFees = useAppStore((s) => s.todayFees);
 
   /** 受限功能守卫（对应原型 `needAcct()` / `needLogin()`） */
   const guardAccount = useAccountGuard('account');
   const guardLogin = useAccountGuard('login');
+
+  /**
+   * ⚠️ **2026-11-14 P1-1 修复** —— 资产页也要拉**真实订单**。
+   *
+   * 之前 `OpenScreen` 只调 `useRemoteFunds()`（钱包 / 持仓），
+   *   订单只在进过「我的订单」页之后才有 ⇒
+   *   **资产页首次进来「当日订单」恒为空**。
+   *
+   * ⇒ 现在直接复用 `useRemoteOrders()`（写入同一个 store，幂等）。
+   */
+  const { refresh: refreshOrders } = useRemoteOrders();
+
+  /**
+   * ⚠️ **2026-11-14 P2-1** —— 拉取各币种的当日成交费用
+   *   （资产卡「费用明细 ›」入口数字）。
+   */
+  useRemoteTodayFees();
+
+  /**
+   * ⚠️ **2026-11-14 P1-1 修复** —— 当日订单补「撤单」按钮。
+   *
+   * 原型 `index.html` L1986 明确有：
+   *   `o.st==='已报'||o.st==='待审核'` 时显 `<i class="mini">撤单</i>`
+   * ⇒ 之前资产页**没有**撤单入口，用户想撤单必须切到「我的订单」页。
+   *
+   * 与 `MyOrdersScreen` 一致：先调后端 `POST /trade/orders/{id}/cancel`，
+   * 成功后才改本地 store，失败提示并刷新列表。
+   */
+  const handleCancelOrder = useCallback(
+    async (o: OrderItem) => {
+      try {
+        await api.trade.cancelOrder(o.id);
+        cancelOrder(o.id);
+        showToast('撤单成功');
+        refreshOrders();
+      } catch (e) {
+        const msg = e instanceof api.ApiError ? e.message : '撤单失败，请稍后重试';
+        showToast(msg);
+      }
+    },
+    [cancelOrder, refreshOrders, showToast],
+  );
 
   /**
    * ⚠️ **后端接入** —— 拉取真实钱包 / 持仓 / 汇率。
@@ -425,6 +524,7 @@ export function OpenScreen() {
     return HOLDINGS.map((h) => {
       const q = findQuote(h.code);
       const mkt = h.market;
+      const lock = HOLDING_LOCKS[h.code];
       return {
         code: h.code,
         name: q?.name ?? h.name,
@@ -434,6 +534,8 @@ export function OpenScreen() {
         cost: h.cost,
         price: q?.p ?? 0,
         prev: q?.prev ?? q?.p ?? 0,
+        lockedQty: lock?.lockedQty ?? 0,
+        unlockDate: lock?.unlockDate ?? null,
       };
     });
   }, [fundsVersion, quotesVersion]);
@@ -443,7 +545,8 @@ export function OpenScreen() {
    *
    * 口径（与原型 `asTab` 一致）：
    *   - 市值 / 盈亏 / 当日盈亏：按持仓所属市场的币种原币计算后求和
-   *   - 可用 / 可取 = 该币种钱包余额
+   *   - 可用 = 该币种钱包**可用余额**（后端 `available`）
+   *   - **可取 = 可用 − 冻结**（原型 `thWithdrawable`）
    *   - 总资产 = 市值 + 可用
    */
   const balances = useMemo<Record<Cur, Balance>>(() => {
@@ -460,28 +563,75 @@ export function OpenScreen() {
         profit,
         today,
         available: cash,
-        withdrawable: cash,
-        fee: 0,
+        /**
+         * ⚠️ **2026-11-14 P2-2 修复** —— 可取资金要**扣掉冻结**。
+         *
+         * 之前 `withdrawable === available` ⇒ 完全没考虑挂单冻结
+         *   ⇒ 用户看到「可取 25000」，实际提现时被后端拒 ⇒ 数字不可信。
+         *
+         * ⇒ 现在用后端 `wallets[].frozen`（`walletWithdrawable()`）。
+         */
+        withdrawable: walletWithdrawable(c),
+        /**
+         * ⚠️ **2026-11-14 P2-1 修复** —— 费用明细不再是写死的 0。
+         *
+         * ⇒ 用 `GET /fund/fees` 算出的**当日**成交费用；
+         *   `null` = 尚未拉取过 ⇒ 显示 `--`（诚实空状态），不是假的 `0.00`。
+         */
+        fee: todayFees[c],
+        /** ⭐ v2.8：T+1 在途交收 */
+        pendingSettle: walletPendingSettle(c),
+        settleAt: WALLET_SETTLE_AT[c] ?? 0,
         /** 无持仓且钱包无余额 ⇒ 无后端数据 */
         empty: rows.length === 0 && cash === 0,
       };
     }
     return out;
-  }, [holdings, fundsVersion]);
+  }, [holdings, fundsVersion, todayFees]);
 
   const bal = balances[cur];
+
+  /**
+   * ⭐ **v2.8** —— 该币种的**资金交收规则文案**（如「港股资金 T+2」）。
+   */
+  const settleRuleText = useMemo(() => settleRuleTextOf(cur), [cur, fundsVersion]);
 
   /**
    * 当日订单（用户需求 6）—— 只取**今天**的委托。
    *
    * ⚠️ mock 数据的 `createdAt` 是「当前时间 - N 分钟」，
    *    若跨零点则不属于今天，这里用自然日判断。
+   *
+   * ⚠️ **2026-11-14 P1-6 修正** —— 必须用 `toMs()` 归一后再比较。
+   *   后端 `GET /trade/orders` 的 `createdAt` 是**秒级**时间戳
+   *   ⇒ 直接拿 `o.createdAt`（秒）跟 `start.getTime()`（毫秒）比
+   *   ⇒ 结果恒为 `false` ⇒ **「当日订单」永远是空的**。
    */
   const todayOrders = useMemo(() => {
     const start = new Date();
     start.setHours(0, 0, 0, 0);
-    return orders.filter((o) => o.createdAt >= start.getTime());
+    const startMs = start.getTime();
+    return orders.filter((o) => {
+      const ms = toMs(o.createdAt);
+      return ms > 0 && ms >= startMs;
+    });
   }, [orders]);
+
+  /**
+   * ⚠️ **2026-11-14 P1-2 修复** —— 「当日订单 (待成交数 / 总数)」角标。
+   *
+   * 原型 `index.html` L1985：
+   *   `当日订单 <small>(${pend}/${O.length})</small>` —— `pend` 是**待成交数**。
+   *
+   * 之前 RN 写成 `({todayOrders.length}/{todayOrders.length})`
+   * ⇒ 两个数字永远相等 ⇒ 角标**零信息量**。
+   *
+   * ⇒ 现在按原型口径：待成交 = `pending` + `reviewing`（未成交的在途委托）。
+   */
+  const todayPendingCount = useMemo(
+    () => todayOrders.filter((o) => o.status === 'pending' || o.status === 'reviewing').length,
+    [todayOrders],
+  );
 
   /** 按市场分组持仓 */
   const grouped = useMemo(() => {
@@ -599,19 +749,20 @@ export function OpenScreen() {
             >
               <Common客服 size={22} color={colors.isDark ? '#E6EEFA' : '#2A2E37'} />
             </ScalePressable>
-            <ScalePressable
+            {/**
+             * ⚠️ **2026-11-14 P1-3 修复** —— 站内信角标改用 `MailButton`。
+             *
+             * 之前这里写死 `<MailBadge count={4} />`
+             * ⇒ 没消息也显示 4（内测反馈过的「没有信息却显示数字」），
+             *   且与「市场 / 我的」两个 Tab 的角标口径不一致
+             *   （那两处用 `MailButton` ⇒ 后端权威 `unreadCount`）。
+             *
+             * ⇒ 现在三个 Tab 统一走 `MailButton`（`unreadCount === null` 时不显示）。
+             */}
+            <MailButton
+              color={colors.isDark ? '#E6EEFA' : '#2A2E37'}
               onPress={() => navigation.navigate('Messages')}
-              scale={0.88}
-              duration={150}
-              hitSlop={8}
-              accessibilityRole="button"
-              accessibilityLabel="站内信"
-            >
-              <View>
-                <Mail size={22} color={colors.isDark ? '#E6EEFA' : '#2A2E37'} />
-                <MailBadge count={4} />
-              </View>
-            </ScalePressable>
+            />
               </>
             ) : null}
           </View>
@@ -641,9 +792,19 @@ export function OpenScreen() {
               ? navigation.navigate('OpenAccount')
               : navigation.navigate('Auth')
           }
-          onLogin={() =>
-            logged ? navigation.navigate('Deposit') : navigation.navigate('Auth')
-          }
+          /**
+           * ⚠️ **2026-11-15 修复** —— 「已有账户？立即登录」点进去**跳到了资金存入页**。
+           *
+           * 根因：这里判断 `logged ? navigate('Deposit') : navigate('Auth')`
+           *   ⇒ 已登录时点「登录」却跳去**充值**，语义完全反了。
+           *
+           * ⇒ 现在：**登录入口永远只做「登录」**。
+           *   - 未登录 → 拉起登录弹层；
+           *   - 已登录 → 文案改为「当前账户已登录」，点击**不跳转**（已在登录态）。
+           */
+          onLogin={() => {
+            if (!logged) navigation.navigate('Auth');
+          }}
           loginLabel={logged ? '当前账户已登录' : '已有账户？立即登录'}
           /**
            * ⚠️ 用户需求 4：点击「一键联系客服」→ 跳**在线客服对话页**。
@@ -927,10 +1088,78 @@ export function OpenScreen() {
                     },
                   ]}
                 >
-                  {num(bal.fee)} ›
+                  {/**
+                   * ⚠️ **2026-11-14 P2-1** —— `fee === null`（尚未拉取过）
+                   *   ⇒ 显示 `--`（诚实空状态），不是假的 `0.00`。
+                   */}
+                  {bal.fee === null ? '--' : num(bal.fee)} ›
                 </Text>
               </ScalePressable>
             </View>
+
+            {/**
+             * ⭐ **v2.8（2026-11-14）** —— T+1 在途交收提示。
+             *
+             * 后端 `wallets[].pendingSettle` = 已卖出但**尚未交收**的资金
+             *   （港股资金 T+2 交收，见 `GET /fund/settle` 的 `rules.HK.fundDays`）。
+             * 这笔钱**既不在「可用资金」也不在「可取资金」**里
+             *   ⇒ 不显示的话用户会以为钱「凭空消失」了。
+             */}
+            {bal.pendingSettle > 0 ? (
+              <View
+                style={[
+                  st.heroRow3,
+                  st.heroRow3R2,
+                  {
+                    borderTopColor: colors.heroIsLight ? '#F1F3F7' : 'rgba(255,255,255,0.16)',
+                  },
+                ]}
+              >
+                <View style={[st.heroRow3Item, { alignItems: 'flex-start' }]}>
+                  <Text
+                    style={[
+                      st.heroRow3Label,
+                      {
+                        color: colors.heroIsLight ? colors.t3 : 'rgba(255,255,255,0.7)',
+                        fontSize: 11 * fontScale,
+                      },
+                    ]}
+                  >
+                    T+1 在途交收
+                  </Text>
+                  <Text
+                    style={[
+                      st.heroRow3Value,
+                      {
+                        color: colors.heroIsLight ? colors.t1 : '#FFFFFF',
+                        fontSize: 13.5 * fontScale,
+                      },
+                    ]}
+                  >
+                    {num(bal.pendingSettle)}
+                    {bal.settleAt ? (
+                      <Text
+                        style={{
+                          color: colors.heroIsLight ? colors.t3 : 'rgba(255,255,255,0.7)',
+                          fontSize: 10.5 * fontScale,
+                        }}
+                      >
+                        {'  '}
+                        {new Date(bal.settleAt).toLocaleString('zh-CN', {
+                          month: '2-digit',
+                          day: '2-digit',
+                          hour: '2-digit',
+                          minute: '2-digit',
+                        })}{' '}
+                        交收
+                        {/* ⭐ v2.8：显示该市场的资金 T+N 规则（来自 `GET /fund/settle`） */}
+                        {settleRuleText ? `（${settleRuleText}）` : ''}
+                      </Text>
+                    ) : null}
+                  </Text>
+                </View>
+              </View>
+            ) : null}
 
             {/**
              * 原型 `样式/components.css` L632-633 / 规范 7.2 第 4 条：
@@ -1069,7 +1298,7 @@ export function OpenScreen() {
                 >
                   当日订单{' '}
                   <Text style={st.hd2Small}>
-                    ({todayOrders.length}/{todayOrders.length})
+                    ({todayPendingCount}/{todayOrders.length})
                   </Text>
                 </Text>
               </ScalePressable>
@@ -1140,6 +1369,21 @@ export function OpenScreen() {
                                   : '已撤单'}
                           </Text>
                         </View>
+                        {/**
+                         * ⚠️ **2026-11-14 P1-1 修复** —— 资产页当日订单补「撤单」入口。
+                         *
+                         * 原型 `index.html` L1986：
+                         *   `o.st==='已报'||o.st==='待审核'` 时显 `<i class="mini">撤单</i>`
+                         * 与 `MyOrdersScreen` 保持一致：只对**未成交**的委托可撤。
+                         */}
+                        {o.status === 'pending' || o.status === 'reviewing' ? (
+                          <ShiftPressable
+                            onPress={() => handleCancelOrder(o)}
+                            style={[st.ordCancel, { borderColor: colors.ac }]}
+                          >
+                            <Text style={{ color: colors.ac, fontSize: 11.5 * fontScale }}>撤单</Text>
+                          </ShiftPressable>
+                        ) : null}
                       </View>
                     );
                   })}
@@ -1262,6 +1506,16 @@ const st = StyleSheet.create({
     paddingVertical: 11,
     borderBottomWidth: 1,
     borderBottomColor: 'rgba(120,135,165,0.1)',
+  },
+  /** `.mini{ flex:none; padding:3px 10px; border-radius:12px; border:1px solid var(--ac) }` */
+  ordCancel: {
+    flexGrow: 0,
+    flexShrink: 0,
+    marginLeft: 8,
+    paddingHorizontal: 10,
+    paddingVertical: 3,
+    borderRadius: 12,
+    borderWidth: 1,
   },
 
   /**

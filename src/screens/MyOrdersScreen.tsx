@@ -142,9 +142,9 @@ export function MyOrdersScreen() {
    * 后端实测返回 `{list:[], total:0}`（测试账号无待审涨停委托）。
    * 仅在「待审核」分页展示。
    */
-  const [limitUpPending, setLimitUpPending] = useState<api.auction.LimitUpPendingItem[]>([]);
+  const [limitUpPending, setLimitUpPending] = useState<api.limitUp.LimitUpPendingItem[]>([]);
   const loadLimitUp = useCallback(() => {
-    api.auction
+    api.limitUp
       .fetchLimitUpPending(1, 50)
       .then((r) => setLimitUpPending(r?.list ?? []))
       .catch(() => {});
@@ -158,9 +158,9 @@ export function MyOrdersScreen() {
   /**
    * ⚠️ **后端接入（v2.2）** —— 涨停板审核（`POST /trade/limit-up/audit`）。
    */
-  const handleAudit = async (item: api.auction.LimitUpPendingItem, action: 'approve' | 'reject') => {
+  const handleAudit = async (item: api.limitUp.LimitUpPendingItem, action: 'approve' | 'reject') => {
     try {
-      await api.auction.auditLimitUp(item.id, action);
+      await api.limitUp.auditLimitUp(item.id, action);
       showToast(action === 'approve' ? '已通过' : '已拒绝');
       loadLimitUp();
     } catch (e) {

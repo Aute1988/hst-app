@@ -31,6 +31,7 @@ import {
 } from '../data/funds';
 import { fmtMoney, toMs } from '../utils/format';
 import { useToast } from '../components/toast';
+import { useRequireAccount } from '../hooks/useRequireAccount';
 import { isAuditMode } from '../utils/audit';
 import * as api from '../api';
 import type { ApiExchange } from '../api/types';
@@ -76,6 +77,11 @@ export function ConvertScreen() {
    *   「资金转换」页（原型 `F.资金转换`）才有 seg 三段 + fnote。
    */
   const standalone = route.params?.mode === 'exchange';
+
+  /**
+   * ⚠️ **2026-11-15** —— 资金转换 / 货币兑换属资金类功能，**必须已开户**（页面级门禁）。
+   */
+  const allowed = useRequireAccount();
 
   const [tab, setTab] = useState<Tab>('exchange');
   const [from, setFrom] = useState<ExchangeCurrency>('HKD');
@@ -216,6 +222,21 @@ export function ConvertScreen() {
    * 货币兑换
    * ---------------------------------------------------------------- */
   if (tab === 'exchange') {
+    /**
+     * ⚠️ **2026-11-15** —— 未开户 / 未登录时**不渲染兑换页内容**。
+     */
+    if (!allowed) {
+      return (
+        <View style={[st.root, { backgroundColor: colors.bg }]}>
+          <View style={{ paddingTop: insets.top, backgroundColor: colors.card }}>
+            <NavBar
+              title={standalone ? '货币兑换' : '资金转换'}
+              onBack={() => navigation.goBack()}
+            />
+          </View>
+        </View>
+      );
+    }
     return (
       <View style={[st.root, { backgroundColor: colors.bg }]}>
         <View style={{ paddingTop: insets.top, backgroundColor: colors.card }}>
@@ -320,6 +341,15 @@ export function ConvertScreen() {
   /* ---------------------------------------------------------------- *
    * 兑换记录 —— 原型无记录时显示 `<div class="empty">暂无记录</div>`
    * ---------------------------------------------------------------- */
+  if (!allowed) {
+    return (
+      <View style={[st.root, { backgroundColor: colors.bg }]}>
+        <View style={{ paddingTop: insets.top, backgroundColor: colors.card }}>
+          <NavBar title="资金转换" onBack={() => navigation.goBack()} />
+        </View>
+      </View>
+    );
+  }
   return (
     <View style={[st.root, { backgroundColor: colors.bg }]}>
       <View style={{ paddingTop: insets.top, backgroundColor: colors.card }}>

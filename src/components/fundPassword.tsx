@@ -276,14 +276,17 @@ export function FundPasswordSheet({
 export function VerifyFundPasswordSheet({
   visible,
   onClose,
-  /** 期望的资金密码 */
-  expected,
+  /** 是否已设置资金密码 */
+  hasFundPassword,
   onSuccess,
 }: {
   visible: boolean;
   onClose: () => void;
-  /** 期望的资金密码（为空表示尚未设置，则直接放行） */
-  expected?: string;
+  /**
+   * ⚠️ **2026-11-14 P0** —— 本地**不再保存**明文资金密码，
+   *   只保留「是否已设置」的布尔标志。
+   */
+  hasFundPassword?: boolean;
   /**
    * 验证通过回调。
    *
@@ -313,10 +316,18 @@ export function VerifyFundPasswordSheet({
 
   const submit = async () => {
     /**
-     * ⚠️ 尚未设置资金密码时 —— 允许直接通过
-     *    （老用户升级后没有该字段，不应阻塞提现）。
+     * ⚠️ **2026-11-14 P0 安全修复** —— 校验**只信后端**。
+     *
+     * 原实现的问题：
+     *   ① 本地存了**明文**资金密码，用它做「离线兜底比对」；
+     *   ② 未设置资金密码时**直接放行**，等于提现不校验密码。
+     *
+     * ⇒ 现在：
+     *   - **已设置**：一律调 `POST /account/fund-password/verify` 由后端判定；
+     *   - **未设置**：仍要求输入 6 位（`POST /fund/withdrawals` 的 `fundPassword` 必填），
+     *     最终由后端判定是否接受。
      */
-    if (!expected) {
+    if (!hasFundPassword) {
       onSuccess?.(pw);
       onClose();
       return;
@@ -338,15 +349,14 @@ export function VerifyFundPasswordSheet({
       }
       setError(true);
       showToast('资金密码错误');
-    } catch {
-      // 后端失败 ⇒ 本地比对
-      if (pw !== expected) {
-        setError(true);
-        showToast('资金密码错误');
-        return;
-      }
-      onSuccess?.(pw);
-      onClose();
+    } catch (e) {
+      /**
+       * ⚠️ 后端不可达 ⇒ **不再**用本地明文兜底比对（本地已无密码），
+       *   直接提示失败，避免「无密码校验就放行」的安全漏洞。
+       */
+      setError(true);
+      const msg = e instanceof api.ApiError ? e.message : '网络异常，请稍后重试';
+      showToast(msg);
     } finally {
       setVerifying(false);
     }

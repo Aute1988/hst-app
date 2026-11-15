@@ -31,6 +31,12 @@ jobs:
 
     env:
       NODE_VERSION: '22.13.0'
+      # ⚠️ **2026-11-15** —— RN 0.88 + New Architecture 的内置 fetch
+      #    在 multipart/form-data（POST /files/upload）上**请求发不出去**
+      #    ⇒ 用户点「上传转账凭证」报「网络异常」。
+      #    ⇒ 回退到 XHR 版 fetch（老网络栈，multipart 正常）。
+      #    实现见 src/api/xhrFetch.ts。
+      EXPO_PUBLIC_USE_LEGACY_FETCH: '1'
 
     steps:
       - name: 检出代码
@@ -44,6 +50,27 @@ jobs:
 
       - name: 安装依赖
         run: npm ci
+
+      # ⚠️⚠️ **TypeScript 类型检查（2026-11-15 事故后新增，必不可删）**
+      #
+      # ## 事故背景
+      #
+      # 之前这个 workflow **没有** tsc 检查 ⇒ 一批**类型错误**的代码被直接打包成 APK 发出去：
+      #
+      # ```
+      # src/screens/AuthScreen.tsx(33,25): error TS2305:
+      #   Module '"../hooks/useSession"' has no exported member 'syncAccountStatus'.
+      # ```
+      #
+      # ⚠️ **Metro / Expo export 对「缺失的 ESM 具名导出」不会报错** ——
+      #   Babel 把它编译成 `undefined`，`expo export` 一路绿灯通过。
+      #   ⇒ 只有**运行时**才炸：登录/注册提交时抛
+      #   `TypeError: undefined is not a function` ⇒ 用户看到「操作失败：undefined is not a function」。
+      #
+      # ⇒ 所以这里**必须**在打包前跑 `tsc --noEmit`，任何类型错误直接 fail，
+      #   绝不允许带病出包。
+      - name: TypeScript 类型检查
+        run: npx tsc --noEmit
 
       - name: 设置 JDK 17
         uses: actions/setup-java@v4

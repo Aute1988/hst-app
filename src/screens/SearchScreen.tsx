@@ -7,7 +7,7 @@ import { useTheme } from '../theme/ThemeContext';
 import { FONT_SIZE } from '../theme/tokens';
 import { Search as SearchIcon } from '../icons/generated';
 import { ALL_QUOTES } from '../data/quotes';
-import { useBackendStockCodes } from '../hooks/useRemoteData';
+import { useBackendStockCodes, useRemoteWatchlist } from '../hooks/useRemoteData';
 import { useQuotesVersion } from '../hooks/useLiveQuotes';
 import { useAppStore } from '../store/useAppStore';
 import { useWatchToggle } from '../hooks/useWatchToggle';
@@ -46,7 +46,9 @@ export function SearchScreen() {
   const watchlist = useAppStore((s) => s.watchlist);
   /**
    * ⚠️ **后端接入** —— 加自选同步后端（`POST /user/watchlist` / `DELETE /user/watchlist/{code}`）。
+   * 并拉取后端自选列表来同步本地状态。
    */
+  useRemoteWatchlist();
   const toggleWatch = useWatchToggle();
 
   /**
@@ -57,7 +59,22 @@ export function SearchScreen() {
    *
    * ⚠️ 审计模式跳过远端，避免污染静态基线。
    */
-  const [remote, setRemote] = useState<ApiSearchItem[]>([]);
+  /**
+   * ⚠️ **2026-11-14 P2-4 修复** —— 远程结果**带上它对应的关键词**。
+   *
+   * ## 原问题：旧结果闪现
+   *
+   * 旧实现只在**请求返回后**才 `setRemote(...)`，
+   *   但防抖是 300ms ⇒ 关键词改成 B 之后，有整整 300ms 显示的是
+   *   **上一个关键词 A 的搜索结果** ⇒ 用户以为「搜错了」。
+   *
+   * ⇒ 现在把 `{ kw, items }` 一起存，
+   *   渲染时**只认与当前关键词匹配的那份** ⇒ 关键词一变，旧结果立刻失效。
+   */
+  const [remote, setRemote] = useState<{ kw: string; items: ApiSearchItem[] }>({
+    kw: '',
+    items: [],
+  });
   useEffect(() => {
     if (isAuditMode()) return;
     const kw = keyword.trim();
@@ -68,7 +85,7 @@ export function SearchScreen() {
        * 改法：把「清空」放进微任务（等价于异步回调），避免级联渲染告警。
        * 语义不变（空搜索 → 无远程结果 → 回退本地模糊匹配）。
        */
-      queueMicrotask(() => setRemote([]));
+      queueMicrotask(() => setRemote({ kw: '', items: [] }));
       return;
     }
     let alive = true;
@@ -76,7 +93,7 @@ export function SearchScreen() {
     const timer = setTimeout(() => {
       api.market.fetchSearch(kw, market, 30).then(
         (r) => {
-          if (alive) setRemote(r ?? []);
+          if (alive) setRemote({ kw, items: r ?? [] });
         },
         () => {},
       );
@@ -86,6 +103,28 @@ export function SearchScreen() {
       clearTimeout(timer);
     };
   }, [keyword, market]);
+
+  /**
+   * ⚠️ **2026-11-14 P2-4** —— 只有**当前关键词**对应的远程结果才生效。
+   */
+  const remoteItems = useMemo(
+    () => (remote.kw === keyword.trim() ? remote.items : []),
+    [remote, keyword],
+  );
+
+  /**
+   * ⚠️ **2026-11-14 P2-4 修复** —— 后端结果**也要按市场过滤**。
+   *
+   * 旧实现 `if (remote.length) return remote.map(...)` ⇒ **直接返回、不做 market 筛选**
+   * ⇒ 从「A股」进入搜索页，搜「中」会返回港股 / 美股标的
+   *   ⇒ 与页面标题「搜索结果（A股）」自相矛盾。
+   *
+   * ⇒ 现在统一过滤（后端已按 `market` 传参，这里再兜一层底）。
+   */
+  const remoteFiltered = useMemo(() => {
+    if (!market) return remoteItems;
+    return remoteItems.filter((r) => r.mkt === market);
+  }, [remoteItems, market]);
 
   /**
    * ⚠️ **后端接入（2026-11-12）** —— 搜索建议的标的清单**以后端为准**。
@@ -100,8 +139,8 @@ export function SearchScreen() {
   /** 搜索结果：名称 / 代码 / 拼音首字母模糊匹配 */
   const results = useMemo(() => {
     const kw = keyword.trim().toLowerCase();
-    /** ⚠️ **后端接入** —— 后端有结果时直接用 */
-    if (remote.length) return remote.map((r) => r.code);
+    /** ⚠️ **后端接入** —— 后端有结果时直接用（已按 market 过滤 + 已匹配当前关键词） */
+    if (remoteFiltered.length) return remoteFiltered.map((r) => r.code);
     /**
      * ⚠️ **纯后端（2026-11-12）** —— 标的清单只用后端（`GET /market/quotes`）。
      * 后端清单未就绪 ⇒ 空列表（不显示后端没有的假标的）。
@@ -122,14 +161,14 @@ export function SearchScreen() {
         : universe.slice(0, 12);
     if (!market) return base;
     return base.filter((code) => ALL_QUOTES[code]?.mkt === market);
-  }, [keyword, market, remote, backendCodes, quotesVersion]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [keyword, market, remoteFiltered, backendCodes, quotesVersion]); // eslint-disable-line react-hooks/exhaustive-deps
 
   /** ⚠️ **后端接入** —— 后端结果的行情覆盖数据 */
   const remoteMap = useMemo(() => {
     const m: Record<string, ApiSearchItem> = {};
-    for (const r of remote) m[r.code] = r;
+    for (const r of remoteFiltered) m[r.code] = r;
     return m;
-  }, [remote]);
+  }, [remoteFiltered]);
 
   const showHot = !keyword.trim();
 

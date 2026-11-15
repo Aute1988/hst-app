@@ -46,6 +46,14 @@ export interface Quote {
   /** 均价 */
   avg?: number;
   /**
+   * ⭐ **2026-11-14 后端新增** —— 主动买入 / 主动卖出 / 主动净额。
+   *
+   * 实测（美股 AAPL）：`activeBuy: 15015044, activeSell: 25012423, activeNet: -9997379`
+   */
+  activeBuy?: number;
+  activeSell?: number;
+  activeNet?: number;
+  /**
    * ⚠️ **后端 `change`**（2026-11-14 全接口实测复核）
    *
    * ## 实测口径：**CN/HK = 涨跌幅 %；US 不可用**

@@ -40,6 +40,7 @@ import { fmtMoney } from '../utils/format';
 import { useAppStore } from '../store/useAppStore';
 import { VerifyFundPasswordSheet } from '../components/fundPassword';
 import { useToast } from '../components/toast';
+import { useRequireAccount } from '../hooks/useRequireAccount';
 import * as api from '../api';
 import type { RootStackParamList } from '../navigation/routes';
 
@@ -93,7 +94,19 @@ export function WithdrawScreen() {
   const account = useAppStore((s) => s.account);
   const addWithdrawOrder = useAppStore((s) => s.addWithdrawOrder);
 
-  const [cur, setCur] = useState<WithdrawCur>('HKD');
+  /**
+   * ⚠️ **2026-11-15** —— 提现属资金类功能，**必须已开户**（页面级门禁）。
+   */
+  const allowed = useRequireAccount();
+
+  /**
+   * ⚠️ **2026-11-15 用户需求** —— 默认币种改为 **USD**。
+   *
+   * ⚠️ **用户需求修正**：「可以提现 USDT，但是入金计数 USDT 记为 USD」
+   *   ⇒ **USDT 提现保留**（链上地址 / 网络 / 手续费都在），
+   *     只是**默认选中 USD**。
+   */
+  const [cur, setCur] = useState<WithdrawCur>('USD');
   const [amount, setAmount] = useState('');
   const [net, setNet] = useState<UsdtNetwork>('TRC20');
   const [address, setAddress] = useState('');
@@ -209,6 +222,19 @@ export function WithdrawScreen() {
     }
     setVerifyVisible(true);
   };
+
+  /**
+   * ⚠️ **2026-11-15** —— 未开户 / 未登录时**不渲染提现页内容**。
+   */
+  if (!allowed) {
+    return (
+      <View style={[st.root, { backgroundColor: colors.bg }]}>
+        <View style={{ paddingTop: insets.top, backgroundColor: colors.card }}>
+          <NavBar title="资金提取" onBack={() => navigation.goBack()} />
+        </View>
+      </View>
+    );
+  }
 
   return (
     <View style={[st.root, { backgroundColor: colors.bg }]}>
@@ -466,7 +492,12 @@ export function WithdrawScreen() {
       <VerifyFundPasswordSheet
         visible={verifyVisible}
         onClose={() => setVerifyVisible(false)}
-        expected={account.fundPassword}
+        /**
+         * ⚠️ **2026-11-14 P0** —— 传「是否已设置」标志，
+         *   **不再传本地明文密码**（本地已不再保存明文）。
+         *   已设置 ⇒ 由后端 `POST /account/fund-password/verify` 判定。
+         */
+        hasFundPassword={!!account.hasFundPassword}
         onSuccess={doSubmit}
       />
     </View>

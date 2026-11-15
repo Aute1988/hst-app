@@ -188,6 +188,133 @@ export function getFundsVersion(): number {
 }
 
 /* ------------------------------------------------------------------ *
+ * 冻结金额（后端 `wallets[].frozen`）
+ * ------------------------------------------------------------------ */
+
+/**
+ * ⚠️ **2026-11-14 P2-2 新增** —— 各币种的**冻结金额**。
+ *
+ * 后端 `GET /fund/wallet` 返回 `wallets[].frozen`（挂单冻结的资金）
+ *   ⇒ 原型 `thWithdrawable(cur, cash)`：
+ *   ```js
+ *   function thWithdrawable(cur,cash){
+ *     const fz=S.orders.filter(o=>(o.st==='待审核'||o.st==='已报')&&!/卖|还券/.test(o.t))
+ *       .reduce((a,o)=>{...},0);
+ *     return Math.max(0,cash-fz)
+ *   }
+ *   ```
+ *   ⇒ **可取资金 = 可用资金 − 在途买单占用**。
+ *
+ * ⚠️ 之前 RN 的 `withdrawable` 直接等于 `available` ⇒ **完全没扣冻结**
+ *   ⇒ 用户看到「可取 25000」，实际提现时后端会拒 ⇒ 数字不可信。
+ *
+ * ⇒ 现在直接用后端的 `frozen`（比前端自己累加委托更准 —— 后端才是资金真相）。
+ *
+ * ⚠️ 用**对象**而非 `let` 导出（ES 模块 `let` 是只读绑定）。
+ */
+export const WALLET_FROZEN: Record<Currency, number> = { CNY: 0, HKD: 0, USD: 0 };
+
+/**
+ * ⚠️ **2026-11-14 P2-2** —— 取某币种的**可取金额**（已扣冻结）。
+ *
+ * @param c 币种
+ * @returns `max(0, available − frozen)`
+ */
+export function walletWithdrawable(c: 'CNY' | 'HKD' | 'USD' | 'USDT'): number {
+  const avail = walletAvailable(c);
+  if (c === 'USDT') return Math.max(0, avail);
+  return Math.max(0, avail - (WALLET_FROZEN[c] ?? 0));
+}
+
+/* ------------------------------------------------------------------ *
+ * ⭐ **v2.8：T+1 交收（在途资金 / 锁定持仓）**
+ * ------------------------------------------------------------------ */
+
+/**
+ * ⭐ **v2.8 新增** —— 各币种的 **T+1 在途资金**（已卖出但尚未交收）。
+ *
+ * ⚠️ 后端 `GET /fund/wallet` 的 `wallets[].pendingSettle`：
+ *   这笔钱**既不在 `available` 也不在 `frozen`**，只在台账里
+ *   ⇒ 不显示的话用户会以为钱「凭空消失」了。
+ *
+ * 例：卖出港股当天资金 T+2 才交收（后端 `rules.HK.fundDays = 2`）。
+ */
+export const WALLET_PENDING_SETTLE: Record<Currency, number> = {
+  CNY: 0,
+  HKD: 0,
+  USD: 0,
+};
+
+/**
+ * ⭐ **v2.8 新增** —— 各币种在途资金的**交收时间**（毫秒时间戳，`0` = 无在途）。
+ */
+export const WALLET_SETTLE_AT: Record<Currency, number> = { CNY: 0, HKD: 0, USD: 0 };
+
+/**
+ * ⭐ **v2.8 新增** —— 取某币种的**在途交收金额**。
+ */
+export function walletPendingSettle(c: 'CNY' | 'HKD' | 'USD' | 'USDT'): number {
+  if (c === 'USDT') return 0;
+  return WALLET_PENDING_SETTLE[c] ?? 0;
+}
+
+/**
+ * ⭐ **v2.8 新增** —— 各市场的 **T+1 交收规则**（来自 `GET /fund/settle` 的 `rules`）。
+ *
+ * 实测值：
+ * ```json
+ * { "CN": { "posDays": 1, "fundDays": 1 },
+ *   "HK": { "posDays": 0, "fundDays": 2 },
+ *   "US": { "posDays": 0, "fundDays": 1 } }
+ * ```
+ * - `posDays` = 持仓 T+N（**A股 T+1**，港股/美股 T+0 当日可卖）
+ * - `fundDays` = 资金 T+N 交收（**港股资金 T+2**）
+ */
+export const SETTLE_RULES: Record<string, { posDays: number; fundDays: number }> = {};
+
+/**
+ * ⭐ **v2.8 新增** —— 持仓的 **T+1 锁定信息**（来自 `GET /fund/positions`）。
+ *
+ * A 股 T+1：当日买入的股票当日**不能卖** ⇒ 需要在持仓行上提示。
+ */
+export interface HoldingLock {
+  /** T+1 锁定股数 */
+  lockedQty: number;
+  /** 解锁时间（毫秒时间戳） */
+  unlockAt: number | null;
+  /** 解锁日期（`YYYY-MM-DD`） */
+  unlockDate: string | null;
+}
+
+/** 持仓 T+1 锁定信息（按 code 索引） */
+export const HOLDING_LOCKS: Record<string, HoldingLock> = {};
+
+/**
+ * ⭐ **v2.8 新增** —— 币种 → 市场（用于查交收规则）。
+ */
+const CUR_MARKET: Record<string, string> = { CNY: 'CN', HKD: 'HK', USD: 'US' };
+
+/**
+ * ⭐ **v2.8 新增** —— 取某币种的**资金交收规则文案**（如「港股资金 T+2」）。
+ *
+ * 数据来自 `GET /fund/settle` 的 `rules`：
+ * ```json
+ * { "CN": { "posDays": 1, "fundDays": 1 },
+ *   "HK": { "posDays": 0, "fundDays": 2 },
+ *   "US": { "posDays": 0, "fundDays": 1 } }
+ * ```
+ */
+export function settleRuleText(c: 'CNY' | 'HKD' | 'USD' | 'USDT'): string {
+  const m = CUR_MARKET[c];
+  if (!m) return '';
+  const r = SETTLE_RULES[m];
+  if (!r) return '';
+  const days = r.fundDays ?? 0;
+  const marketName = m === 'CN' ? 'A股' : m === 'HK' ? '港股' : '美股';
+  return `${marketName}资金 T+${days}`;
+}
+
+/* ------------------------------------------------------------------ *
  * 收款通道（银行）
  * ------------------------------------------------------------------ */
 

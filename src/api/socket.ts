@@ -35,10 +35,112 @@ import { toBack } from './codeAdapter';
 /** Socket 服务端口（后端默认，`1111.html` Socket 卡片标注 `ws://host:2348/api`） */
 const SOCKET_PORT = 2348;
 
+/**
+ * ⚠️ **端口预检超时**（毫秒）。
+ *
+ * 预检只是「TCP 端口有没有人在听」的快速判断 ⇒ **必须短**，
+ * 否则端口关闭时每次都要等满超时（拖慢退避节奏）。
+ */
+const PROBE_TIMEOUT = 2500;
+
+/**
+ * ⚠️ **重连退避**（2026-11-14 新增）。
+ *
+ * ## 为什么需要
+ *
+ * 后端 Socket 进程停掉时（实测 `2026-11-14`：`159.75.129.77:2348`
+ * **ECONNREFUSED**，2340~2360 全关），前端原来**每 5 秒重连一次**：
+ *
+ * ```
+ * new WebSocket('ws://159.75.129.77:2348/api')
+ * → WebSocket connection to 'ws://159.75.129.77:2348/api' failed:
+ * ```
+ *
+ * ⇒ 浏览器 / RN 控制台**每 5 秒刷一条红色报错**，用户以为 App 出故障；
+ *    而实际上**行情完全正常** —— 因为 HTTP 轮询通道（`/market/quotes`，8 秒）
+ *    一直在跑，Socket 只是**可选的加速通道**。
+ *
+ * ⇒ 现在：
+ *   ① **先探端口**（HTTP GET 一次），端口没服务就**根本不构造 WebSocket**
+ *      ⇒ 控制台**一条报错都没有**；
+ *   ② 端口恢复后**自动重连**（退避 5s → 10s → 20s → 40s → 60s 封顶）。
+ */
+const RECONNECT_BASE = 5000;
+const RECONNECT_MAX = 60000;
+
 /** 从 HTTP API 基址推导 WS 基址 */
 function socketBase(): string {
   const host = API_BASE.replace(/^https?:\/\//, '').split(':')[0];
   return `ws://${host}:${SOCKET_PORT}/api`;
+}
+
+/** 从 HTTP API 基址推导 Socket 端口的 HTTP 探针地址 */
+function socketProbeUrl(): string {
+  const host = API_BASE.replace(/^https?:\/\//, '').split(':')[0];
+  return `http://${host}:${SOCKET_PORT}/api`;
+}
+
+/**
+ * ⚠️ **Socket 端口预检** —— 判断 `SOCKET_PORT` 上有没有服务在监听。
+ *
+ * ## 原理
+ *
+ * 用一次**普通 HTTP GET** 打 Socket 端口：
+ * - 端口**没服务** ⇒ 立即 `ECONNREFUSED` ⇒ `fetch` 快速 reject；
+ * - 端口**有服务**（Workerman 网关）⇒ 至少会回一个 HTTP 响应
+ *   （握手不匹配时通常是 `400` / `101`）⇒ `fetch` resolve。
+ *
+ * ## 三态返回（关键）
+ *
+ * | 返回 | 含义 | 动作 |
+ * |---|---|---|
+ * | `'open'` | 端口确定有服务 | 构造 WebSocket |
+ * | `'closed'` | 端口确定没服务 | **不构造**（控制台零报错） |
+ * | `'unknown'` | 超时 / 环境不可靠 | **照常构造**（保守） |
+ *
+ * ## ⚠️ 为什么超时必须算 `unknown` 而不是 `closed`
+ *
+ * ① 网关可能对普通 GET **不响应而一直挂着** ⇒ 超时不代表端口没服务；
+ * ② 某些环境（企业代理 / 沙箱）里 `fetch` 到任意端口都会**超时** ⇒
+ *    若把超时当「关闭」，推送会**永久连不上**（后端明明是好的）。
+ *
+ * ⇒ **宁可多一条控制台报错，也不能因误判永久失去推送能力。**
+ *
+ * ## ⚠️ Web 端必须用 `mode: 'no-cors'`
+ *
+ * 浏览器里这是**跨域**请求（页面在 8099，Socket 在 2348），
+ * Workerman 网关**不返回** CORS 头 ⇒ 普通 `fetch` 会被浏览器拦成
+ * `TypeError: Failed to fetch` ⇒ **与「端口没服务」完全同形** ⇒ 误判。
+ *
+ * ⇒ `no-cors` 下：
+ *   - 端口有服务且有响应 ⇒ resolve（`opaque` response）；
+ *   - 端口没服务（连接被拒）⇒ reject ⇒ 两者可区分。
+ */
+async function probeSocketPort(): Promise<'closed' | 'open' | 'unknown'> {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), PROBE_TIMEOUT);
+  try {
+    await fetch(socketProbeUrl(), {
+      method: 'GET',
+      signal: ctrl.signal,
+      /**
+       * ⚠️ `no-cors` —— 跨域下普通 fetch 会被 CORS 拦掉，
+       *    与「连接被拒」同形 ⇒ 无法区分端口开关。
+       */
+      mode: 'no-cors',
+    } as RequestInit);
+    return 'open';
+  } catch (e) {
+    /**
+     * 超时 ⇒ 端口状态不明（代理 / 网关不响应）⇒ `unknown`。
+     * 其余（连接被拒 / DNS 失败）⇒ 端口大概率没服务 ⇒ `closed`。
+     */
+    const name = (e as Error)?.name;
+    if (name === 'AbortError') return 'unknown';
+    return 'closed';
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 /** Socket 服务端消息 */
@@ -78,6 +180,12 @@ let seq = 0;
 let linkId: string | null = null;
 let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
 let manuallyClosed = false;
+/** ⚠️ 是否正在「探端口 → 连 WS」的异步流程中（防重复并发） */
+let connecting = false;
+/** ⚠️ 连续失败次数（退避用） */
+let reconnectAttempts = 0;
+/** ⚠️ 连续「预检判定端口关闭」次数（强制直连兜底用） */
+let closedProbes = 0;
 const pending = new Map<string, Pending>();
 
 /** 订阅了推送的代码集合（重连后需要重新订阅） */
@@ -105,22 +213,78 @@ function emitStatus(s: 'connecting' | 'open' | 'closed'): void {
  * 建立 Socket 连接（幂等 —— 已连接时直接返回）。
  *
  * ⚠️ 审计模式不连（保持原型基线）。
+ *
+ * ⚠️ **2026-11-14：先探端口再连** —— 端口没服务时**不构造 WebSocket**，
+ *    避免控制台每 5 秒刷一条 `WebSocket connection ... failed` 红色报错
+ *    （此时行情完全正常，HTTP 轮询通道在工作）。
  */
 export function connectSocket(): void {
   if (sock && (sock.readyState === 0 || sock.readyState === 1)) return;
+  if (connecting) return;
   manuallyClosed = false;
+  connecting = true;
   emitStatus('connecting');
 
+  /**
+   * ⚠️ **异步探端口** ⇒ 这里必须走 async 流程。
+   */
+  void (async () => {
+    const probe = await probeSocketPort();
+    if (manuallyClosed) {
+      connecting = false;
+      return;
+    }
+    /**
+     * ⚠️ **每 6 次「端口关闭」后强制直连一次**（防预检误判兜底）。
+     *
+     * 某些环境（企业代理 / 沙箱）里 `fetch` 到**任何**端口都会超时或被代理
+     * 拦截成 `closed` ⇒ 若完全信任预检，推送会**永久连不上**。
+     *
+     * ⇒ 每 6 次预检失败后，**无视预检直接构造一次 WebSocket**：
+     *   - 后端确实没服务 ⇒ 多一条控制台报错（可接受，频率极低）；
+     *   - 后端其实是好的 ⇒ **推送恢复**。
+     *
+     * 6 次 × 退避（5+10+20+40+60+60 = 195s）⇒ 约 3 分钟一轮兜底。
+     */
+    const forceDirect = probe === 'closed' && closedProbes >= 5;
+    if (probe === 'closed' && !forceDirect) {
+      closedProbes += 1;
+      /**
+       * 端口确定没服务 ⇒ **不构造 WebSocket**（控制台零报错）。
+       * 安排退避重试 —— 后端恢复后会自动接上。
+       */
+      connecting = false;
+      emitStatus('closed');
+      scheduleReconnect();
+      return;
+    }
+    if (forceDirect) {
+      closedProbes = 0;
+    }
+    openSocket();
+  })();
+}
+
+/**
+ * ⚠️ **真正构造 WebSocket** —— 端口探测通过（或状态未知）后调用。
+ */
+function openSocket(): void {
   let ws: WebSocket;
   try {
     ws = new WebSocket(socketBase());
   } catch {
+    connecting = false;
     emitStatus('closed');
+    scheduleReconnect();
     return;
   }
   sock = ws;
+  connecting = false;
 
   ws.onopen = () => {
+    /** ✅ 连上 ⇒ 退避计数归零 */
+    reconnectAttempts = 0;
+    closedProbes = 0;
     emitStatus('open');
     /** 重连后补发订阅 */
     if (subscribedCodes.size) {
@@ -209,18 +373,37 @@ export function connectSocket(): void {
       p.reject(new Error('连接已关闭'));
     });
     pending.clear();
-    /** 自动重连（除非手动关闭） */
-    if (!manuallyClosed) {
-      reconnectTimer = setTimeout(() => {
-        connectSocket();
-      }, 5000);
-    }
+    /** 自动重连（除非手动关闭）—— 走退避，避免刷屏 */
+    if (!manuallyClosed) scheduleReconnect();
   };
+}
+
+/**
+ * ⚠️ **退避重连**（2026-11-14 新增）。
+ *
+ * 后端 Socket 停掉时，避免每 5 秒构造一次 WebSocket（控制台刷红字）。
+ *
+ * 退避序列：5s → 10s → 20s → 40s → 60s（封顶）。
+ * ⇒ **首次失败后 60 秒内最多 5 次尝试**，之后每分钟 1 次。
+ * ⇒ 端口恢复后**最多 60 秒**自动接上推送。
+ */
+function scheduleReconnect(): void {
+  if (manuallyClosed) return;
+  if (reconnectTimer) return;
+  const delay = Math.min(RECONNECT_BASE * 2 ** reconnectAttempts, RECONNECT_MAX);
+  reconnectAttempts += 1;
+  reconnectTimer = setTimeout(() => {
+    reconnectTimer = null;
+    connectSocket();
+  }, delay);
 }
 
 /** 关闭连接（不再自动重连） */
 export function closeSocket(): void {
   manuallyClosed = true;
+  connecting = false;
+  reconnectAttempts = 0;
+  closedProbes = 0;
   if (reconnectTimer) {
     clearTimeout(reconnectTimer);
     reconnectTimer = null;
