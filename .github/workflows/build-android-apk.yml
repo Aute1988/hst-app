@@ -140,6 +140,36 @@ jobs:
             exit 1
           fi
           echo "   cleartext: android:usesCleartextTraffic=\"true\" ✓"
+
+          # 4) ⚠️⚠️ **APK 完整性 + 签名校验**（2026-11-15 实测踩坑）
+          #
+          # 实测事故：服务器上 `/app/hstapp.apk` 的 `libnative-filters.so` 内容被破坏，
+          #   但 ZIP 中央目录里的 CRC 没更新 ⇒
+          #   Android 校验 v2 签名时发现内容对不上 ⇒ **安装器报「没有证书」**。
+          #
+          # ⇒ 这里做两道自检，任何一道不过就直接 fail，避免再发出装不上的包：
+          #   4a) `unzip -t` —— 逐条目校验 CRC
+          #   4b) `apksigner verify` —— 用官方工具验证签名
+          echo "=== 完整性校验（unzip -t）==="
+          if ! unzip -t "$APK" > /dev/null 2>&1; then
+            echo "❌ APK 条目 CRC 校验失败（文件损坏）——这会导致安装时报「没有证书」" >&2
+            unzip -t "$APK" 2>&1 | grep -i -E "bad|error|crc" | head -n 10 >&2 || true
+            exit 1
+          fi
+          echo "   所有条目 CRC 一致 ✓"
+
+          echo "=== 签名校验（apksigner）==="
+          APKSIGNER=$(ls "$ANDROID_HOME"/build-tools/*/apksigner 2>/dev/null | head -n 1 || true)
+          if [ -z "$APKSIGNER" ]; then
+            echo "⚠️ 找不到 apksigner（build-tools 未装全），跳过签名校验" >&2
+          else
+            "$APKSIGNER" verify --print-certs "$APK" || {
+              echo "❌ APK 签名校验失败 —— 安装器会报「没有证书」" >&2
+              exit 1
+            }
+            echo "   签名有效 ✓"
+          fi
+
           echo "✅ APK 结构自检通过"
 
       - name: 上传 APK
