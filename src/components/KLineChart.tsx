@@ -74,7 +74,6 @@ import Svg, {
 } from 'react-native-svg';
 import { useTheme } from '../theme/ThemeContext';
 import { fx } from '../utils/format';
-import { aggregateMinutes } from '../utils/klineAgg';
 import * as api from '../api';
 
 /* ------------------------------------------------------------------ *
@@ -92,7 +91,7 @@ export interface KBar {
 }
 
 /**
- * 各周期可请求的历史根数上限（**后端实测**，2026-11-14）：
+ * 各周期可请求的历史根数上限（**后端实测**）：
  *
  * ```
  * day     limit=500 → 500 条（上限就是 500，limit=1000 也只给 500）
@@ -101,6 +100,17 @@ export interface KBar {
  * min     limit=500 → 300 条
  * fiveDay            → 240 条（固定 5 日 × 48）
  * ```
+ *
+ * ⭐ **分钟级原生周期（2026-11-16 实测）** —— 后端已支持 `min15/min30/hour1/hour4`：
+ *
+ * | 周期 | `limit=500` 实测根数 | 说明 |
+ * |---|---|---|
+ * | `min15`  | A 股 300 / 港股 124 | 后端硬上限 300 |
+ * | `min30`  | A 股 300 / 港股  69 | 后端硬上限 300 |
+ * | `hour1`  | A 股 300 / 港股  44 | 后端硬上限 300 |
+ * | `hour4`  | A 股 148 / 港股  15 | 数据本身较少 |
+ *
+ * ⇒ `max` 设 500（后端不认更高），`init` 设 300（一次拉满，避免二次请求）。
  */
 const PERIOD_LIMIT: Record<string, { init: number; max: number }> = {
   分时: { init: 300, max: 300 },
@@ -116,29 +126,29 @@ const PERIOD_LIMIT: Record<string, { init: number; max: number }> = {
   周K: { init: 120, max: 211 },
   月K: { init: 51, max: 51 },
   /**
-   * ⭐ **分钟级周期（2026-11-14 用户要求）**
+   * ⭐ **分钟级周期（2026-11-16）**
    *
-   * 后端**没有**分钟级 period（实测 `15m/30m/60m/240m` 全回落成 `day`）
-   * ⇒ 统一用 `fiveDay`（5 分钟粒度）拉数据，前端聚合。
+   * 后端**已上线原生分钟级 period**（`min15` / `min30` / `hour1` / `hour4`）
+   * ⇒ 直接请求，**不再前端聚合**。
    *
-   * ⚠️ `limit` 要给足 —— `fiveDay` 的实际上限是**市场相关**的
-   * （实测 A 股 240 根 / 港股 340 根 / 美股 396 根）⇒ 给 500 一次拉满。
-   *
-   * 聚合后根数（A 股 240 根 5 分钟线）：
-   *   15 分钟 → 80 根   30 分钟 → 40 根
-   *   60 分钟 → 20 根   240 分钟 → 5 根（每天 1 根）
+   * ⚠️ `limit=500` 是后端上限（实测 A 股给 300 根 / 港股给全量）
+   *    ⇒ `init = 300` 一次拉满，避免拖到边界再发第二次请求。
    */
-  '15分钟': { init: 500, max: 500 },
-  '30分钟': { init: 500, max: 500 },
-  '1小时': { init: 500, max: 500 },
-  '4小时': { init: 500, max: 500 },
+  '15分钟': { init: 300, max: 500 },
+  '30分钟': { init: 300, max: 500 },
+  '1小时': { init: 300, max: 500 },
+  '4小时': { init: 300, max: 500 },
 };
 
 /**
- * ⭐ **分钟级周期 → 目标分钟数**（2026-11-14 用户要求）。
+ * ⭐ **分钟级周期 → 目标分钟数**（用于 X 轴标签与「是否分钟级」判定）。
  *
- * ⚠️ **后端没有分钟级 period** —— 实测 `period=15m/30m/60m/240m/15min/hour/m15`
- *    全部回落到 `day`（返回日 K）⇒ 必须用 `fiveDay`（5 分钟粒度）前端聚合。
+ * ⚠️ **2026-11-16 更新** —— 后端已上线原生分钟级 period
+ *    （`min15` / `min30` / `hour1` / `hour4`）⇒ **不再需要前端聚合**
+ *    （`utils/klineAgg.ts` 的 `aggregateMinutes` 已停止被调用）。
+ *    这里保留映射表，只用于：
+ *      1. 判断当前是不是分钟级周期（X 轴用 `MM-DD HH:MM` 而非 `HH:MM`）；
+ *      2. 图例时间标签。
  *
  * ⚠️ **`1小时` / `4小时` 的 key**（2026-11-14 用户要求：「60分钟，改成1小时」）
  *    ⇒ 展示名直接用作 key（中文），内部不要再写 `60m` / `240m`。
@@ -172,24 +182,26 @@ const MA_PERIODS = [5, 10, 20];
 /** MA 颜色（同同花顺配色） */
 const MA_COLORS = ['#F5A623', '#7B61FF', '#00B4A6'];
 
-/** 周期 → 后端 period */
+/**
+ * 周期 → 后端 period
+ *
+ * ⭐ **2026-11-16** —— 后端已上线**原生分钟级周期**
+ * （`min15` / `min30` / `hour1` / `hour4`）
+ * ⇒ 分钟级周期直接向后端要，**不再用 `fiveDay` 前端聚合**。
+ *
+ * ⚠️ 旧实现（2026-11-14）：`15m/30m/60m/240m/15min/hour/m15`
+ *    实测**全部回落到 `day`**（返回日 K）⇒ 当时只能用 `fiveDay` 聚合。
+ */
 const PERIOD_MAP: Record<string, api.market.KlinePeriod> = {
   分时: 'min',
   五日: 'fiveDay',
   日K: 'day',
   周K: 'week',
   月K: 'month',
-  /**
-   * ⭐ **分钟级周期（2026-11-14）**
-   *
-   * ⚠️ 后端**没有**分钟级 period —— 实测 `15m / 30m / 60m / 240m / 15min / hour`
-   *    **全部回落成 `day`**（返回日 K）⇒ 一律用 `fiveDay`（5 分钟粒度）拉数据，
-   *    再由 `aggregateMinutes()` 在前端聚合成目标分钟周期。
-   */
-  '15分钟': 'fiveDay',
-  '30分钟': 'fiveDay',
-  '1小时': 'fiveDay',
-  '4小时': 'fiveDay',
+  '15分钟': 'min15',
+  '30分钟': 'min30',
+  '1小时': 'hour1',
+  '4小时': 'hour4',
 };
 
 /* ------------------------------------------------------------------ *
@@ -199,6 +211,26 @@ const PERIOD_MAP: Record<string, api.market.KlinePeriod> = {
 /** 非有限数 → 0 */
 function num(v: unknown): number {
   return typeof v === 'number' && Number.isFinite(v) ? v : 0;
+}
+
+/**
+ * ⭐ **按时间戳去重**（2026-11-16）。
+ *
+ * 后端分钟级周期会在**当日收盘那根**重复返回同一根 K 线
+ * （实测 A 股 `min15` 300 根里只有 297 个唯一时间戳，
+ *  末尾连续 3 根完全相同的「15:30 收盘线」）。
+ *
+ * ⇒ 同时间戳只保留**最后一根**（输入已按时间升序 ⇒ 后面的更新）。
+ */
+function dedupeByTimestamp(bars: KBar[]): KBar[] {
+  if (bars.length < 2) return bars;
+  const out: KBar[] = [];
+  for (const b of bars) {
+    const last = out[out.length - 1];
+    if (last && last.t === b.t) out[out.length - 1] = b;
+    else out.push(b);
+  }
+  return out;
 }
 
 /** 时间戳 → `MM-DD`（后端 `t` 是 UTC ⇒ 用 UTC 方法，避免东八区偏一天） */
@@ -320,8 +352,6 @@ function KLineChartInner({
   useEffect(() => {
     let alive = true;
     const p = PERIOD_MAP[period] ?? 'day';
-    /** ⭐ 分钟级周期需要聚合（后端无分钟级 period） */
-    const minuteTarget = MINUTE_PERIODS[period];
     api.market
       .fetchKline(code, p, limit)
       .then(
@@ -330,19 +360,36 @@ function KLineChartInner({
           const list = (r?.list ?? []).map((k) => {
             const c = num(k.c);
             const o = num(k.o) > 0 ? num(k.o) : c;
-            const h = num(k.h) > 0 ? num(k.h) : Math.max(o, c);
-            const l = num(k.l) > 0 ? num(k.l) : Math.min(o, c);
+            const h0 = num(k.h) > 0 ? num(k.h) : Math.max(o, c);
+            const l0 = num(k.l) > 0 ? num(k.l) : Math.min(o, c);
+            /**
+             * ⭐ **OHLC 矛盾修正**（2026-11-16 实测）——
+             * 后端港股分钟级周期会返回 `o > h` / `l > c` 的矛盾 K 线
+             * （实测 `hk00700` `min15` 124 根里 21 根有问题）
+             * ⇒ 统一修正为 `h = max(o,h,l,c)` / `l = min(o,h,l,c)`，
+             *    否则蜡烛图会画出**负高度**实体。
+             */
+            const h = Math.max(h0, o, l0, c);
+            const l = Math.min(l0, o, h0, c);
             return { t: num(k.t), o, h, l, c, v: num(k.v) };
           });
           /** ⚠️ **按时间升序** —— 后端有时返回乱序，不排序会导致 K 线左右颠倒 */
           list.sort((a, b) => a.t - b.t);
           /**
-           * ⭐ **分钟级周期聚合**（2026-11-14）。
+           * ⭐ **去重（后端 bug 兜底）**（2026-11-16 实测）。
            *
-           * 后端只有 5 分钟粒度（`fiveDay`）⇒ 前端聚合成 15/30/60/240 分钟。
-           * 聚合规则见 `utils/klineAgg.ts`（分段 + 段内分组，**不跨午休合并**）。
+           * 后端分钟级周期会在**收盘那根**重复返回同一根 K 线
+           * （实测 A 股 `min15` 300 根里只有 297 个唯一时间戳，
+           *  末尾有 3 根完全相同的「15:30 收盘线」；
+           *  港股 `min15` 124 根里只有 120 个唯一时间戳，末尾重复 4 根）。
+           *
+           * ⇒ 不去重的话，图表末尾会出现一串**零幅度假 K 线**，
+           *   十字光标移到那里读数全是 0。
+           *
+           * ⇒ 同时间戳只保留**最后一根**（后端按时间升序返回，后面的更新）。
            */
-          setBars(minuteTarget ? aggregateMinutes(list, minuteTarget) : list);
+          const deduped = dedupeByTimestamp(list);
+          setBars(deduped);
           setPrevClose(num(r?.prevClose));
           setDoneKey(reqKey);
           /**
@@ -351,7 +398,7 @@ function KLineChartInner({
            */
           if (jumpToOldestRef.current) {
             jumpToOldestRef.current = false;
-            const oldest = list[0]?.t;
+            const oldest = deduped[0]?.t;
             if (oldest !== undefined) setAnchorTs(oldest);
           }
         },

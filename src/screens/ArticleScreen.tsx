@@ -50,8 +50,7 @@ export function ArticleScreen() {
   const { showToast } = useToast();
 
   /**
-   * ⚠️ **后端接入** —— 加自选同步后端（`POST /user/watchlist` / `DELETE /user/watchlist/{code}`）。
-   * 并拉取后端自选列表来同步本地状态。
+   * ⭐ **纯本地自选**（2026-11-16）—— 后端确认「自选不需要接口」。
    */
   useRemoteWatchlist();
   const toggleWatch = useWatchToggle();
@@ -242,11 +241,11 @@ export function ArticleScreen() {
               {r.pct}
             </Text>
             <ScalePressable
-              onPress={async () => {
+              onPress={() => {
                 /**
-                 * ⚠️ **后端接入** —— 加自选同步后端。
+                 * ⭐ **纯本地自选**（2026-11-16）—— 不再请求后端。
                  */
-                const now = await toggleWatch(r.code);
+                const now = toggleWatch(r.code);
                 showToast(now ? '已加入自选' : '已移出自选');
               }}
               scale={0.9}

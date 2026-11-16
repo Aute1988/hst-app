@@ -49,7 +49,7 @@ import { useAccountGuard } from '../hooks/useAccountGuard';
 import { useWatchToggle } from '../hooks/useWatchToggle';
 import { isAuditMode } from '../utils/audit';
 import * as api from '../api';
-import type { ApiEarnings } from '../api/types';
+import type { ApiEarnings, ApiDistributionItem } from '../api/types';
 import {
   Palette,
   Search,
@@ -148,7 +148,7 @@ export function MarketScreen() {
 
   const watchlist = useAppStore((s) => s.watchlist);
   /**
-   * ⚠️ **后端接入** —— 加自选同步后端（`POST /user/watchlist` / `DELETE /user/watchlist/{code}`）。
+   * ⭐ **纯本地自选**（2026-11-16）—— 后端确认「自选不需要接口」。
    */
   const toggleWatch = useWatchToggle();
 
@@ -249,13 +249,14 @@ export function MarketScreen() {
   /**
    * ⚠️ **后端接入** —— 市场涨跌分布（`GET /market/distribution?market=`）。
    *
-   * 后端实测返回 11 档（涨停 / 7~5 / 5~3 / 3~0 / 0 / 0~-3 … 跌停），
-   * 结构与静态 `DISTRIBUTION[mkt]` 完全一致（`{label, count}`）。
-   * 后端为空 ⇒ 回退静态。
+   * ⚠️ **2026-11-16 后端结构变更** —— `items[]` 现在是
+   *   `{key, label, min, max, count}`（实测 11 档：
+   *   涨停 / >=7 / 5~7 / 3~5 / 0~3 / 平盘 / -3~0 / -5~-3 / -7~-5 / <=-7 / 跌停）。
+   *   顶层还有 `sampled`（样本数）与 `limitUpDown`。
    *
    * ⚠️ 审计模式跳过远端，避免污染静态基线。
    */
-  const [remoteDist, setRemoteDist] = useState<{ label: string; count: number }[]>([]);
+  const [remoteDist, setRemoteDist] = useState<ApiDistributionItem[]>([]);
   useEffect(() => {
     if (isAuditMode()) return;
     let alive = true;

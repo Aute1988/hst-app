@@ -15,8 +15,18 @@ import type {
 
 /* ------------------------------------------------------------------ *
  * 6.1 ~ 6.4 自选
+ *
+ * ⚠️ **2026-11-16 已停用** —— 后端明确：
+ *
+ * > 「自选不需要接口，直接在本地存储」
+ *
+ * 实测：`POST` 404 / `DELETE` 返回空响应体 / `PUT` 排序不可靠。
+ *
+ * ⇒ 前端自选全部走 **Zustand + AsyncStorage**（`hst.app` → `watchlist`），
+ *    下面的接口**保留但不调用**（万一后端后续恢复，可直接复用）。
  * ------------------------------------------------------------------ */
 
+/** @deprecated 自选改本地存储，不再调用后端 */
 export async function fetchWatchlist(
   market?: 'CN' | 'HK' | 'US',
 ): Promise<ApiWatchItem[]> {
@@ -26,15 +36,17 @@ export async function fetchWatchlist(
   return (data?.list ?? []).map((w) => ({ ...w, code: toFront(w.code) }));
 }
 
+/** @deprecated 自选改本地存储，不再调用后端 */
 export function addWatch(code: string, market?: 'CN' | 'HK' | 'US') {
   return post('/user/watchlist', { code: toBack(code, market), market });
 }
 
+/** @deprecated 自选改本地存储，不再调用后端（实测返回空响应体） */
 export function removeWatch(code: string, market?: 'CN' | 'HK' | 'US') {
   return del(`/user/watchlist/${encodeURIComponent(toBack(code, market))}`);
 }
 
-/** 6.4 自选排序 */
+/** @deprecated 自选改本地存储，不再调用后端 */
 export function reorderWatch(codes: string[], market?: 'CN' | 'HK' | 'US') {
   return put('/user/watchlist', {
     codes: codes.map((c) => toBack(c, market)),

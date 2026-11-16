@@ -224,6 +224,44 @@ function normalizeVol(v: number, shares: number): number {
   return v * 100;
 }
 
+/**
+ * ⭐ **按代码猜市场**（2026-11-16）。
+ *
+ * ## 为什么需要
+ *
+ * 行情表 `QUOTES` 是**异步**被后端覆盖的 ⇒ 首屏（以及行情还没回来的瞬间）
+ * `findQuote(code)` 返回 `undefined` ⇒ 市场判定会落到默认值 `CN`。
+ *
+ * ⇒ 港股（`00700`）/ 美股（`AAPL`）页面会**请求 A 股大盘资金流**，
+ *    显示出「A股 / 半导体」这种完全无关的数据。
+ *
+ * ## 规则
+ *
+ * | 代码形态 | 市场 |
+ * |---|---|
+ * | 6 位纯数字 | `CN`（A 股） |
+ * | 4~5 位数字 | `HK`（港股，如 `00700`） |
+ * | 带 `hk` / `sh` / `sz` / `gb_` 前缀 | 按前缀判定 |
+ * | 纯字母（`AAPL`） | `US`（美股） |
+ */
+function guessMarket(code: string): 'CN' | 'HK' | 'US' {
+  const c = (code ?? '').trim();
+  if (!c) return 'CN';
+  const lower = c.toLowerCase();
+  if (lower.startsWith('hk') || lower.startsWith('rt_hk')) return 'HK';
+  if (lower.startsWith('sh') || lower.startsWith('sz') || lower.startsWith('bj')) return 'CN';
+  if (lower.startsWith('gb_') || lower.startsWith('us') || lower.startsWith('hf_')) return 'US';
+  /** 5 位数字 ⇒ 港股（`00700` / `09988`） */
+  if (/^\d{5}$/.test(c)) return 'HK';
+  /** 4 位数字 ⇒ 港股（`0700`） */
+  if (/^\d{4}$/.test(c)) return 'HK';
+  /** 6 位数字 ⇒ A 股 */
+  if (/^\d{6}$/.test(c)) return 'CN';
+  /** 纯字母 ⇒ 美股 */
+  if (/^[A-Za-z][A-Za-z.\-]*$/.test(c)) return 'US';
+  return 'CN';
+}
+
 /** Unix 秒 → `YYYY-MM-DD` */
 function toDateStr(t?: number): string {
   if (!t) return '';
@@ -401,7 +439,15 @@ export function StockFundFlow({ code, p }: { code: string; p: number }) {
   const [period, setPeriod] = useState<FlowPeriod>('今日');
 
   const q = findQuote(code);
-  const mkt = (q?.mkt ?? 'CN') as 'CN' | 'HK' | 'US';
+  /**
+   * ⭐ **市场判定（2026-11-16 修复）**。
+   *
+   * ⚠️ 之前写死 `q?.mkt ?? 'CN'` ⇒ **行情还没拉到时**（首屏 / 港股 / 美股）
+   *    会去请求 **A 股**的大盘资金流 ⇒ 港股页面显示「A股 / 半导体」。
+   *
+   * ⇒ 现在：优先用行情表的 `mkt`；没有就**按代码规则猜**。
+   */
+  const mkt = (q?.mkt ?? guessMarket(code)) as 'CN' | 'HK' | 'US';
 
   /** 资金流向（后端 `GET /market/fund-flow`） */
   const [mktFlow, setMktFlow] = useState<ApiFundFlow | null>(null);
@@ -419,13 +465,16 @@ export function StockFundFlow({ code, p }: { code: string; p: number }) {
   /**
    * ⭐ **周期切换 ⇒ 重新请求**（后端有 `period` / `days` 字段）。
    *
-   * ⚠️ 后端**当前忽略**这两个参数（实测恒返回同一份）⇒
-   *    前端额外按周期拉**真实日 K**（`limit = days + 1`，多一根用于算前收）。
+   * ⚠️ **2026-11-16 实测修正** —— 后端**已经支持** `period` 参数：
+   *   `period=1d` → 当日汇总；`period=5d` → 5 日汇总 + `trend[]` 5 条真实日序列。
+   *   （此前注释写「后端当前忽略这两个参数」是**错的**。）
+   *
+   * ⚠️ 但 `trend[]` 是**大盘口径** ⇒ 个股页面仍用**真实日 K 估算**（见下方 `trend`）。
    */
   useEffect(() => {
     if (isAuditMode()) return;
     let alive = true;
-    api.market.fetchFundFlow(mkt, period === '今日' ? '1d' : '5d', days).then(
+    api.market.fetchFundFlow(mkt, period === '今日' ? '1d' : '5d').then(
       (r) => {
         if (alive) setMktFlow(r ?? null);
       },
@@ -516,24 +565,28 @@ export function StockFundFlow({ code, p }: { code: string; p: number }) {
    *
    * ⚠️ 估算值**明确标注为「估算」**（见下方 `trendEstimated`），
    *    绝不冒充「主力净流入」。
+   *
+   * ⚠️⚠️ **2026-11-16 修复** —— `mktFlow.trend` 是**大盘口径**（实测
+   * `date: "2026-11-13", net: 11.8514` = **整个港股**的资金净额）
+   * ⇒ 个股页面直接用它 ⇒ 显示的是**大盘**趋势。
+   *
+   * ⇒ 现在：**个股页面一律用真实日 K 估算**（`trendEstimated = true`），
+   *    不再把大盘 `trend[]` 当个股数据。
    */
-  const backendTrend = useMemo(
-    () => (mktFlow?.trend ?? []).map((t) => ({ date: String(t.date ?? ''), net: num(t.net) })),
-    [mktFlow],
-  );
-
-  /** 后端没给 `trend[]` ⇒ 用真实日 K 估算 */
-  const trendEstimated = backendTrend.length === 0 && periodDays.length > 0;
+  /**
+   * ⚠️ **2026-11-16** —— 个股页面**不使用**大盘 `trend[]`（大盘 ≠ 个股）。
+   * ⇒ 恒为「估算」模式。
+   */
+  const trendEstimated = periodDays.length > 0;
 
   const trend = useMemo(() => {
-    if (backendTrend.length) return backendTrend;
     /**
      * ⚠️ **单位对齐** —— 后端 `trend[].net` 的口径与 `cur` 一致
      * （亿元 / 亿港元 / 亿美元），而日 K 推导出来的是**元**。
      * ⇒ 这里除以 1e8 换算成「亿」口径，与环形图 / 表格 / 标题**同单位**。
      */
     return periodDays.map((d) => ({ date: d.date, net: d.net / 1e8 }));
-  }, [backendTrend, periodDays]);
+  }, [periodDays]);
 
   /** 柱状图最大值（原型 `dm`） */
   const dm = useMemo(
@@ -546,9 +599,53 @@ export function StockFundFlow({ code, p }: { code: string; p: number }) {
   const backendDays = trend.length || num(mktFlow?.days) || days;
 
   /**
+   * ⭐⭐ **数据范围判定**（2026-11-16 核心修复）。
+   *
+   * ## 背景
+   *
+   * 后端 `/market/fund-flow` **只有大盘口径**（实测确认）：
+   *
+   * ```
+   * GET /market/fund-flow?market=HK            → name:"港股" net:11.85  （整个港股）
+   * GET /market/fund-flow?market=HK&code=hk00700 → name:"港股" net:11.85  （完全相同！）
+   * ```
+   *
+   * ⇒ 该接口**没有 `code` 参数**（后端 2026-11-16 确认：「后端说没有code参数」），
+   *    前端**本来也没传** `code` ⇒ 传了也没用，返回的还是大盘。
+   *
+   * ## 问题
+   *
+   * 个股详情页（腾讯 / 宁德时代 …）把它当成**本股**资金流显示
+   * ⇒ 用户看到「腾讯主力净流入 +11.85 亿港元 / 科技板块」—— **完全是错的**。
+   *
+   * ## 现在
+   *
+   * - `scope = 'stock'` —— 后端排行里含本股（`stockMain != null`）⇒ 有真·个股主力净额；
+   * - `scope = 'market'` —— 只有大盘数据 ⇒ **明确标注「大盘」**，不再冒充个股。
+   *
+   * ⚠️ 即使 `scope === 'stock'`，**分档 / 环形图 / 表格仍然是大盘口径**
+   *    （`/market/fund-flow` 没有个股维度）⇒ 本股主力净额**单独一行**展示。
+   */
+  const scope: 'stock' | 'market' = stockMain != null ? 'stock' : 'market';
+  /** 大盘名称（后端 `name`：`A股` / `港股` / `美股`） */
+  const scopeName = mktFlow?.name ?? '';
+  /** 数据范围说明（显示在「资金流向」标题下） */
+  const scopeNote = useMemo(() => {
+    if (scope === 'stock' && stockMain != null) {
+      const sign = stockMain >= 0 ? '+' : '';
+      return `本股主力净流入 ${sign}${fmtFlow(stockMain)}；下方为${scopeName || '本'}大盘分档数据`;
+    }
+    if (scopeName) return `后端暂无本股资金流向数据，以下为${scopeName}大盘资金流向`;
+    return '后端暂未提供个股资金流向数据';
+  }, [scope, stockMain, scopeName]);
+
+  /**
    * ⭐ **分档数据**（原型 `tier`）—— 后端 `distribution[]`（超大单/大单/中单/小单）。
    *
-   * 后端只有**净额** ⇒ 按文件头「分档『流入 / 流出』拆分」规则还原 `in` / `out`。
+   * 后端只有**净额** ⇒ 按文件头「分档『流入 / 流出」拆分」规则还原 `in` / `out`。
+   *
+   * ⚠️ **这是大盘分档**（`/market/fund-flow` 没有个股维度）
+   *    ⇒ 表格标题必须标注「大盘」，见上方 `scopeNote`。
    */
   const tier = useMemo(() => {
     const raw = (mktFlow?.distribution ?? []).map((d) => ({
@@ -601,13 +698,20 @@ export function StockFundFlow({ code, p }: { code: string; p: number }) {
   /**
    * ⭐ **环形图中心数值**（原型 `cl(main, f(main))`）。
    *
-   * 优先级：本股排行 `main` → 后端 `net`（大盘主力净额）→ 分档还原 `mainNet`。
+   * ⚠️⚠️ **2026-11-16 修正：中心值只用「大盘口径」**。
+   *
+   * 之前是 `stockMain ?? mktFlow.net ?? mainNet` ⇒
+   * **中心值是个股、环形图扇区 / 图例 / 表格是大盘** ⇒ 同一张图里两种口径混排。
+   *
+   * ⇒ 现在：中心值 = 大盘主力净额，**恒标注「大盘」**；
+   *    本股的主力净流入（后端排行里有本股时）**单独一行**展示。
    *
    * ⚠️ **不用 `activeNet`** —— 后端 `activeNet` 是**股数**（如 28651142），
    *    与 `cur`（亿元）**单位不一致**，混用会显示成「2.87亿亿港元」。
    */
-  const centerValue = stockMain ?? (mktFlow?.net ?? (tier.length ? mainNet : null));
-  const centerIsMarket = stockMain == null;
+  const centerValue = mktFlow?.net ?? (tier.length ? mainNet : null);
+  /** 中心值是否取自**大盘**口径（恒为 true —— 个股口径单独展示） */
+  const centerIsMarket = true;
   const mainColor = (centerValue ?? 0) >= 0 ? up : down;
 
   /** ⭐ **环形图 4 扇区 + 图例 4 行**（原型顺序：主力流入 / 散户流入 / 散户流出 / 主力流出） */
@@ -629,11 +733,20 @@ export function StockFundFlow({ code, p }: { code: string; p: number }) {
    * | 成交额 | 行情快照 `amount`（多日周期 ⇒ 真实日 K 聚合） | `--` |
    * | 换手率 | 行情快照 `turnover`（缺失用资金流向 `turnover`） | `--` |
    * | 均价 | 行情快照 `avg`（多日周期 ⇒ 成交额 / 成交量） | `--` |
-   * | 主动买入 | 行情快照 `activeBuy`（缺失用资金流向 `activeBuy`） | `--` |
-   * | 主动卖出 | 行情快照 `activeSell`（缺失用资金流向 `activeSell`） | `--` |
+   * | 主动买入 | 行情快照 `activeBuy` | `--` |
+   * | 主动卖出 | 行情快照 `activeSell` | `--` |
    *
    * ⚠️ **多日周期（5日）** —— 行情快照是**当日**口径 ⇒ 必须用**真实日 K 聚合**
    *    （成交量求和、成交额求和、换手率求和、均价 = 总额 / 总量）。
+   *
+   * ⚠️⚠️ **2026-11-16 修复：不再回退到「大盘」口径**。
+   *
+   * 之前 `turnover` / `activeBuy` / `activeSell` 缺失时会回退到
+   * `mktFlow.turnover` / `mktFlow.activeBuy` / `mktFlow.activeSell`
+   * —— 但 **`/market/fund-flow` 是大盘口径**（实测 `activeBuy: 248541606200`，
+   * 是**整个 A 股**的主动买入额）⇒ 腾讯（港股）页面会显示 A 股的主动买入额。
+   *
+   * ⇒ 现在：**只取个股行情快照**，缺失就显示 `--`（诚实空状态）。
    */
   const trade = useMemo(() => {
     const sVol = num(q?.volume);
@@ -654,20 +767,20 @@ export function StockFundFlow({ code, p }: { code: string; p: number }) {
         amt,
         avg: avg > 0 ? avg : p,
         turnover: turnover > 0 ? turnover : null,
-        ins: sBuy > 0 ? sBuy : num(mktFlow?.activeBuy) || null,
-        outs: sSell > 0 ? sSell : num(mktFlow?.activeSell) || null,
+        ins: sBuy > 0 ? sBuy : null,
+        outs: sSell > 0 ? sSell : null,
       };
     }
 
     const vol = sVol > 0 ? sVol : 0;
     const amt = sAmt > 0 ? sAmt : 0;
     const avg = sAvg > 0 ? sAvg : p;
-    const turnover = sTurnover > 0 ? sTurnover : num(mktFlow?.turnover) || null;
-    const ins = sBuy > 0 ? sBuy : num(mktFlow?.activeBuy) || null;
-    const outs = sSell > 0 ? sSell : num(mktFlow?.activeSell) || null;
+    const turnover = sTurnover > 0 ? sTurnover : null;
+    const ins = sBuy > 0 ? sBuy : null;
+    const outs = sSell > 0 ? sSell : null;
 
     return { vol, amt, avg, turnover, ins, outs };
-  }, [p, days, periodDays, q?.volume, q?.amount, q?.turnover, q?.avg, q?.activeBuy, q?.activeSell, mktFlow]);
+  }, [p, days, periodDays, q?.volume, q?.amount, q?.turnover, q?.avg, q?.activeBuy, q?.activeSell]);
 
   /** ⭐ **买卖占比**（原型 `.sf-ratio`）—— 后端 `activeBuy` / `activeSell` */
   const buyPct = useMemo(() => {
@@ -740,6 +853,18 @@ export function StockFundFlow({ code, p }: { code: string; p: number }) {
         </View>
       </View>
 
+      {/*
+       * ⭐⭐ **数据范围说明**（2026-11-16）。
+       *
+       * ⚠️ `/market/fund-flow` **只有大盘口径**（实测 `?market=HK` 与
+       *    `?market=HK&code=hk00700` 返回**完全相同**的数据），
+       *    而 `/market/fund-flow/ranking?type=stock` 当前只返回 1 条（宁德时代）。
+       *
+       * ⇒ 个股页面展示的大多数情况是**大盘数据** ⇒ 必须**明确标注**，
+       *    否则用户会以为「腾讯的主力净流入 +11.85 亿港元」。
+       */}
+      {hasFlow ? <Text style={st.sfScopeNote}>{scopeNote}</Text> : null}
+
       {!hasFlow ? (
         <View style={st.sfEmpty}>
           <Text style={{ color: '#98A1B2', fontSize: 12.5 * fontScale, textAlign: 'center' }}>
@@ -752,19 +877,40 @@ export function StockFundFlow({ code, p }: { code: string; p: number }) {
           <View style={st.sfTop}>
             {/* `.sf-pie` 118×118 */}
             <DonutPie data={pieData} colors={pieColors} centerBg={colors.card}>
-              <Text style={st.sfPieLabel}>主力净流入</Text>
+              <Text style={st.sfPieLabel}>{scopeName ? `${scopeName}主力净流入` : '主力净流入'}</Text>
               <Text style={[st.sfPieValue, { color: mainColor }]}>
                 {centerValue !== null
                   ? `${centerValue >= 0 ? '+' : ''}${fmtFlow(centerValue)}${flowCur}`
                   : '--'}
               </Text>
               {centerIsMarket && centerValue !== null ? (
-                <Text style={st.sfPieNote}>大盘</Text>
+                <Text style={st.sfPieNote}>{scopeName ? `${scopeName}大盘` : '大盘'}</Text>
               ) : null}
             </DonutPie>
 
             {/* `.sf-lg` 4 行图例（原型 L2452） */}
             <View style={st.sfLg}>
+              {/*
+               * ⭐ **本股主力净流入**（2026-11-16）——
+               * 后端排行里含本股时**单独一行**展示，
+               * 与下方**大盘**分档图例明确区分。
+               */}
+              {stockMain != null ? (
+                <View style={st.sfLgRow}>
+                  <View style={[st.sfLgDot, { backgroundColor: stockMain >= 0 ? up : down }]} />
+                  <Text style={[st.sfLgLabel, { color: colors.t1, fontWeight: '600' }]}>
+                    本股主力净额
+                  </Text>
+                  <Text
+                    style={[
+                      st.sfLgValue,
+                      { color: stockMain >= 0 ? up : down, fontWeight: '700' },
+                    ]}
+                  >
+                    {`${stockMain >= 0 ? '+' : ''}${fmtFlow(stockMain)}${flowCur}`}
+                  </Text>
+                </View>
+              ) : null}
               {[
                 { c: pieColors[0], label: '主力流入', v: mainIn },
                 { c: pieColors[1], label: '散户流入', v: retailIn },
@@ -806,8 +952,7 @@ export function StockFundFlow({ code, p }: { code: string; p: number }) {
             {trendEstimated
               ? `近 ${backendDays} 日资金净额估算（${flowCur}）`
               : `近 ${backendDays} 日主力净流入（${flowCur}）`}
-          </Text>
-          {trend.length ? (
+          </Text>          {trend.length ? (
             <View style={st.sfBars}>
               {trend.map((t) => {
                 const v = t.net;
@@ -880,7 +1025,10 @@ export function StockFundFlow({ code, p }: { code: string; p: number }) {
 
           {/* `.sec-h` 流入和流出 + `.sf-tb` 5 列表格 */}
           <View style={st.sfSubHead}>
-            <SecTitle title="流入和流出" fontScale={fontScale} />
+            <SecTitle
+              title={scopeName ? `${scopeName}大盘流入和流出` : '流入和流出'}
+              fontScale={fontScale}
+            />
             <Text style={st.sfUnit}>{`单位：${flowCur}`}</Text>
           </View>
           <View style={st.sfTable}>
@@ -1099,6 +1247,15 @@ const st = StyleSheet.create({
 
   /** 诚实空状态 */
   sfEmpty: { paddingVertical: 20, paddingHorizontal: 16, alignItems: 'center' },
+
+  /** ⭐⭐ **数据范围说明**（2026-11-16）—— 展示大盘口径时必须标注 */
+  sfScopeNote: {
+    paddingHorizontal: 16,
+    paddingBottom: 6,
+    fontSize: 10.5,
+    lineHeight: 15,
+    color: '#98A1B2',
+  },
 
   /** ⚠️ 估算值说明（2026-11-14）—— 必须明确告知用户「这不是主力净流入」 */
   sfEstNote: {

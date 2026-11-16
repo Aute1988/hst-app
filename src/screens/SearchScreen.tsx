@@ -45,8 +45,7 @@ export function SearchScreen() {
 
   const watchlist = useAppStore((s) => s.watchlist);
   /**
-   * ⚠️ **后端接入** —— 加自选同步后端（`POST /user/watchlist` / `DELETE /user/watchlist/{code}`）。
-   * 并拉取后端自选列表来同步本地状态。
+   * ⭐ **纯本地自选**（2026-11-16）—— 后端确认「自选不需要接口」。
    */
   useRemoteWatchlist();
   const toggleWatch = useWatchToggle();

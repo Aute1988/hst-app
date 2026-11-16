@@ -374,9 +374,64 @@ export interface ApiSearchItem {
   d: number;
 }
 
+/**
+ * ⚠️ **2026-11-16 后端结构已变更** —— `items[]` 不再只有 `label` / `count`。
+ *
+ * ## 实测样本（`GET /market/distribution?market=CN`）
+ *
+ * ```json
+ * {
+ *   "market": "CN",
+ *   "sampled": 5892,
+ *   "limitUpDown": true,
+ *   "items": [
+ *     { "key": "limit_up", "label": "涨停",   "min": 9.9,  "max": null, "count": 43 },
+ *     { "key": "up_7",     "label": ">=7",    "min": 7,    "max": 9.9,  "count": 30 },
+ *     { "key": "up_5_7",   "label": "5~7",    "min": 5,    "max": 7,    "count": 33 },
+ *     { "key": "up_3_5",   "label": "3~5",    "min": 3,    "max": 5,    "count": 84 },
+ *     { "key": "up_0_3",   "label": "0~3",    "min": 0,    "max": 3,    "count": 584 },
+ *     { "key": "flat",     "label": "平盘",   "min": 0,    "max": 0,    "count": 720 },
+ *     { "key": "dn_0_3",   "label": "-3~0",   "min": -3,   "max": 0,    "count": 2896 },
+ *     { "key": "dn_3_5",   "label": "-5~-3",  "min": -5,   "max": -3,   "count": 929 },
+ *     { "key": "dn_5_7",   "label": "-7~-5",  "min": -7,   "max": -5,   "count": 340 },
+ *     { "key": "dn_7",     "label": "<=-7",   "min": -9.9, "max": -7,   "count": 159 },
+ *     { "key": "limit_dn", "label": "跌停",   "min": null, "max": -9.9, "count": 74 }
+ *   ]
+ * }
+ * ```
+ *
+ * ## 新增字段
+ *
+ * | 字段 | 含义 |
+ * |---|---|
+ * | `key` | 区间**稳定标识**（`limit_up` / `up_7` / `flat` / `dn_3_5` …）⇒ 用作 React `key` 最稳（`label` 是文案，会改） |
+ * | `min` / `max` | 区间涨跌幅上下界（**%**）；`null` 表示该端开放（如 `limit_up` 的 `max = null`） |
+ * | `sampled` | 统计样本数 |
+ * | `limitUpDown` | 是否包含涨跌停档 |
+ *
+ * ⚠️ **`min` / `max` 是「区间」而不是「涨跌幅值」** —— 例如 `up_5_7` 的
+ *    `min=5, max=7` 表示「涨 5% ~ 7%」这一档，**不是**该股的涨跌幅。
+ */
 export interface ApiDistribution {
   market: string;
-  items: { label: string; count: number }[];
+  items: ApiDistributionItem[];
+  /** 统计样本数 */
+  sampled?: number;
+  /** 是否包含涨跌停档 */
+  limitUpDown?: boolean;
+}
+
+export interface ApiDistributionItem {
+  /** 区间稳定标识（`limit_up` / `up_7` / `flat` / `dn_3_5` …） */
+  key?: string;
+  /** 展示文案（`涨停` / `>=7` / `5~7` / `平盘` / `-3~0` …） */
+  label: string;
+  /** 区间下界（涨跌幅 %）；`null` = 开放 */
+  min?: number | null;
+  /** 区间上界（涨跌幅 %）；`null` = 开放 */
+  max?: number | null;
+  /** 该档的标的数量 */
+  count: number;
 }
 
 /**

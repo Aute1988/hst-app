@@ -75,7 +75,8 @@ const PERIODS = ['分时', '五日', '日K', '周K', '月K'] as const;
 /**
  * ⭐ **分钟级周期下拉项**（2026-11-14 用户要求）。
  *
- * ⚠️ 后端**没有**分钟级 period ⇒ 统一用 `fiveDay`（5 分钟粒度）前端聚合。
+ * ⭐ **2026-11-16** —— 后端**已上线原生分钟级 period**
+ * （`min15` / `min30` / `hour1` / `hour4`）⇒ 直接请求，**不再前端聚合**。
  */
 const MINUTE_OPTIONS = [
   { key: '15分钟', label: '15分钟' },
@@ -105,6 +106,9 @@ export function LandscapeScreen() {
    *
    * ⚠️ 直接进横屏页（不走自选页）时，`watchlist` 可能还是空的
    *   ⇒ 这里自己拉一次，不要依赖别的页面已经拉过。
+   *
+   * ⭐ **2026-11-16** —— 自选改**纯本地存储** ⇒ 这个 hook 现在**不发请求**，
+   *   自选列表直接读本地 Zustand（AsyncStorage）。
    */
   useRemoteWatchlist();
 

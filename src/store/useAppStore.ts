@@ -856,17 +856,19 @@ export const useAppStore = create<AppState>()(
           /** ⚠️ P2-1：费用与账号绑定 ⇒ 退出即清空 */
           todayFees: { CNY: null, HKD: null, USD: null },
           /**
-           * ⚠️ **2026-11-14 P2-5 修复** —— 订单 / 自选也必须清空。
+           * ⚠️ **2026-11-14 P2-5 修复** —— 订单必须清空。
            *
            * 之前只清了 `messages` / `readMsgs` / `unreadCount`
-           *   ⇒ `watchlist` / `orders` / `withdrawOrders` / `depositOrders`
+           *   ⇒ `orders` / `withdrawOrders` / `depositOrders`
            *     **仍是上一账号的数据**
-           *   ⇒ 换账号登录后，上一账号的订单和自选会**短暂显示**
+           *   ⇒ 换账号登录后，上一账号的订单会**短暂显示**
            *     （新请求返回前的那几百毫秒）⇒ **越权看到别人的委托**。
            *
            * ⇒ 这些数据全部与账号绑定，退出即清空。
+           *
+           * ⭐ **2026-11-16：自选**改**纯本地存储**（后端确认「自选不需要接口」）
+           *   ⇒ 自选属于**设备级**数据，**退出登录不清空**（保留用户的自选习惯）。
            */
-          watchlist: [],
           orders: [],
           withdrawOrders: [],
           depositOrders: [],

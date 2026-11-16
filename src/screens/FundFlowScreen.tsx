@@ -9,7 +9,6 @@ import { View, Text, ScrollView, StyleSheet } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useNavigation } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
-import Svg, { Path, Line, Defs, LinearGradient, Stop } from 'react-native-svg';
 import { useTheme } from '../theme/ThemeContext';
 import { NavBar } from '../components/ui';
 import {FieldLabel, HBar, SegRow} from '../components/forms';
@@ -41,22 +40,41 @@ const PERIOD_OPTIONS: { label: string; value: Period }[] = [
 ];
 
 /**
- * ⚠️ **2026-11-12：周期不再做「倍数放大」**
+ * ⚠️ **2026-11-16：后端 `period` 参数已生效**（此前判断有误）。
  *
- * 之前有 `PERIOD_FACTOR = { 今日:1, 5日:3.2, 20日:7.6 }`，
- * 把**当日**的后端数值乘以 3.2 / 7.6 冒充「5 日 / 20 日」数据
- * ⇒ 显示的是**编造的数字**。
+ * 之前这里写死 `PERIOD_SUPPORTED = '今日'`，理由是「后端只提供当日汇总」。
+ * **实测（2026-11-16）推翻了这个结论**：
  *
- * ⇒ 后端 `/market/fund-flow` **只提供当日汇总**（无 period 参数）
- * ⇒ 5 日 / 20 日只能显示 `--` 并注明后端暂无该区间数据。
+ * ```
+ * GET /market/fund-flow?market=CN&period=1d
+ *   → { period:"day", days:1, trend:[{date:"2026-11-13", net:-600.2138}] }
+ * GET /market/fund-flow?market=CN&period=5d
+ *   → { period:"5d",  days:5, trend:[{date:"2026-11-09",net:128.569}, … 5 条] }
+ * ```
+ *
+ * ⇒ **后端支持 `period=5d`，并返回真实 5 日「每日主力净额」序列** ⇒
+ *    「5日」页签可以显示**真数据**（而不是 `--`）。
+ *
+ * ⚠️ **`20d` 不支持** —— 实测穷举了 16 个 token（`20d` / `10d` / `1w` / `1m` /
+ *    `d20` / `month20` …），**只有 `5d`（大小写均可）被识别**，其余全部回落到
+ *    `day` / 1 天 ⇒ 「20日」仍显示 `--`（诚实空状态）。
  */
-const PERIOD_SUPPORTED: Period = '今日';
+const PERIOD_TO_API: Record<Period, string | undefined> = {
+  今日: '1d',
+  '5日': '5d',
+  '20日': undefined,
+};
+
+/** 当前周期后端是否有真实数据（`undefined` ⇒ 后端不支持该周期） */
+function periodSupported(p: Period): boolean {
+  return PERIOD_TO_API[p] !== undefined;
+}
 
 /**
  * ⚠️ **2026-11-12：已移除 `buildTrend()` 随机正弦曲线**
  *
  * 之前用 `Math.sin()` 合成「资金累计走势」曲线 ⇒ 完全是编造的数据。
- * 后端 `/market/fund-flow` 不提供日内累计序列 ⇒ 页面改为显示诚实提示。
+ * ⇒ 现在显示**后端真实的 `trend[]`**（`period=5d` 时为 5 日每日主力净额）。
  */
 
 export function FundFlowScreen() {
@@ -83,7 +101,12 @@ export function FundFlowScreen() {
   useEffect(() => {
     if (isAuditMode()) return;
     let alive = true;
-    api.market.fetchFundFlow(mk).then(
+    /**
+     * ⚠️ **2026-11-16** —— 按当前周期传 `period`（`今日`→`1d` / `5日`→`5d`）。
+     *
+     * 后端 `period=5d` 会返回**真实的 5 日每日主力净额**（`trend[]` 5 条）。
+     */
+    api.market.fetchFundFlow(mk, PERIOD_TO_API[period]).then(
       (r) => {
         if (alive) setRemoteFlow(r);
       },
@@ -92,7 +115,7 @@ export function FundFlowScreen() {
     return () => {
       alive = false;
     };
-  }, [mk]);
+  }, [mk, period]);
 
   const flow = useMemo(() => {
     if (!remoteFlow) {
@@ -120,14 +143,14 @@ export function FundFlowScreen() {
   }, [mk, remoteFlow]);
 
   /**
-   * ⚠️ **2026-11-12：周期不再做「倍数放大」**
+   * ⚠️ **2026-11-16** —— 后端 `period` 已生效 ⇒ **不再做「倍数放大」**，
+   * 而是**按周期真实取数**（`今日`→`1d`，`5日`→`5d`）。
    *
-   * 后端 `/market/fund-flow` 只提供**当日**汇总 ⇒
-   * 只有「今日」有真实数据；「5 日 / 20 日」显示 `--`（诚实空状态）。
+   * ⇒ `factor` 恒为 1（后端返回的已经是该周期的真实值）。
    */
   const factor = 1;
-  /** 当前周期后端是否有数据 */
-  const hasPeriod = period === PERIOD_SUPPORTED;
+  /** 当前周期后端是否有数据（`20日` 后端不支持 ⇒ `--`） */
+  const hasPeriod = periodSupported(period);
 
   /**
    * ⚠️ **后端接入** —— 资金流向排行（`GET /market/fund-flow/ranking`）。
@@ -189,15 +212,38 @@ export function FundFlowScreen() {
   const netColor = net >= 0 ? up : down;
 
   /**
-   * ⚠️ **2026-11-12：走势曲线不再用随机正弦曲线伪造**
+   * ⭐ **近 N 日主力净额序列 —— 后端真实 `trend[]`**（2026-11-16）。
    *
-   * 之前 `buildTrend(seed)` 用 `Math.sin()` 合成一条「资金累计走势」曲线
-   * ⇒ 页面上那条漂亮的日内曲线是**完全编造**的。
+   * ## 为什么现在有了
    *
-   * ⇒ 后端 `/market/fund-flow` **不提供日内累计序列** ⇒
-   *    现在显示诚实提示（无数据），不再画假曲线。
+   * 之前这里 `const hasTrend = false;`（判定「后端不提供日内累计序列」）
+   * ⇒ 页面只显示一行提示文字。
+   *
+   * **实测（2026-11-16）**：后端 `period=5d` 会返回**真实的 5 日每日主力净额**：
+   *
+   * ```json
+   * { "period": "5d", "days": 5,
+   *   "trend": [ { "date": "2026-11-09", "net": 128.569 },
+   *              { "date": "2026-11-10", "net": 172.672 },
+   *              { "date": "2026-11-11", "net": 198.4733 },
+   *              { "date": "2026-11-12", "net": -524.113 },
+   *              { "date": "2026-11-13", "net": -600.2138 } ] }
+   * ```
+   *
+   * ⇒ 现在画**真实的柱状图**（正负上下分列，中轴线分隔），单位与 `cur` 一致。
+   *
+   * ⚠️ **「今日」周期只有 1 个点** ⇒ 单点柱状图没有意义 ⇒ 只在 ≥ 2 点时展示。
    */
-  const hasTrend = false;
+  const trend = useMemo(
+    () => (remoteFlow?.trend ?? []).filter((t) => Number.isFinite(t?.net)),
+    [remoteFlow],
+  );
+  const hasTrend = trend.length >= 2;
+  /** 柱状图的最大绝对值（相对中轴，柱高上限 50%） */
+  const trendMax = useMemo(
+    () => trend.reduce((m, t) => Math.max(m, Math.abs(t.net)), 0) || 1,
+    [trend],
+  );
 
   const distMax = Math.max(...(flow?.distribution ?? []).map((d) => Math.abs(d.value)), 1);
   const sectorMax = Math.max(...(flow?.sectors ?? []).map((s) => Math.abs(s.value)), 1);
@@ -282,42 +328,63 @@ export function FundFlowScreen() {
             ))}
           </View>
 
-          {/* 累计走势 */}
+          {/* ⭐ 近 N 日主力净额 —— 后端真实 `trend[]`（2026-11-16） */}
           {hasTrend ? (
-            <Svg width="100%" height={96} viewBox="0 0 320 96" preserveAspectRatio="none">
-              <Defs>
-                <LinearGradient id="mfg" x1="0" x2="0" y1="0" y2="1">
-                  <Stop offset="0" stopColor={netColor} stopOpacity={0.22} />
-                  <Stop offset="1" stopColor={netColor} stopOpacity={0} />
-                </LinearGradient>
-              </Defs>
-              <Line
-                x1="0"
-                x2={320}
-                y1={48}
-                y2={48}
-                stroke="rgba(120,135,165,0.35)"
-                strokeDasharray="3 3"
-              />
-            </Svg>
+            <View style={st.trendBars}>
+              {trend.map((t) => {
+                const v = t.net;
+                const pos = v >= 0;
+                /** 相对中轴，柱高上限 50% */
+                const h = (Math.abs(v) / trendMax) * 50;
+                const c = pos ? up : down;
+                /** `2026-11-13` ⇒ `11/13` */
+                const md = t.date ? t.date.slice(5).replace('-', '/') : '--';
+                return (
+                  <View key={t.date} style={st.trendCol}>
+                    <Text style={[st.trendNum, { color: c, fontSize: 10 * fontScale }]}>
+                      {`${v >= 0 ? '+' : ''}${v.toFixed(1)}`}
+                    </Text>
+                    <View style={st.trendTrack}>
+                      <View style={st.trendAxis} />
+                      {h > 0.4 ? (
+                        <View
+                          style={[
+                            st.trendFill,
+                            pos ? { bottom: '50%' } : { top: '50%' },
+                            { height: `${h}%`, backgroundColor: c },
+                          ]}
+                        />
+                      ) : null}
+                    </View>
+                    <Text style={[st.trendDate, { fontSize: 9.5 * fontScale }]}>{md}</Text>
+                  </View>
+                );
+              })}
+            </View>
           ) : (
             /**
-             * ⚠️ **2026-11-12：不再画「随机正弦曲线」**
-             * 后端暂无日内累计序列 ⇒ 诚实提示，不画编造的曲线。
+             * ⚠️ **诚实提示** —— 后端当前周期没有 ≥2 个数据点
+             * （`今日` 只有 1 天；`20日` 后端尚未支持）。
              */
             <View style={st.noTrend}>
               <Text style={{ color: '#98A1B2', fontSize: 11.5 * fontScale, textAlign: 'center' }}>
-                暂无资金累计走势数据（后端未提供日内序列）
+                {hasPeriod
+                  ? '暂无多日资金序列数据'
+                  : '后端暂未提供该周期的资金序列数据'}
               </Text>
             </View>
           )}
           <View style={st.axisRow}>
-            <Text style={{ color: '#A3ABBA', fontSize: 10 * fontScale }}>09:30</Text>
             <Text style={{ color: '#A3ABBA', fontSize: 10 * fontScale }}>
-              {period === '今日' ? '资金累计走势' : `${period}累计走势`}
+              {hasTrend ? trend[0]?.date?.slice(5).replace('-', '/') ?? '' : '—'}
             </Text>
             <Text style={{ color: '#A3ABBA', fontSize: 10 * fontScale }}>
-              {mk === 'CN' ? '15:00' : '16:00'}
+              {period === '今日' ? '资金累计走势' : `近 ${period}主力净额`}
+            </Text>
+            <Text style={{ color: '#A3ABBA', fontSize: 10 * fontScale }}>
+              {hasTrend
+                ? trend[trend.length - 1]?.date?.slice(5).replace('-', '/') ?? ''
+                : '—'}
             </Text>
           </View>
         </View>
@@ -542,6 +609,21 @@ const st = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
+  /** ⭐ 2026-11-16：近 N 日主力净额柱状图（对齐 `StockFundFlow` 的 `.sf-bars`） */
+  trendBars: { flexDirection: 'row', gap: 6, height: 120, marginTop: 4 },
+  trendCol: { flex: 1, alignItems: 'center' },
+  trendNum: { height: 14, fontWeight: '600' },
+  trendTrack: { flex: 1, width: 14, position: 'relative' },
+  trendAxis: {
+    position: 'absolute',
+    left: -8,
+    right: -8,
+    top: '50%',
+    height: 1,
+    backgroundColor: 'rgba(120,135,165,0.2)',
+  },
+  trendFill: { position: 'absolute', left: 0, width: 14, borderRadius: 3 },
+  trendDate: { color: '#A3ABBA', marginTop: 4 },
   /** 原型 `.mfi { display:grid; grid-template-columns:repeat(3,1fr); gap:8px }` */
   idxRow: { flexDirection: 'row', gap: 8 },
   /** 原型 `.mfi>div { padding:10px 8px; border-radius:10px; background:var(--tint); display:flex; flex-direction:column; gap:3px }` */

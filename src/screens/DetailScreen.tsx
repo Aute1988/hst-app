@@ -124,8 +124,8 @@ const PERIODS = ['分时', '五日', '日K', '周K', '月K'];
  *
  * > 「多加上15分钟，半小时，1小时4小时线，做一个下拉选择。在月K后面」
  *
- * ⚠️ 后端**没有**分钟级 period（实测 `15m/30m/60m/240m` 全回落成 `day`）
- * ⇒ 统一用 `fiveDay`（5 分钟粒度）拉数据，前端聚合。
+ * ⭐ **2026-11-16** —— 后端**已上线原生分钟级 period**
+ * （`min15` / `min30` / `hour1` / `hour4`）⇒ 直接请求，**不再前端聚合**。
  */
 const MINUTE_OPTIONS = [
   { key: '15分钟', label: '15分钟' },
@@ -352,7 +352,7 @@ export function DetailScreen() {
 
   const watchlist = useAppStore((s) => s.watchlist);
   /**
-   * ⚠️ **后端接入** —— 加自选同步后端（`POST /user/watchlist` / `DELETE /user/watchlist/{code}`）。
+   * ⭐ **纯本地自选**（2026-11-16）—— 后端确认「自选不需要接口」。
    */
   const toggleWatch = useWatchToggle();
   const watched = watchlist.includes(code);
@@ -859,10 +859,9 @@ export function DetailScreen() {
         <ScalePressable
           onPress={async () => {
             /**
-             * ⚠️ **后端接入** —— 加自选同步后端。
-             * 后端失败会回滚本地并由 `useWatchToggle` 统一处理。
+             * ⭐ **纯本地自选**（2026-11-16）—— 不再请求后端。
              */
-            const now = await toggleWatch(code);
+            const now = toggleWatch(code);
             showToast(now ? '已加入自选' : '已移出自选');
           }}
           scale={0.96}

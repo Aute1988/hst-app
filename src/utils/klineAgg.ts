@@ -1,7 +1,23 @@
 /**
  * 分钟级 K 线聚合 —— 把后端的 **5 分钟粒度**数据聚合成 15/30/60/240 分钟 K 线
  *
- * ## 为什么需要前端聚合（2026-11-14 实测）
+ * ## ⚠️ **已停用（2026-11-16）**
+ *
+ * 后端**已上线原生分钟级周期**（实测 `http://159.75.129.77:89`）：
+ *
+ * ```
+ * GET /market/kline?code=hk00700&period=min15  → 124 根（真 15 分钟 K 线）
+ * GET /market/kline?code=hk00700&period=min30  →  69 根
+ * GET /market/kline?code=hk00700&period=hour1  →  44 根
+ * GET /market/kline?code=hk00700&period=hour4  →  15 根
+ * ```
+ *
+ * ⇒ 前端**直接请求**原生周期，**不再需要聚合**
+ *    （`components/KLineChart.tsx` 已移除 `aggregateMinutes` 调用）。
+ *
+ * ⚠️ 本文件**保留**作为历史参考 / 后端万一回退时的兜底。
+ *
+ * ## 为什么之前需要前端聚合（2026-11-14 实测）
  *
  * 后端 `GET /market/kline` 只认 5 种 period：
  *

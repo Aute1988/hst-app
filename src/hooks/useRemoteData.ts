@@ -36,7 +36,6 @@ import {
   getUniverseVersion,
 } from '../data/backendUniverse';
 import { subscribeFunds, getFundsVersion } from '../data/funds';
-import { waitForToken } from '../api/tokenReady';
 import { toMs } from '../utils/format';
 import { isAuditMode } from '../utils/audit';
 import type { MarketKey, Quote } from '../types/market';
@@ -585,76 +584,41 @@ export function useRemoteTodayFees(): void {
  * ------------------------------------------------------------------ */
 
 /**
- * 自选同步 —— 拉取后端自选 + 写回本地 store。
+ * 自选 —— **纯本地存储**（2026-11-16 后端确认）
  *
- * ⚠️ 后端 `POST /user/watchlist` 实测返回 404（见 `docs/接口修正说明.md` S5），
- *    故本地加/删自选先只改本地状态，**不阻塞 UI**。
+ * ## 后端原话
+ *
+ * > 「自选不需要接口，直接在本地存储」
+ *
+ * ## 实测的接口问题
+ *
+ * | 接口 | 实测结果 |
+ * |---|---|
+ * | `GET /user/watchlist` | 正常返回（但会**覆盖**本地自选） |
+ * | `POST /user/watchlist` | 404 |
+ * | `DELETE /user/watchlist/{code}` | **空响应体**（前端解析失败） |
+ * | `PUT /user/watchlist` | 排序同步不可靠 |
+ *
+ * ## 现在
+ *
+ * 这个 Hook **保留为占位**（避免改动 6 个调用点的 import），
+ * 但**不再发任何请求**，也**不会覆盖本地自选**。
+ *
+ * ⇒ 自选列表完全由 **Zustand + AsyncStorage** 驱动（`hst.app` → `watchlist`）。
  */
 export function useRemoteWatchlist(): {
   loading: boolean;
   refresh: () => Promise<void>;
 } {
-  const [loading, setLoading] = useState(true);
-  const alive = useRef(true);
-
-  const load = useCallback(async () => {
-    if (AUDIT) return;
-    /**
-     * ⚠️ **token 竞态**（2026-11-15 修复）——
-     *
-     * `useSessionBootstrap` 是**异步**恢复 token 的（读 AsyncStorage → `setAccessToken`），
-     * 而本 hook 在 App 启动时**同时**跑 ⇒ 首次请求可能**不带 token** ⇒
-     * 后端返 `40100`。
-     *
-     * ⚠️ 更糟的是：`40100` 且**内存里已有 token** 时，client 会触发
-     *   「登录失效」回调 ⇒ **清空 token + 清空自选** ⇒
-     *   用户明明已登录，自选却空了。
-     *
-     * ⇒ 这里**等 token 就绪**（最多等 3s）再发请求。
-     */
-    await waitForToken();
-    /**
-     * ⚠️ **没有 token 就直接返回** —— 千万别发请求。
-     *
-     * 发了会拿到 `40100` ⇒ client 判定「登录失效」⇒ **清空 token + 清空自选**。
-     * ⇒ 未登录时保持本地自选不动。
-     */
-    if (!api.getAccessToken()) return;
-    const list = await api.user.fetchWatchlist();
-    /**
-     * ⚠️ **2026-11-12：后端为空也清空本地** ——
-     * 否则用户实际没有自选时，页面上仍显示本地演示自选。
-     */
-    useAppStore.getState().setWatchlist((list ?? []).map((w) => w.code));
-  }, []);
-
-  useEffect(() => {
-    alive.current = true;
-    load().then(
-      () => {
-        if (!alive.current) return;
-        setLoading(false);
-      },
-      () => {
-        if (!alive.current) return;
-        setLoading(false);
-      },
-    );
-    return () => {
-      alive.current = false;
-    };
-  }, [load]);
+  const [loading, setLoading] = useState(false);
 
   const refresh = useCallback(async () => {
-    setLoading(true);
-    try {
-      await load();
-    } catch {
-      /* 保留本地自选 */
-    } finally {
-      setLoading(false);
-    }
-  }, [load]);
+    /**
+     * ⭐ **纯本地** —— 无需拉取。
+     * 保留 `loading` 语义（调用方有 `if (loading) return <Spinner />` 之类的分支）。
+     */
+    setLoading(false);
+  }, []);
 
   return { loading, refresh };
 }

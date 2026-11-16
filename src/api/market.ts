@@ -40,6 +40,91 @@ import type { Quote } from '../types/market';
 /* ------------------------------------------------------------------ *
  * 内部：把后端 quote 转成前端 `Quote`
  * ------------------------------------------------------------------ */
+
+/**
+ * ⭐ **成交额单位归一 + 均价推导**（2026-11-16 实测修复）。
+ *
+ * ## 问题
+ *
+ * 后端 `/market/quotes` 的 `amount` **单位不统一**（同一接口内混用「元」和「万元」）：
+ *
+ * | 标的 | `volume` | `p` | `amount` | `amount / (volume × p)` | 判定 |
+ * |---|---|---|---|---|---|
+ * | `sh600519` | 4,177,984 | 1435.26 | 5,954,834,070 | **0.993** | **元** ✅ |
+ * | `sz000858` | 24,500,404 | 73.38 | 1,787,998,268 | **0.995** | **元** ✅ |
+ * | `sh600036` | 76,740,311 | 42.93 | 3,284,164,445 | **0.997** | **元** ✅ |
+ * | `hk00700` | 29,555,553 | 387 | 11,502,009,329 | **1.006** | **元** ✅ |
+ * | `usTSLA` | 32,392,964 | 390.22 | 12,676,380,716 | **1.003** | **元** ✅ |
+ * | `sz300750` | 30,299,500 | 237.7 | 724,422 | **0.0001** | **万元** ❌ |
+ * | `sz002594` | 26,533,800 | 79.99 | 212,946 | **0.0001** | **万元** ❌ |
+ * | `hk03690` | 24,952,585 | 69.8 | 176,495.58 | **0.0001** | **万元** ❌ |
+ * | `usAAPL` | 40,027,467 | 356.27 | 1,431,862.35 | **0.0001** | **万元** ❌ |
+ * | `usNVDA` | 365,796,552 | 162.85 | 5,924,864.82 | **0.0001** | **万元** ❌ |
+ *
+ * ⇒ 原样透传会让**宁德时代**显示「成交额 72.44万」而**茅台**显示「59.55亿」
+ *    —— 同一页面里差了 10000 倍。
+ *
+ * ## 归一规则（**量价锚定**）
+ *
+ * 成交额的定义就是 `volume × price` ⇒ 用它做锚点：
+ *
+ * ```
+ * ratio = amount / (volume × price)
+ * 1. ratio ≈ 1        ⇒ 原值就是「元」           → 不动
+ * 2. ratio ≈ 1e-4     ⇒ 原值是「万元」           → × 1e4
+ * 3. ratio ≈ 1e-6     ⇒ 原值是「百万元」         → × 1e6
+ * 4. ratio ≈ 1e2      ⇒ 原值是「分」/漏了 1e-2   → ÷ 1e2
+ * 5. 都不匹配         ⇒ 数据本身不可信           → 返回 undefined（显示 --）
+ * ```
+ *
+ * ⚠️ **只认 10 的整数次幂** —— 任意缩放都会把「真错的数据」洗成「看着对的数据」。
+ *
+ * ⚠️ **交叉验证**：`/market/kline` 的 `v` 与行情快照 `volume` **逐条一致**
+ *    （实测 8/8）⇒ `volume` 可信 ⇒ 锚定可靠。
+ *
+ * ## 均价
+ *
+ * 后端 `avg` 与 `amount` **同源**（单位错时一起错，实测「万元」那组
+ * `avg = 0.01 / 0.02 / 0.04`）⇒ 不再独立判断 `avg` 可不可信，
+ * 而是**从归一后的成交额推导**：`均价 = 成交额 / 成交量`。
+ */
+function normalizeAmount(
+  amount: unknown,
+  volume: unknown,
+  p: unknown,
+): { amount?: number; avg?: number } {
+  const a = typeof amount === 'number' ? amount : Number(amount);
+  const v = typeof volume === 'number' ? volume : Number(volume);
+  const price = typeof p === 'number' ? p : Number(p);
+  if (!Number.isFinite(a) || a <= 0) return {};
+  if (!Number.isFinite(v) || v <= 0) return {};
+  if (!Number.isFinite(price) || price <= 0) return {};
+
+  const anchor = v * price;
+  if (!(anchor > 0)) return {};
+  const ratio = a / anchor;
+
+  /** 允许 30% 误差（后端有取整 / 均价微差） */
+  const ok = (r: number) => Math.abs(r - 1) <= 0.3;
+
+  let normalized: number | undefined;
+  if (ok(ratio)) {
+    normalized = a;
+  } else {
+    for (const k of [1e4, 1e6, 1e8, 1e-2, 1e-4]) {
+      const scaled = a * k;
+      if (ok(scaled / anchor)) {
+        normalized = scaled;
+        break;
+      }
+    }
+  }
+  /** 单位无法判定 ⇒ 宁可不显示，也不要显示错 10000 倍的数 */
+  if (normalized === undefined) return {};
+
+  return { amount: normalized, avg: normalized / v };
+}
+
 function toQuote(q: ApiQuote): Quote {
   const front = toFront(q.code);
   rememberCode(q.code, front);
@@ -53,13 +138,38 @@ function toQuote(q: ApiQuote): Quote {
    * ⇒ 后端给了 `idx` 就用它；没给则按**已知指数代码全集**判定。
    */
   const idx = q.idx === true || isIndexCode(front);
+  /**
+   * ⚠️ **`prev` 原样透传**（2026-11-16）。
+   *
+   * 之前这里做了「`prev` 偏离现价 50% 以上就置为 `p`」的清洗
+   * ⇒ **已撤销** —— 那些异常值来自**小盘股**（成交价极低、波动剧烈），
+   *    是**真实行情**，不是脏数据 ⇒ 前端不该替后端判断。
+   */
+  const prev = q.prev;
+  /**
+   * 成交额单位归一 + 均价推导（见 `normalizeAmount`）。
+   *
+   * ⚠️ **指数例外** —— 指数的 `volume` 多为 0（`HSI vol=0`、`YM vol=0`）
+   *    ⇒ 无法用量价锚定 ⇒ 指数**原样透传**后端的 `amount` / `avg`。
+   */
+  const norm = idx
+    ? {
+        amount:
+          typeof q.amount === 'number' && Number.isFinite(q.amount) && q.amount > 0
+            ? q.amount
+            : undefined,
+        avg:
+          typeof q.avg === 'number' && Number.isFinite(q.avg) && q.avg > 0 ? q.avg : undefined,
+      }
+    : normalizeAmount(q.amount, q.volume, q.p);
+
   return {
     code: front,
     name: q.name,
     mkt: q.mkt,
     exch: exchToFront(q.exch) ?? guessExch(q.code, q.mkt),
     p: q.p,
-    prev: q.prev,
+    prev,
     /**
      * ⚠️ **`change` 透传**（2026-11-14 全接口实测复核）。
      *
@@ -87,9 +197,22 @@ function toQuote(q: ApiQuote): Quote {
     high: q.high,
     low: q.low,
     volume: q.volume,
-    amount: q.amount,
-    /** ⚠️ **2026-11-14 实测** —— 后端行情快照带 `avg`（均价），此前被丢弃 */
-    avg: q.avg,
+    /**
+     * ⭐ **2026-11-16 成交额单位归一**（见 `normalizeAmount` 的实测取证）。
+     * ⇒ 同一接口内的「元 / 万元」混用被统一成「元」。
+     */
+    amount: norm.amount,
+    /**
+     * ⚠️ **2026-11-14 实测** —— 后端行情快照带 `avg`（均价），此前被丢弃。
+     *
+     * ⚠️ **2026-11-16** —— 后端 `avg` 与 `amount` **同源**，单位错时一起错
+     * （实测「万元」那组的 `avg` 是 `0.01` / `0.02` / `0.04` 这种值）。
+     *
+     * ⇒ **不再独立判断 `avg` 可不可信**，而是**从归一后的成交额推导**：
+     *    `均价 = 成交额 / 成交量`（这本来就是均价的定义，且与成交额自洽）。
+     *    后端 `avg` 仅在推导不出（成交额缺失）时作为兜底。
+     */
+    avg: norm.avg ?? (typeof q.avg === 'number' && Number.isFinite(q.avg) ? q.avg : undefined),
     /**
      * ⭐ **2026-11-14 后端新增** —— 主动买入 / 主动卖出 / 主动净额。
      *
@@ -283,7 +406,29 @@ function toFiniteNum(v: unknown): number {
  * 3.4 K 线
  * ------------------------------------------------------------------ */
 
-export type KlinePeriod = 'min' | 'day' | 'week' | 'month' | 'fiveDay';
+/**
+ * ⭐ **K 线周期**（2026-11-16 后端已支持分钟级原生周期）。
+ *
+ * | period    | 粒度 | 说明 |
+ * |---|---|---|
+ * | `min`      | 1 分钟 | 最近 300 根 |
+ * | `fiveDay`  | 5 分钟 | 5 日 × 48 根（240 根） |
+ * | `min15`    | 15 分钟 | ⭐ 后端原生（2026-11-16 上线） |
+ * | `min30`    | 30 分钟 | ⭐ 后端原生 |
+ * | `hour1`    | 1 小时 | ⭐ 后端原生 |
+ * | `hour4`    | 4 小时 | ⭐ 后端原生 |
+ * | `day`/`week`/`month` | 日/周/月 K | — |
+ */
+export type KlinePeriod =
+  | 'min'
+  | 'day'
+  | 'week'
+  | 'month'
+  | 'fiveDay'
+  | 'min15'
+  | 'min30'
+  | 'hour1'
+  | 'hour4';
 
 export async function fetchKline(
   code: string,
@@ -303,17 +448,40 @@ export async function fetchKline(
    *   ⇒ 安卓 `react-native-svg` 处理这种坐标会出问题。
    *
    * ⇒ 在接口层把无效的 `o/h/l` 用 `c` 兜底，保证 K 线数据自洽。
+   *
+   * ⚠️⚠️ **修正「OHLC 互相矛盾」**（2026-11-16 实测）。
+   *
+   * 后端**港股分钟级**周期返回的 K 线存在**逻辑矛盾**（实测 `hk00700` `min15` 124 根里
+   * **21 根**有问题）：
+   *
+   * ```json
+   * { "o": 421.6, "h": 421.2, "l": 420.6, "c": 421 }   ← 开盘价 > 最高价
+   * { "o": 416.6, "h": 418.4, "l": 418.4, "c": 418.4 } ← 开盘价 > 最高价
+   * { "o": 409.2, "h": 410.2, "l": 409.4, "c": 409.6 } ← 最低价 > 收盘价
+   * ```
+   *
+   * ⇒ 蜡烛图会画出**负高度**的实体（`rect` 高度为负 ⇒ SVG 渲染异常），
+   *   且纵轴范围计算失真。
+   *
+   * ⇒ 现在统一修正为：`h = max(o,h,l,c)`、`l = min(o,h,l,c)`。
    */
   const list = (data?.list ?? []).map((k) => {
     const c = toFiniteNum(k.c);
-    const o = toFiniteNum(k.o);
-    const h = toFiniteNum(k.h);
-    const l = toFiniteNum(k.l);
+    const oRaw = toFiniteNum(k.o);
+    const hRaw = toFiniteNum(k.h);
+    const lRaw = toFiniteNum(k.l);
+    /** 零值兜底 */
+    const o = oRaw > 0 ? oRaw : c;
+    const h0 = hRaw > 0 ? hRaw : Math.max(o, c);
+    const l0 = lRaw > 0 ? lRaw : Math.min(o, c);
+    /** ⭐ 矛盾修正 —— 保证 `l ≤ min(o,c) ≤ max(o,c) ≤ h` */
+    const h = Math.max(h0, o, l0, c);
+    const l = Math.min(l0, o, h0, c);
     return {
       ...k,
-      o: o > 0 ? o : c,
-      h: h > 0 ? h : Math.max(o > 0 ? o : c, c),
-      l: l > 0 ? l : Math.min(o > 0 ? o : c, c),
+      o,
+      h,
+      l,
       c,
       v: toFiniteNum(k.v),
     };

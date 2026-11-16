@@ -1,61 +1,45 @@
 /**
- * 自选切换 —— **本地即时 + 后端同步**
+ * 自选切换 —— **纯本地存储**（2026-11-16 后端确认）
  *
- * ## 为什么需要它
+ * ## 为什么不再调后端
  *
- * 原先所有页面直接调 store 的 `toggleWatch(code)`（纯本地），
- * ⇒ **加自选不会写库**，换设备 / 重装后自选丢失。
+ * 后端 2026-11-16 明确回复：
  *
- * 本 Hook 保持「本地立即响应」的交互手感，同时把结果同步给后端：
- * - `POST   /user/watchlist`         —— 加自选
- * - `DELETE /user/watchlist/{code}`  —— 移出自选
+ * > 「自选不需要接口，直接在本地存储」
  *
- * ## 失败处理
+ * 且实测后端自选接口本身就有问题：
  *
- * 后端失败 ⇒ **回滚本地状态**并提示，避免「界面显示已加、后端没有」的不一致。
+ * | 接口 | 实测结果 |
+ * |---|---|
+ * | `POST /user/watchlist` | 404 |
+ * | `DELETE /user/watchlist/{code}` | **空响应体**（前端解析失败） |
+ * | `PUT /user/watchlist` | 排序同步不可靠 |
  *
- * ⚠️ **审计模式**（`?audit=1`）跳过远端，避免污染静态基线。
+ * ⇒ 走接口只会带来「加了自选但同步失败 / 删除报错」的坏体验。
+ *
+ * ## 现在怎么做
+ *
+ * - 自选列表存在 **Zustand + AsyncStorage**（`hst.app` → `watchlist`）
+ * - 加 / 删 / 置顶全部**本地即时生效**，**零网络请求**
+ * - 卸载重装前一直保留（除非用户手动清理应用数据）
+ *
+ * ⚠️ **审计模式**（`?audit=1`）行为不变（本来就不发请求）。
  */
 import { useCallback } from 'react';
 import { useAppStore } from '../store/useAppStore';
-import { findQuote } from '../data/quotes';
-import { isAuditMode } from '../utils/audit';
-import * as api from '../api';
-import type { MarketKey } from '../types/market';
-
-/** 推断代码所属市场（用于后端代码格式转换） */
-function marketOf(code: string): MarketKey | undefined {
-  return findQuote(code)?.mkt;
-}
 
 /**
  * 自选切换。
  *
  * @returns `true` = 现在是「已自选」，`false` = 已移出
  */
-export function useWatchToggle(): (code: string) => Promise<boolean> {
+export function useWatchToggle(): (code: string) => boolean {
   const toggleWatch = useAppStore((s) => s.toggleWatch);
 
   return useCallback(
-    async (code: string): Promise<boolean> => {
-      /** 本地先翻转（保证交互即时），返回值 = 翻转后的状态 */
-      const nowWatched = toggleWatch(code);
-
-      if (isAuditMode()) return nowWatched;
-
-      const mkt = marketOf(code);
-      try {
-        if (nowWatched) {
-          await api.user.addWatch(code, mkt);
-        } else {
-          await api.user.removeWatch(code, mkt);
-        }
-      } catch {
-        /** ⚠️ 后端失败 ⇒ 回滚本地，保证两端一致 */
-        toggleWatch(code);
-        return !nowWatched;
-      }
-      return nowWatched;
+    (code: string): boolean => {
+      /** ⭐ 纯本地翻转（返回翻转后的状态） */
+      return toggleWatch(code);
     },
     [toggleWatch],
   );

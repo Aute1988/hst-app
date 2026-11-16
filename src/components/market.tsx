@@ -634,7 +634,14 @@ export function Ticker({
 export function DistributionChart({
   items,
 }: {
-  items: { label: string; count: number }[];
+  /**
+   * ⚠️ **2026-11-16 后端结构变更** —— `items[]` 现在带 `key` / `min` / `max`。
+   *
+   * 实测：`{"key":"limit_up","label":"涨停","min":9.9,"max":null,"count":43}`
+   *
+   * ⇒ 用 `key`（稳定标识）作 React `key`，`label` 只作展示文案。
+   */
+  items: { key?: string; label: string; count: number }[];
 }) {
   const { colors, up, down, fontScale } = useTheme();
   const max = Math.max(...items.map((i) => i.count), 1);
@@ -654,14 +661,14 @@ export function DistributionChart({
           const c = isUp ? up : isDown ? down : '#B8BEC9';
           const h = Math.max(6, (item.count / max) * 140);
           return (
-            <BarColumn key={item.label} label={item.label} count={item.count} color={c} height={h} fontScale={fontScale} />
+            <BarColumn key={item.key ?? item.label} label={item.label} count={item.count} color={c} height={h} fontScale={fontScale} />
           );
         })}
       </View>
       <View style={[st.blabels, { borderTopColor: colors.line }]}>
         {items.map((item) => (
           <Text
-            key={item.label}
+            key={item.key ?? item.label}
             numberOfLines={1}
             style={[st.blabel, { color: colors.isDark ? '#6B7891' : '#A3ABBA', fontSize: 9.5 * fontScale }]}
           >

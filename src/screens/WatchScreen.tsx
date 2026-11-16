@@ -246,7 +246,7 @@ export function WatchScreen() {
   const logged = useAppStore((s) => s.user.logged);
 
   /**
-   * ⚠️ **后端接入** —— 拉取后端自选列表（未登录时静默跳过）。
+   * ⭐ **纯本地自选**（2026-11-16）—— 后端确认「自选不需要接口，直接在本地存储」。
    */
   useRemoteWatchlist();
 
