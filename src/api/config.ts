@@ -3,17 +3,14 @@
  *
  * ## 后端地址
  *
- * 后端测试环境：`http://159.75.129.77:89`（**正式主地址**）
+ * 后端正式地址：`https://api.oqmpgz.cn`（HTTPS 域名）
  *
- * - **Web / 浏览器调试**（`npx expo start --web`）→ 走 `http://localhost:89` 不可达，
- *   故**同源直连**后端 IP（浏览器会发跨域请求，由后端 CORS 处理）。
- * - **真机 / 模拟器** → 同一 IP 直连。
- *
- * ⚠️ 正式环境应改成 HTTPS 域名，此处由 `app.json` / 环境变量覆盖。
+ * - **Web / 浏览器调试**（`npx expo start --web`）→ 直连后端域名（跨域由后端 CORS 处理）。
+ * - **真机 / 模拟器** → 同一域名直连。
  */
 
 /** 后端根地址（不含 `/v1`，后端路由直接挂在根上） */
-export const API_BASE = 'http://159.75.129.77:89';
+export const API_BASE = 'https://api.oqmpgz.cn';
 
 /**
  * ⚠️ **备用地址 —— 已停用（2026-11-13）**
@@ -35,6 +32,14 @@ export const API_BASE = 'http://159.75.129.77:89';
 export const API_BASE_FALLBACK = '';
 
 /**
+ * ⚠️ **Socket 网关地址**（2026-11-17）。
+ *
+ * 新域名 `api.oqmpgz.cn` 上暴露了 Socket 网关：`wss://api.oqmpgz.cn:2348/api`。
+ * ⇒ API_BASE 已是 https ⇒ Socket 必须走 `wss://`（否则浏览器按混合内容拦截）。
+ */
+export const SOCKET_HOST = 'api.oqmpgz.cn';
+
+/**
  * ⚠️ **APK 下载地址兜底**（2026-11-16）。
  *
  * 背景：后端 `GET /app/info` 的 `updateUrl` 是**假域名**
@@ -45,7 +50,7 @@ export const API_BASE_FALLBACK = '';
  * ⇒ 后端不改 `updateUrl` 时，前端用这个真实地址兜底。
  *   （后端改成真实地址后，本常量不会被用到，自动失效。）
  */
-export const APK_DOWNLOAD_URL = 'http://159.75.129.77:88/app/hstapp.apk';
+export const APK_DOWNLOAD_URL = 'https://api.oqmpgz.cn/app/hstapp.apk';
 
 /** 超时（毫秒） */
 export const API_TIMEOUT = 15000;

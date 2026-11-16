@@ -29,7 +29,7 @@
  */
 
 import { getAccessToken } from './client';
-import { API_BASE } from './config';
+import { API_BASE, SOCKET_HOST } from './config';
 import { toBack } from './codeAdapter';
 import { toUserMessage } from './userMessage';
 import { waitForToken } from './tokenReady';
@@ -72,14 +72,17 @@ const RECONNECT_MAX = 60000;
 
 /** 从 HTTP API 基址推导 WS 基址 */
 function socketBase(): string {
-  const host = API_BASE.replace(/^https?:\/\//, '').split(':')[0];
-  return `ws://${host}:${SOCKET_PORT}/api`;
+  const host = SOCKET_HOST || API_BASE.replace(/^https?:\/\//, '').split(':')[0];
+  // ⚠️ API_BASE 是 https ⇒ Socket 也要走 wss://（否则混合内容会被浏览器拦）
+  const scheme = API_BASE.startsWith('https://') ? 'wss' : 'ws';
+  return `${scheme}://${host}:${SOCKET_PORT}/api`;
 }
 
 /** 从 HTTP API 基址推导 Socket 端口的 HTTP 探针地址 */
 function socketProbeUrl(): string {
-  const host = API_BASE.replace(/^https?:\/\//, '').split(':')[0];
-  return `http://${host}:${SOCKET_PORT}/api`;
+  const host = SOCKET_HOST || API_BASE.replace(/^https?:\/\//, '').split(':')[0];
+  const scheme = API_BASE.startsWith('https://') ? 'https' : 'http';
+  return `${scheme}://${host}:${SOCKET_PORT}/api`;
 }
 
 /**
