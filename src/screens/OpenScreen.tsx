@@ -9,7 +9,14 @@
  *   4. 持仓分布 / 当日订单 双 Tab
  */
 import React, { useCallback, useMemo, useState } from 'react';
-import { View, Text, ScrollView, StyleSheet, Animated, Pressable } from 'react-native';
+import {
+  View,
+  Text,
+  ScrollView,
+  StyleSheet,
+  Animated,
+  Pressable,
+  RefreshControl, Platform } from 'react-native';
 import Svg, { Path } from 'react-native-svg';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useNavigation } from '@react-navigation/native';
@@ -508,8 +515,13 @@ export function OpenScreen() {
    *
    * 数据写入 `src/data/funds.ts` 的 `WALLET` / `HOLDINGS`，
    * 下面直接读取即拿到真实数据。
+   *
+   * ⭐ **2026-11-16 P0** —— 暴露 `refresh`，配合**下拉刷新**。
+   *
+   * 之前没有 `RefreshControl` ⇒ 首次拉取失败（token 还没恢复 ⇒ 40100）
+   * 时用户只能杀进程重开才能看到持仓。
    */
-  useRemoteFunds();
+  const { refresh: refreshFunds, loading: fundsLoading } = useRemoteFunds();
   /** ⚠️ **资金版本号** —— 资金到位后触发重算 */
   const fundsVersion = useFundsVersion();
   /** ⚠️ **行情版本号** —— 后端真实价到位后触发重算 */
@@ -669,7 +681,14 @@ export function OpenScreen() {
         empty: rows.length === 0 && (WALLET[d.key] ?? 0) === 0,
       };
     });
-  }, [balances, fundsVersion]);
+    /**
+     * ⚠️ **2026-11-16** —— 补上 `holdings` 依赖。
+     *
+     * 之前只有 `[balances, fundsVersion]` ⇒ `holdings` 变化时
+     * （比如某只票被清仓）`rows.length === 0` 的判定不会重算
+     * ⇒ 「该市场无持仓」的空状态提示会**停留在旧值**。
+     */
+  }, [balances, fundsVersion, holdings]);
 
   /** 排序（由 MarketSection 内部维护排序状态，这里按当前排序返回） */
   const sortHoldings = (list: Holding[]) => {
@@ -777,6 +796,22 @@ export function OpenScreen() {
           flexGrow: 1,
         }}
         showsVerticalScrollIndicator={false}
+        removeClippedSubviews={Platform.OS === 'android'}
+        /**
+         * ⭐ **2026-11-16 P0** —— 下拉刷新（钱包 / 持仓 / 订单 / 费用）。
+         */
+        refreshControl={
+          <RefreshControl
+            refreshing={fundsLoading}
+            onRefresh={() => {
+              refreshFunds();
+              refreshOrders();
+            }}
+            tintColor={colors.t3}
+            colors={[colors.ac]}
+            progressBackgroundColor={colors.card}
+          />
+        }
       >
         {/* ---------------- 未开户：落地页 Hero（原型 `renderOpen()` 的 `.oa-hero`） ---------------- */}
         {!opened ? (

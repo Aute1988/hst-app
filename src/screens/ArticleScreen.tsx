@@ -16,7 +16,7 @@
  * ⚠️ 用户需求：资讯详情页**删除右上角「分享」按钮**（及分享面板）。
  */
 import React, { useEffect, useMemo, useState } from 'react';
-import { View, Text, ScrollView, StyleSheet } from 'react-native';
+import { View, Text, ScrollView, StyleSheet, Platform } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useNavigation, useRoute, RouteProp } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
@@ -155,6 +155,7 @@ export function ArticleScreen() {
           { backgroundColor: colors.card, paddingBottom: insets.bottom + 40 },
         ]}
         showsVerticalScrollIndicator={false}
+        removeClippedSubviews={Platform.OS === 'android'}
       >
         <Text style={[st.title, { color: colors.t1, fontSize: 22 * fontScale, lineHeight: 33 }]}>
           {remote?.title ?? title}

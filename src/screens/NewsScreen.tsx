@@ -13,7 +13,7 @@
  *   `.headline li` 头条点击            → 跳转文章详情
  */
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { View, Text, ScrollView, StyleSheet, Animated, Pressable, Image } from 'react-native';
+import { View, Text, ScrollView, StyleSheet, Animated, Pressable, Image, Platform } from 'react-native';
 import { LinearGradient } from 'expo-linear-gradient';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useNavigation } from '@react-navigation/native';
@@ -716,6 +716,7 @@ export function NewsScreen() {
         style={st.scroll}
         contentContainerStyle={{ paddingBottom: insets.bottom + TABBAR_CONTENT_PADDING }}
         showsVerticalScrollIndicator={false}
+        removeClippedSubviews={Platform.OS === 'android'}
       >
         {/* ---------------- 要闻 ---------------- */}
         {channel === '要闻' && (

@@ -38,6 +38,8 @@ import {
 import { subscribeFunds, getFundsVersion } from '../data/funds';
 import { toMs } from '../utils/format';
 import { isAuditMode } from '../utils/audit';
+import { waitForToken } from '../api/tokenReady';
+import { afterFirstFrame } from '../utils/afterFirstFrame';
 import type { MarketKey, Quote } from '../types/market';
 
 /**
@@ -304,15 +306,68 @@ export interface RemoteFundsState {
  * 拉取钱包 + 持仓 + 汇率，并写入静态资金表。
  *
  * ⚠️ 未登录时后端返回 40100 ⇒ 静默失败（保留演示数据）。
+ *
+ * ⭐ **2026-11-16 P0 修复 —— APK 上持仓一直不显示**
+ *
+ * ## 根因（实测）
+ *
+ * `useSessionBootstrap` 是**异步**恢复 token 的：
+ * ```
+ * AsyncStorage.getItem('hst.token')  ← 异步（Android 首次读盘更慢）
+ *   → api.setAccessToken(token)      ← 这时内存里才有 token
+ * ```
+ * 而本 Hook 原先**没有等 token** ⇒ App 冷启动后直接进「资产」Tab 时，
+ * `accessToken` 还是 `null` ⇒ 请求**不带 Authorization** ⇒ 后端返 `40100`
+ * ⇒ `Promise.all` 直接 reject ⇒ `applyRemotePositions` **never 执行**
+ * ⇒ `HOLDINGS` 保持空数组 ⇒ **持仓不显示**。
+ *
+ * （后端返的是 HTTP 200 + body `code:40100`，不是 HTTP 401；
+ *   且 `client.ts` 的 401 分支里 `if (accessToken)` 恰好为 false
+ *   ⇒ 既不续期也不触发 `onUnauthorized` ⇒ **只是静默失败**。）
+ *
+ * ## 为什么 H5 正常、APK 不正常
+ *
+ * H5 是「先登录、再点进资产页」⇒ token 早就在内存里 ⇒ 正常。
+ * APK 常走「冷启动直接落在资产 Tab」⇒ 命中时序窗口；
+ * 且 Android 的 AsyncStorage 首次读盘比浏览器 localStorage 慢 ⇒ 更容易命中。
+ *
+ * ## 现在怎么做
+ *
+ * ① `await waitForToken()` —— 等 token 就绪（持久化里没有 token ⇒ 立刻放弃，
+ *    不拖慢首屏）；
+ * ② 仍遇 `40100` ⇒ **重试一次**（覆盖「token 刚恢复但内存还没同步」的竞态）；
+ * ③ 失败**不再中断** `applyRemoteWallet` / `applyRemotePositions`
+ *    ⇒ 钱包和持仓**各自独立**写入，一个失败不影响另一个；
+ * ④ **登录态变化时重新拉取** —— 首次进入若因为未登录而失败，
+ *    用户登录后必须能自动拿到持仓（原先只在挂载时拉一次 ⇒ 永远拿不到）。
  */
 export function useRemoteFunds(): RemoteFundsState {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const alive = useRef(true);
+  /**
+   * ⭐ **登录态**（2026-11-16 P0）。
+   *
+   * 登录 / 登出时**重新拉一次**资金数据：
+   * - 登录后 ⇒ 补上持仓 / 钱包（之前因无 token 而失败）；
+   * - 登出后 ⇒ 清空（后端会返 40100 ⇒ `applyRemotePositions([])` 清空本地）。
+   */
+  const logged = useAppStore((s) => s.user.logged);
 
   /** 只负责请求，不 setState */
   const load = useCallback(async () => {
     if (AUDIT) return;
+
+    /**
+     * ⭐ **等 token 就绪**（2026-11-16 P0 修复）。
+     *
+     * 没有 token ⇒ 用户本来就没登录 ⇒ 直接放弃（不拖慢首屏）。
+     */
+    const token = await waitForToken();
+    if (!token) {
+      /* 未登录 ⇒ 后端会返 40100，仍发一次让钱包/持仓保持「后端为准」的语义 */
+    }
+
     // 汇率（公开接口，未登录也能拉）
     try {
       const rates = await api.fund.fetchFxRates();
@@ -320,12 +375,57 @@ export function useRemoteFunds(): RemoteFundsState {
     } catch {
       /* 未登录 / 网络失败 —— 忽略 */
     }
-    const [wallet, positions] = await Promise.all([
-      api.fund.fetchWallet(),
-      api.fund.fetchPositions(),
+
+    /**
+     * ⭐ **钱包与持仓各自独立**（2026-11-16 P0 修复）。
+     *
+     * 之前用 `Promise.all` ⇒ **任一失败两个都不写**
+     * （钱包接口失败 ⇒ 持仓数据也一起丢）。
+     *
+     * 现在**各自 `catch`** ⇒ 钱包能拿到就写钱包，持仓能拿到就写持仓。
+     */
+    await Promise.all([
+      /**
+       * 40100 ⇒ 可能是 token 刚恢复但内存还没同步 ⇒ **重试一次**。
+       */
+      api.fund
+        .fetchWallet()
+        .then((w) => applyRemoteWallet(w?.wallets ?? []))
+        .catch(async (e) => {
+          if (e instanceof api.ApiError && e.isUnauthorized) {
+            const t = await waitForToken(1500);
+            if (t) {
+              try {
+                const w = await api.fund.fetchWallet();
+                applyRemoteWallet(w?.wallets ?? []);
+                return;
+              } catch {
+                /* 仍然失败 ⇒ 保留上一次的钱包 */
+              }
+            }
+          }
+          throw e;
+        }),
+      api.fund
+        .fetchPositions()
+        .then((p) => applyRemotePositions(p?.positions ?? []))
+        .catch(async (e) => {
+          if (e instanceof api.ApiError && e.isUnauthorized) {
+            const t = await waitForToken(1500);
+            if (t) {
+              try {
+                const p = await api.fund.fetchPositions();
+                applyRemotePositions(p?.positions ?? []);
+                return;
+              } catch {
+                /* 仍然失败 ⇒ 保留上一次的持仓 */
+              }
+            }
+          }
+          throw e;
+        }),
     ]);
-    applyRemoteWallet(wallet?.wallets ?? []);
-    applyRemotePositions(positions?.positions ?? []);
+
     /**
      * ⭐ **v2.8** —— 拉取 T+1 交收规则（`GET /fund/settle`）。
      *
@@ -357,7 +457,13 @@ export function useRemoteFunds(): RemoteFundsState {
     return () => {
       alive.current = false;
     };
-  }, [load]);
+    /**
+     * ⭐ **2026-11-16 P0** —— 依赖 `logged` ⇒ 登录 / 登出时**自动重拉**。
+     *
+     * 原先只依赖 `[load]`（`load` 是 `useCallback([])`，恒定）
+     * ⇒ 只在挂载时拉一次 ⇒ 首次因无 token 而失败后**永远不会重试**。
+     */
+  }, [load, logged]);
 
   const refresh = useCallback(async () => {
     setLoading(true);
@@ -391,9 +497,20 @@ export function useRemoteOrders(): {
 } {
   const [loading, setLoading] = useState(true);
   const alive = useRef(true);
+  /** ⭐ **2026-11-16 P0** —— 登录态（登录后自动重拉） */
+  const logged = useAppStore((s) => s.user.logged);
 
   const load = useCallback(async () => {
     if (AUDIT) return;
+    /**
+     * ⭐ **2026-11-16 P0** —— **等 token 就绪**。
+     *
+     * 与 `useRemoteFunds` 同一个竞态：冷启动时 `accessToken` 可能还是 `null`
+     * ⇒ 请求不带 Authorization ⇒ 后端返 `40100`
+     * ⇒ `Promise.all` reject ⇒ **订单 / 提现单都写不进去**
+     * ⇒ 「我的订单」页空白。
+     */
+    await waitForToken();
     const [orders, withdrawals] = await Promise.all([
       api.trade.fetchOrders({ pageSize: 100 }),
       api.fund.fetchWithdrawals({ pageSize: 100 }),
@@ -426,7 +543,10 @@ export function useRemoteOrders(): {
     return () => {
       alive.current = false;
     };
-  }, [load]);
+    /**
+     * ⭐ **2026-11-16 P0** —— 依赖 `logged` ⇒ 登录后自动重拉订单。
+     */
+  }, [load, logged]);
 
   const refresh = useCallback(async () => {
     setLoading(true);
@@ -476,29 +596,37 @@ export function useRemoteUnreadCount(): void {
       return;
     }
     let alive = true;
-    api.user
-      .fetchMessages({ page: 1, pageSize: 1 })
-      .then(
-        (r) => {
-          if (!alive) return;
-          const uc = r?.unreadCount;
-          /**
-           * ⚠️ 后端给了权威未读数就用它；
-           * 没给（老后端）才退回前端自算。
-           */
-          if (typeof uc === 'number' && Number.isFinite(uc)) {
-            setUnreadCount(uc);
-          } else {
-            const list = r?.list ?? [];
-            setUnreadCount(list.filter((m) => !m.read).length);
-          }
-        },
-        () => {
-          /* 静默失败：保留上次计数 */
-        },
-      );
+    /**
+     * ⭐ **2026-11-16 P1** —— 角标**推迟到首帧之后**再拉。
+     *
+     * 角标不在首屏（要进「我的」页或看到红点才重要）⇒ 不该和首屏请求抢带宽。
+     */
+    const cancel = afterFirstFrame(() => {
+      api.user
+        .fetchMessages({ page: 1, pageSize: 1 })
+        .then(
+          (r) => {
+            if (!alive) return;
+            const uc = r?.unreadCount;
+            /**
+             * ⚠️ 后端给了权威未读数就用它；
+             * 没给（老后端）才退回前端自算。
+             */
+            if (typeof uc === 'number' && Number.isFinite(uc)) {
+              setUnreadCount(uc);
+            } else {
+              const list = r?.list ?? [];
+              setUnreadCount(list.filter((m) => !m.read).length);
+            }
+          },
+          () => {
+            /* 静默失败：保留上次计数 */
+          },
+        );
+    });
     return () => {
       alive = false;
+      cancel();
     };
   }, [logged, setUnreadCount]);
 }
@@ -540,39 +668,48 @@ export function useRemoteTodayFees(): void {
     }
     let alive = true;
     const cur = ['CNY', 'HKD', 'USD'] as const;
-    Promise.all(
-      cur.map((c) =>
-        api.fund
-          .fetchFees(c, 'all')
-          .then((r) => {
-            if (!alive) return null;
-            const td = new Date().toDateString();
-            let sum = 0;
-            let any = false;
-            for (const g of r?.groups ?? []) {
-              for (const f of g.fees ?? []) {
-                const ms = toMs(f.time || Date.parse(f.date) || 0);
-                if (ms <= 0) continue;
-                any = true;
-                if (new Date(ms).toDateString() === td) sum += Number(f.total) || 0;
+    /**
+     * ⭐ **2026-11-16 P0** —— **等 token 就绪**（与 `useRemoteFunds` 同一个竞态）。
+     *
+     * 冷启动时 `accessToken` 可能还是 `null` ⇒ 请求不带 Authorization
+     * ⇒ 后端返 `40100` ⇒ `catch(() => null)` ⇒ 费用显示 `--`（而不是真实的 0）。
+     */
+    void (async () => {
+      await waitForToken();
+      if (!alive) return;
+      const vals = await Promise.all(
+        cur.map((c) =>
+          api.fund
+            .fetchFees(c, 'all')
+            .then((r) => {
+              if (!alive) return null;
+              const td = new Date().toDateString();
+              let sum = 0;
+              let any = false;
+              for (const g of r?.groups ?? []) {
+                for (const f of g.fees ?? []) {
+                  const ms = toMs(f.time || Date.parse(f.date) || 0);
+                  if (ms <= 0) continue;
+                  any = true;
+                  if (new Date(ms).toDateString() === td) sum += Number(f.total) || 0;
+                }
               }
-            }
-            /**
-             * ⚠️ 后端没返回任何记录 ⇒ 该币种**确实没有成交** ⇒ `0`（不是 `null`）。
-             * 只有**请求失败**才是 `null`（未知）。
-             */
-            return any ? sum : 0;
-          })
-          .catch(() => null),
-      ),
-    ).then((vals) => {
+              /**
+               * ⚠️ 后端没返回任何记录 ⇒ 该币种**确实没有成交** ⇒ `0`（不是 `null`）。
+               * 只有**请求失败**才是 `null`（未知）。
+               */
+              return any ? sum : 0;
+            })
+            .catch(() => null),
+        ),
+      );
       if (!alive) return;
       setTodayFees({
         CNY: vals[0],
         HKD: vals[1],
         USD: vals[2],
       });
-    });
+    })();
     return () => {
       alive = false;
     };

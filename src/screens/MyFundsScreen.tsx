@@ -27,7 +27,12 @@
  * 3. 表格用原型 `.tbl` —— 列宽 `1.3fr 1.1fr 1fr 1.1fr`、gap 6px、行 padding 10px 14px。
  */
 import React, { useMemo, useState } from 'react';
-import { View, Text, ScrollView, StyleSheet } from 'react-native';
+import {
+  View,
+  Text,
+  ScrollView,
+  StyleSheet,
+  RefreshControl, Platform } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useNavigation } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
@@ -77,8 +82,14 @@ export function MyFundsScreen() {
    *
    * 数据写入静态资金表（`src/api/remoteCache.ts`），
    * 下面的 `HOLDINGS` / `walletTotal(cur)` **零改动**即拿到真实数据。
+   *
+   * ⭐ **2026-11-16 P0** —— 暴露 `refresh`，配合**下拉刷新**。
+   *
+   * 之前本页面**没有** `RefreshControl` ⇒ 万一首次拉取失败
+   * （例如 token 还没恢复 ⇒ 后端返 40100），
+   * 用户**只能杀进程重开**才能看到持仓。
    */
-  useRemoteFunds();
+  const { refresh: refreshFunds, loading: fundsLoading } = useRemoteFunds();
 
   /**
    * 持仓换算 —— 原型 `asTab` 的 `mv` / `pl`
@@ -152,6 +163,22 @@ export function MyFundsScreen() {
         style={st.scroll}
         contentContainerStyle={{ paddingBottom: insets.bottom + 24 }}
         showsVerticalScrollIndicator={false}
+        removeClippedSubviews={Platform.OS === 'android'}
+        /**
+         * ⭐ **2026-11-16 P0** —— 下拉刷新。
+         *
+         * 之前本页**没有** `RefreshControl` ⇒ 首次拉取一旦失败
+         * （token 还没恢复 ⇒ 40100）用户只能杀进程重开。
+         */
+        refreshControl={
+          <RefreshControl
+            refreshing={fundsLoading}
+            onRefresh={refreshFunds}
+            tintColor={colors.t3}
+            colors={[colors.ac]}
+            progressBackgroundColor={colors.card}
+          />
+        }
       >
         {/* 原型 `<div class="seg" id="asSeg"></div>` —— 位于 `.fbody` 内 */}
         <SegRow options={CUR_OPTIONS} value={cur} onChange={setCur} />

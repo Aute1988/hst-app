@@ -5,7 +5,7 @@
  * 内容：大盘主力净流入 + 累计走势 + 大盘指数 + 资金分布 + 行业板块 + 个股排行
  */
 import React, { useEffect, useMemo, useState } from 'react';
-import { View, Text, ScrollView, StyleSheet } from 'react-native';
+import { View, Text, ScrollView, StyleSheet, Platform } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useNavigation } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
@@ -261,6 +261,7 @@ export function FundFlowScreen() {
         style={st.scroll}
         contentContainerStyle={{ paddingBottom: insets.bottom + 24 }}
         showsVerticalScrollIndicator={false}
+        removeClippedSubviews={Platform.OS === 'android'}
       >
         {/* 市场 + 周期切换 */}
         <SegRow options={MK_OPTIONS} value={mk} onChange={setMk} />

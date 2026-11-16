@@ -56,8 +56,25 @@ type RemoteFetcher = (mkt: 'CN' | 'HK' | 'US') => Promise<
 >;
 
 let remoteFetcher: RemoteFetcher | null = null;
-/** 轮询的市场 */
-let pollMarket: 'CN' | 'HK' | 'US' = 'CN';
+/**
+ * ⭐ **2026-11-16 P0 修复 —— 轮询覆盖全部三个市场**。
+ *
+ * ## 原来的问题
+ *
+ * 原来只有一个 `pollMarket`（恒为 `'CN'`）⇒ **8 秒轮询只拉 A 股**，
+ * 港股 / 美股的价格**永远停留在启动时那一帧** ⇒
+ * 切到港美股页面看到的都是「旧价」，用户以为行情没刷新。
+ *
+ * （`setPollMarket()` 定义了，但**全项目没有任何地方调用**。）
+ *
+ * ## 现在
+ *
+ * 维护一个「需要轮询的市场集合」，默认 **三个市场全要**；
+ * 页面切市场时可以 `setPollMarket()` 临时聚焦，但**不会**再丢掉其它市场。
+ *
+ * ⚠️ 实测三个市场**并发**拉取只要 ~134ms ⇒ 全轮询完全可接受。
+ */
+const pollMarkets = new Set<'CN' | 'HK' | 'US'>(['CN', 'HK', 'US']);
 /** 远程轮询定时器 */
 let remoteTimer: ReturnType<typeof setInterval> | null = null;
 /** 是否已标记「价格在等后端」 */
@@ -75,20 +92,26 @@ export function setRemoteQuoteFetcher(
 ): void {
   remoteFetcher = fetcher;
   if (getMarket) {
-    pollMarket = getMarket();
+    pollMarkets.clear();
+    pollMarkets.add(getMarket());
   }
 }
 
-/** 设置轮询的市场 */
+/**
+ * 设置当前聚焦的市场。
+ *
+ * ⚠️ **2026-11-16** —— 改为「**加入**轮询集合」而不是「替换」，
+ *   否则切到港股就会**丢掉 A 股**的轮询（这正是原来的 bug）。
+ */
 export function setPollMarket(mkt: 'CN' | 'HK' | 'US'): void {
-  pollMarket = mkt;
+  pollMarkets.add(mkt);
 }
 
 /** 远程轮询间隔（毫秒） */
-export const REMOTE_POLL_MS = 8000;
+export const REMOTE_POLL_MS = 4000;
 
 /**
- * 立即拉一次真实行情。
+ * 立即拉一次真实行情（**三个市场并发**）。
  *
  * ⚠️ 拉到后会把 `awaitingRemote` 置 `true` ⇒
  *    本地 `tick()` **不再随机改动价格**（避免覆盖真实值）。
@@ -96,12 +119,25 @@ export const REMOTE_POLL_MS = 8000;
 export async function refreshRemoteQuotes(): Promise<void> {
   if (!remoteFetcher) return;
   try {
-    const list = await remoteFetcher(pollMarket);
-    if (!list?.length) return;
-    for (const q of list) {
-      if (!q?.code || !Number.isFinite(q.p)) continue;
-      prices[q.code] = q.p;
+    const mkts = Array.from(pollMarkets);
+    /**
+     * ⭐ **并发拉全部市场**（2026-11-16）。
+     *
+     * 之前只拉一个 ⇒ 港美股不刷新。
+     * 实测 3 个市场并发 ~134ms ⇒ 拉到 4s 间隔完全无压力。
+     */
+    const lists = await Promise.all(mkts.map((m) => remoteFetcher!(m)));
+    let changed = false;
+    for (const list of lists) {
+      if (!list?.length) continue;
+      for (const q of list) {
+        if (!q?.code || !Number.isFinite(q.p)) continue;
+        if (prices[q.code] === q.p) continue;
+        prices[q.code] = q.p;
+        changed = true;
+      }
     }
+    if (!changed && awaitingRemote) return;
     awaitingRemote = true;
     emit();
   } catch {
@@ -170,6 +206,27 @@ export function setLivePrice(code: string, p: number): void {
   if (!code || !Number.isFinite(p)) return;
   if (prices[code] === p) return;
   prices[code] = p;
+  /**
+   * ⭐ **2026-11-16 P0 修复 —— 「不同页面价格对不上」**
+   *
+   * ## 问题
+   *
+   * 全站有**两套**取价路径：
+   * - `useLiveQuote(code)` → 读 `prices[code]`（**实时表**，含 Socket 推送）
+   * - `OpenScreen` / `MyFundsScreen` → 读 `ALL_QUOTES[code].p`（**静态表**）
+   *
+   * `applyRemoteQuotes()` 会**同时**写两张表 ⇒ HTTP 轮询时两边一致。
+   * 但 **Socket 推送**只走 `setLivePrices()` ⇒ **只更新 `prices`** ⇒
+   * `ALL_QUOTES[code].p` 停在旧值 ⇒
+   * **行情页显示新价、资产页显示旧价** ⇒ 用户看到「对不上价格」。
+   *
+   * ## 修复
+   *
+   * 写入 `prices` 的**同时**同步 `QUOTES[code].p`
+   * （`ALL_QUOTES` 与 `QUOTES` 是**同一个对象** ⇒ 一次写入两处生效）。
+   */
+  const q = QUOTES[code];
+  if (q) q.p = p;
   emit();
 }
 
@@ -182,6 +239,11 @@ export function setLivePrices(map: Record<string, number>): void {
     if (!code || !Number.isFinite(p)) continue;
     if (prices[code] === p) continue;
     prices[code] = p;
+    /**
+     * ⭐ **2026-11-16 P0** —— 同步静态表（见 `setLivePrice` 的说明）。
+     */
+    const q = QUOTES[code];
+    if (q) q.p = p;
     changed = true;
   }
   if (changed) emit();

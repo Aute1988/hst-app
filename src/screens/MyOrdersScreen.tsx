@@ -30,7 +30,7 @@
  * ⚠️ **撤单按钮 `<i class="mini">` 仅「已报」时显示**（原型只判断 `o.st==='已报'`）。
  */
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { View, Text, ScrollView, StyleSheet } from 'react-native';
+import { View, Text, ScrollView, StyleSheet, Platform } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useNavigation } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
@@ -199,6 +199,7 @@ export function MyOrdersScreen() {
         style={st.scroll}
         contentContainerStyle={{ paddingBottom: insets.bottom + 24 }}
         showsVerticalScrollIndicator={false}
+        removeClippedSubviews={Platform.OS === 'android'}
       >
         {/* `.seg#odSeg` —— 在 `.fbody` 内 */}
         <SegRow options={FILTERS} value={filter} onChange={setFilter} />

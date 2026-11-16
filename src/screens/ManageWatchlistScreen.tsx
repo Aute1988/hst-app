@@ -18,7 +18,7 @@
  * ⚠️ 这是**二级页**（原型用 `push()`），故 RN 侧也注册为独立路由。
  */
 import React from 'react';
-import { View, Text, ScrollView, StyleSheet } from 'react-native';
+import { View, Text, ScrollView, StyleSheet, Platform } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useNavigation } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
@@ -82,6 +82,7 @@ export function ManageWatchlistScreen() {
         style={st.scroll}
         contentContainerStyle={{ paddingBottom: insets.bottom + 24 }}
         showsVerticalScrollIndicator={false}
+        removeClippedSubviews={Platform.OS === 'android'}
       >
         {watchlist.length === 0 ? (
           <View style={st.empty}>

@@ -23,8 +23,7 @@ import {
   Easing,
   useWindowDimensions,
   type NativeScrollEvent,
-  type NativeSyntheticEvent,
-} from 'react-native';
+  type NativeSyntheticEvent, Platform } from 'react-native';
 import Svg, { Path } from 'react-native-svg';
 import { LinearGradient } from 'expo-linear-gradient';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -439,6 +438,7 @@ export function WatchScreen() {
         style={st.scroll}
         contentContainerStyle={{ paddingBottom: insets.bottom + TABBAR_CONTENT_PADDING }}
         showsVerticalScrollIndicator={false}
+        removeClippedSubviews={Platform.OS === 'android'}
       >
         {!logged && (
           <View

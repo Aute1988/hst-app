@@ -32,6 +32,7 @@ import { getAccessToken } from './client';
 import { API_BASE } from './config';
 import { toBack } from './codeAdapter';
 import { toUserMessage } from './userMessage';
+import { waitForToken } from './tokenReady';
 
 /** Socket 服务端口（后端默认，`1111.html` Socket 卡片标注 `ws://host:2348/api`） */
 const SOCKET_PORT = 2348;
@@ -509,8 +510,41 @@ export async function subscribeQuotePush(codes: string[]): Promise<void> {
   const back = codes.map((c) => toBack(c));
   back.forEach((c) => subscribedCodes.add(c));
   connectSocket();
+  /**
+   * ⭐ **2026-11-16 P0 修复** —— **等 token 就绪再发订阅**。
+   *
+   * ## 原来的问题（实测）
+   *
+   * 实测 `/user/sub` 在**不带 token** 时返回：
+   * ```json
+   * {"code":40100,"message":"未登录 / token 失效","data":null}
+   * ```
+   *
+   * 而 `SocketGate` 首次连接时 **token 往往还没恢复**
+   * （`useSessionBootstrap` 是异步读 AsyncStorage）
+   * ⇒ 订阅**静默失败**（下面的 `catch` 把它吞了）
+   * ⇒ 之后即使 token 恢复了，**也没有重新订阅** ⇒ 推送永远不生效。
+   *
+   * ⇒ 现在：先 `waitForToken()`，拿到 token 再发订阅。
+   */
+  const tk = await waitForToken();
+  if (!tk) {
+    /* 未登录 ⇒ 后端会拒；`subscribedCodes` 已记下，重连时会自动补发 */
+    return;
+  }
   try {
-    await rpc('/user/sub', { action: 'sub', codes: back });
+    /**
+     * ⚠️ **订阅失败要能被发现**（2026-11-16）。
+     *
+     * 原来只 `catch` 不看结果 ⇒ 后端返 `40100` / `invalid:[...]`
+     * 也当成「成功」⇒ 推送不通却毫无线索。
+     *
+     * ⇒ 现在把失败**记下来**（供调试），但不抛 —— 不影响页面。
+     */
+    const r = await rpc('/user/sub', { action: 'sub', codes: back });
+    if (r && typeof r.code === 'number' && r.code !== 0) {
+      console.warn('[socket] 行情订阅被拒', r.code, r.message);
+    }
   } catch {
     /* 连接未就绪 —— 会在 onopen 时补发 */
   }

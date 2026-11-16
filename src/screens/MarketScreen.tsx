@@ -25,6 +25,7 @@ import {
   StyleSheet,
   RefreshControl,
   PanResponder,
+  Platform,
   useWindowDimensions,
   type NativeScrollEvent,
   type NativeSyntheticEvent,
@@ -778,6 +779,17 @@ export function MarketScreen() {
         style={st.scroll}
         contentContainerStyle={{ paddingBottom: insets.bottom + TABBAR_CONTENT_PADDING }}
         showsVerticalScrollIndicator={false}
+        /**
+         * ⭐ **2026-11-16 性能** —— Android 上裁剪屏幕外的子视图。
+         *
+         * 默认 `false` ⇒ ScrollView **一次性创建所有子视图**
+         * （行情页有指数卡 + 宫格 + 榜单 + 频道流，节点数上百）
+         * ⇒ 首屏渲染慢、滚动时掉帧。
+         *
+         * ⚠️ 只在 Android 开启 —— iOS 上 `removeClippedSubviews` 反而会导致
+         *    边缘内容闪烁（RN 已知问题）。
+         */
+        removeClippedSubviews={Platform.OS === 'android'}
         refreshControl={
           <RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={colors.ac} />
         }

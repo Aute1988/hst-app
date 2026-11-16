@@ -10,7 +10,7 @@
  *   5. 菜单列表（4 项）+ 退出登录
  */
 import React, { useEffect, useMemo, useState } from 'react';
-import { View, Text, ScrollView, Image, StyleSheet } from 'react-native';
+import { View, Text, ScrollView, Image, StyleSheet, Platform } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useNavigation } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
@@ -304,6 +304,7 @@ export function MeScreen() {
         style={st.scroll}
         contentContainerStyle={{ paddingBottom: insets.bottom + TABBAR_CONTENT_PADDING }}
         showsVerticalScrollIndicator={false}
+        removeClippedSubviews={Platform.OS === 'android'}
       >
         {/* ---------------- 头部 ---------------- */}
         {/**

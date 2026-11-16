@@ -83,7 +83,7 @@
  *    故本页所有区块均**不使用** `ui.tsx` 的 `Block`（那是带圆角/阴影/HUD 角标的一级页卡片）。
  */
 import React, { useMemo, useEffect, useState } from 'react';
-import { View, Text, ScrollView, StyleSheet, Animated } from 'react-native';
+import { View, Text, ScrollView, StyleSheet, Animated, Platform } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useNavigation, useRoute, RouteProp } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
@@ -545,6 +545,7 @@ export function DetailScreen() {
         style={st.scroll}
         contentContainerStyle={{ paddingBottom: insets.bottom + 80 }}
         showsVerticalScrollIndicator={false}
+        removeClippedSubviews={Platform.OS === 'android'}
       >
         {/* ---------- `.dt-top` ---------- */}
         <View style={[st.dtTop, { backgroundColor: colors.card }]}>

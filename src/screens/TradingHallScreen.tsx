@@ -22,7 +22,7 @@
  *   - `.flash` fl .6s                                价格刷新闪烁
  */
 import React, { useMemo, useState } from 'react';
-import { View, Text, ScrollView, TextInput, StyleSheet, Animated } from 'react-native';
+import { View, Text, ScrollView, TextInput, StyleSheet, Animated, Platform } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useNavigation } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
@@ -308,6 +308,7 @@ export function TradingHallScreen() {
         style={st.scroll}
         contentContainerStyle={{ paddingBottom: insets.bottom + 24 }}
         showsVerticalScrollIndicator={false}
+        removeClippedSubviews={Platform.OS === 'android'}
         keyboardShouldPersistTaps="handled"
       >
         {/* 搜索（原型 `.tdh-top` + `.pk-s`） */}

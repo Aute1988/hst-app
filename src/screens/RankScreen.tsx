@@ -26,7 +26,7 @@
  * ⚠️ 排名徽标 `.rk` —— 18×18 圆角 5px，前三名用 `.rk.t`（强调色底 + 白字）。
  */
 import React, { useEffect, useMemo, useState } from 'react';
-import { View, Text, ScrollView } from 'react-native';
+import { View, Text, ScrollView, Platform } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useNavigation } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
@@ -163,6 +163,7 @@ export function RankScreen() {
         style={{ flex: 1 }}
         contentContainerStyle={{ paddingBottom: insets.bottom + 24 }}
         showsVerticalScrollIndicator={false}
+        removeClippedSubviews={Platform.OS === 'android'}
       >
         <SegRow options={TYPE_OPTIONS} value={type} onChange={setType} />
         <SegRow options={MKT_OPTIONS} value={mkt} onChange={setMkt} />

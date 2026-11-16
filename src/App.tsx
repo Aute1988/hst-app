@@ -28,6 +28,7 @@ import {
 } from './data/backendUniverse';
 import { useAppStore } from './store/useAppStore';
 import { isAuditMode } from './utils/audit';
+import { afterFirstFrame, markFirstFrameDone } from './utils/afterFirstFrame';
 
 /**
  * ⭐ **v2.6：Socket 推送接入**（2026-11-12）
@@ -98,9 +99,22 @@ function SocketGate({ children }: { children: React.ReactNode }) {
       void api.socket.subscribeQuotePush(codes).catch(() => {});
     });
 
-    api.socket.connectSocket();
+    /**
+     * ⭐ **2026-11-16 P1** —— Socket 连接**推迟到首帧之后**。
+     *
+     * `connectSocket()` 内部要先做**端口预检**（`fetch` 打一次 2348 端口，
+     * 最多 2.5s 超时）⇒ 在弱网下会占用首屏的并发请求名额。
+     *
+     * Socket 只是「行情加速通道」，HTTP 轮询才是保底 ⇒ 晚几百毫秒无影响。
+     */
+    const cancel = afterFirstFrame(() => {
+      if (!alive) return;
+      api.socket.connectSocket();
+    }, 100);
+
     return () => {
       alive = false;
+      cancel();
       offPush();
       offStatus();
     };
@@ -108,6 +122,15 @@ function SocketGate({ children }: { children: React.ReactNode }) {
 
   /**
    * 清单就绪 / 登录态变化 ⇒ 重新订阅（补上之前漏掉的标的）。
+   *
+   * ⭐ **2026-11-16 P0 修复** —— 登录态变化时**必须重新订阅**。
+   *
+   * 原问题：`SocketGate` 首次连接时 **token 往往还没恢复**
+   * ⇒ `POST /user/sub` 带空 token ⇒ 后端返 `40100`
+   * ⇒ **订阅静默失败**（`subscribeQuotePush` 内部 `catch` 吞掉）
+   * ⇒ 之后即使 token 恢复了，**也没有重新订阅** ⇒ 推送永远不生效。
+   *
+   * ⇒ 现在依赖 `logged`（登录态）而不是单纯的「清单版本」，token 就绪后必重订阅。
    */
   useEffect(() => {
     if (isAuditMode()) return;
@@ -129,14 +152,24 @@ function SocketGate({ children }: { children: React.ReactNode }) {
  * 用户看到的跳动是**随机数**，不是后端数据。
  *
  * ⇒ 现在由本组件把 `safeQuotes`（`GET /market/quotes`）注入进去，
- *    每 8 秒拉一次真实行情写入价格表；一旦拿到真实价，
+ *    每 4 秒拉一次真实行情写入价格表；一旦拿到真实价，
  *    本地随机跳动**自动停用**（见 `useLiveQuotes.ts`）。
+ *
+ * ⭐ **2026-11-16** —— 轮询现在**三个市场并发**（原先只拉 CN ⇒ 港美股永不刷新），
+ *    且每次都调 `applyRemoteQuotes()` —— 让**完整字段**（涨跌幅 / 成交额 / 换手率…）
+ *    也一起更新，而不只是价格。
  */
 function LiveQuotesGate({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     if (isAuditMode()) return;
     setRemoteQuoteFetcher(async (mkt) => {
       const list = await safeQuotes(mkt);
+      /**
+       * ⭐ **一并写入完整行情**（2026-11-16）。
+       *
+       * 只写 `prices` 的话，涨跌幅 / 成交额 / 换手率等字段永远停在启动那一帧。
+       */
+      applyRemoteQuotes(list);
       return list.map((q) => ({ code: q.code, p: q.p }));
     });
     startRemotePolling();
@@ -169,15 +202,25 @@ function BackendUniverseGate({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     if (isAuditMode()) return;
     let alive = true;
-    api.market
-      .fetchQuotes()
-      .then((list) => {
-        if (!alive) return;
-        applyRemoteQuotes(list ?? []);
-      })
-      .catch(() => {});
+    /**
+     * ⭐ **2026-11-16 P1** —— 清单预热**推迟到首帧之后**。
+     *
+     * `fetchQuotes()`（不传 market = 三个市场全量 ≈ 600 条）是启动时
+     * **最重的一个请求**。它只服务于「列表页的标的清单」，
+     * 而列表页**用户还没点进去** ⇒ 不该和首屏抢带宽。
+     */
+    const cancel = afterFirstFrame(() => {
+      api.market
+        .fetchQuotes()
+        .then((list) => {
+          if (!alive) return;
+          applyRemoteQuotes(list ?? []);
+        })
+        .catch(() => {});
+    }, 120);
     return () => {
       alive = false;
+      cancel();
     };
   }, []);
   return <>{children}</>;
@@ -253,6 +296,17 @@ function NativeSplashGate({ children }: { children: React.ReactNode }) {
 
 export default function App() {
   const [booted, setBooted] = useState(false);
+
+  /**
+   * ⭐ **2026-11-16 P1** —— 主界面挂载后**标记首帧已过**。
+   *
+   * `afterFirstFrame()` 里的 rAF 双帧等待只是兜底；
+   * 这里在主界面真正渲染出来时直接标记 ⇒ 后续的「推迟请求」立刻可以执行。
+   */
+  useEffect(() => {
+    if (!booted) return;
+    markFirstFrameDone();
+  }, [booted]);
 
   if (!booted) {
     return (
