@@ -7,7 +7,7 @@
  *    不是在关于页内联展开。
  */
 import React, { useEffect, useState } from 'react';
-import { View, Text, ScrollView, StyleSheet } from 'react-native';
+import { View, Text, ScrollView, StyleSheet, Linking } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useNavigation } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
@@ -18,6 +18,7 @@ import { useToast } from '../components/toast';
 import { ShiftPressable } from '../components/press';
 import { isAuditMode } from '../utils/audit';
 import * as api from '../api';
+import { APK_DOWNLOAD_URL } from '../api/config';
 import type { ApiAppInfo } from '../api/types';
 import type { RootStackParamList } from '../navigation/routes';
 
@@ -55,6 +56,33 @@ export function AboutScreen() {
   const version = appInfo?.version ?? '7.8.0';
   const latest = appInfo?.latestVersion ?? version;
 
+  /**
+   * ⚠️ **下载链接兜底**（2026-11-16）。
+   *
+   * 后端 `/app/info` 的 `updateUrl` 写的是**假域名**
+   *   `https://cdn.hst.com/app/hst-7.8.0.apk`
+   *   （DNS 能解析，但连接超时 ⇒ 下载必然失败）。
+   *
+   * ⇒ 判断域名是否是 `cdn.hst.com` ⇒ 换成服务器上的**真实** APK 地址
+   *    `http://159.75.129.77:88/app/hstapp.apk`（后端已实测 200 / 29,476,973 字节）。
+   *
+   * 后端哪天改成真实地址，本兜底自动失效（走后端给的 `updateUrl`）。
+   */
+  const resolveDownloadUrl = (): string => {
+    const u = appInfo?.updateUrl ?? '';
+    if (!u) return APK_DOWNLOAD_URL;
+    if (/^https?:\/\/cdn\.hst\.com/i.test(u)) return APK_DOWNLOAD_URL;
+    return u;
+  };
+
+  /** 打开下载链接（浏览器 / 系统下载器） */
+  const openDownload = (): void => {
+    const url = resolveDownloadUrl();
+    Linking.openURL(url).catch(() => {
+      showToast('无法打开下载链接，请稍后重试');
+    });
+  };
+
   const rows: { label: string; onPress: () => void }[] = [
     {
       label: '检查更新',
@@ -65,10 +93,12 @@ export function AboutScreen() {
         }
         if (appInfo.forceUpdate) {
           showToast(`发现新版本 v${latest}，请立即更新`);
+          openDownload();
           return;
         }
         if (latest !== version) {
           showToast(`发现新版本 v${latest}，请前往应用商店更新`);
+          openDownload();
           return;
         }
         showToast('当前已是最新版本');

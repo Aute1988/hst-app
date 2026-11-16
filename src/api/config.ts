@@ -34,6 +34,19 @@ export const API_BASE = 'http://159.75.129.77:89';
  */
 export const API_BASE_FALLBACK = '';
 
+/**
+ * ⚠️ **APK 下载地址兜底**（2026-11-16）。
+ *
+ * 背景：后端 `GET /app/info` 的 `updateUrl` 是**假域名**
+ *   `https://cdn.hst.com/app/hst-7.8.0.apk`
+ *   （DNS 解析到 `211.162.78.10`，但连接**超时** ⇒ 下载必然失败）。
+ *   而 APK 实体文件实际在服务器 `public/app/hstapp.apk`（端口 88 = 站点，89 = API 同源）。
+ *
+ * ⇒ 后端不改 `updateUrl` 时，前端用这个真实地址兜底。
+ *   （后端改成真实地址后，本常量不会被用到，自动失效。）
+ */
+export const APK_DOWNLOAD_URL = 'http://159.75.129.77:88/app/hstapp.apk';
+
 /** 超时（毫秒） */
 export const API_TIMEOUT = 15000;
 
