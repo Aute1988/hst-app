@@ -206,6 +206,23 @@ export function useRemoteIndices(): {
       (r) => {
         if (!alive) return;
         setList(r ?? []);
+        // ⚠️ 指数同样要写入行情表，否则 IndexCard(findQuote) 取不到而直接 return null
+        if (r?.length) {
+          applyRemoteQuotes(
+            r.map(
+              (i): Quote => ({
+                code: i.code,
+                name: i.name,
+                mkt: i.mkt,
+                p: i.p,
+                prev: i.prev,
+                d: i.d ?? 2,
+                idx: true,
+                change: i.change,
+              }),
+            ),
+          );
+        }
         /**
          * ⚠️ **登记指数代码**（2026-11-12）。
          *

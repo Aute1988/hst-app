@@ -11,6 +11,7 @@ import { create } from 'zustand';
 import { persist, createJSONStorage } from 'zustand/middleware';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import type { MarketKey } from '../types/market';
+import { clearRemoteFunds } from '../api/remoteCache';
 
 export interface UserState {
   logged: boolean;
@@ -821,8 +822,14 @@ export const useAppStore = create<AppState>()(
        * ⇒ 现在一并清空 `messages` / `readMsgs` / `unreadCount`。
        */
       logout: () =>
-        set((s) => ({
-          user: { logged: false, phone: '', email: '', org: '' },
+        set((s) => {
+          /**
+           * ⚠️ **2026-11-17** —— 持仓 / 钱包是模块级内存（remoteCache），
+           *   A 退出、B 登录后内存里还是 A 的数 ⇒ 退出时清掉。
+           */
+          clearRemoteFunds();
+          return {
+            user: { logged: false, phone: '', email: '', org: '' },
           account: {
             ...s.account,
             opened: false,
@@ -872,7 +879,8 @@ export const useAppStore = create<AppState>()(
           orders: [],
           withdrawOrders: [],
           depositOrders: [],
-        })),
+          };
+        }),
 
       addCard: (card) =>
         set((s) => {
@@ -955,17 +963,16 @@ export const useAppStore = create<AppState>()(
       merge: (persisted, current) => {
         const p = (persisted ?? {}) as Partial<AppState>;
         const merged = { ...current, ...p } as AppState;
-        if ((merged.orders?.length ?? 0) === 0) {
-          merged.orders = defaultOrders();
-        }
-        /** 用户需求 4：老用户本地没有提现订单 ⇒ 补齐 mock */
-        if ((merged.withdrawOrders?.length ?? 0) === 0) {
-          merged.withdrawOrders = defaultWithdrawOrders();
-        }
-        /** ⚠️ 用户需求 1：老用户本地没有充值订单 ⇒ 补齐 mock */
-        if ((merged.depositOrders?.length ?? 0) === 0) {
-          merged.depositOrders = defaultDepositOrders();
-        }
+        /**
+         * ⚠️ **2026-11-17** —— 订单**不再持久化、不再补齐**。
+         *
+         * 根因：`orders` 落盘后，换号/后端清空后本地老单（如苏美达）仍显示，
+         * 「我的订单」有数但后端 `total:0` ⇒ 以后端为准，本地一律清空。
+         * （`partialize` 已剔除这三个字段；这里清掉老版本残留的落盘数据。）
+         */
+        merged.orders = [];
+        merged.withdrawOrders = [];
+        merged.depositOrders = [];
         const acc = merged.account;
         if (acc && (acc.cards?.length ?? 0) === 0 && acc.bankCard) {
           merged.account = {
@@ -1059,10 +1066,10 @@ export const useAppStore = create<AppState>()(
           return safe;
         })(),
         watchlist: s.watchlist,
-        orders: s.orders,
-        withdrawOrders: s.withdrawOrders,
-        /** ⚠️ 用户需求 1：持久化充值订单 */
-        depositOrders: s.depositOrders,
+        /**
+         * ⚠️ **2026-11-17** —— 订单（交易/提现/充值）**不持久化**（同 `unreadCount`）。
+         * 后端 `GET /trade/orders` 为空时前端必须显示空，不能残留上一账号/上次的老单。
+         */
         messages: s.messages,
         readMsgs: s.readMsgs,
         /**

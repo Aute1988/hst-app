@@ -638,3 +638,29 @@ export function stopQuotePolling(): void {
   pollTimer = null;
   polling = false;
 }
+
+/**
+ * ⚠️ **2026-11-17** —— 退出登录时清空持仓 / 钱包内存。
+ *
+ * `HOLDINGS` / `WALLET*` 是模块级内存（不在 zustand 里），`logout` 只清了
+ * store ⇒ A 退出、B 登录后内存里还是 A 的持仓，直到下次拉成功才覆盖。
+ * ⇒ 退出时调一次，回到「空就是空」的诚实状态。
+ */
+export function clearRemoteFunds(): void {
+  HOLDINGS.length = 0;
+  for (const k of Object.keys(HOLDING_LOCKS)) delete HOLDING_LOCKS[k];
+  WALLET.CNY = 0;
+  WALLET.HKD = 0;
+  WALLET.USD = 0;
+  WALLET_USDT.v = 0;
+  WALLET_FROZEN.CNY = 0;
+  WALLET_FROZEN.HKD = 0;
+  WALLET_FROZEN.USD = 0;
+  WALLET_PENDING_SETTLE.CNY = 0;
+  WALLET_PENDING_SETTLE.HKD = 0;
+  WALLET_PENDING_SETTLE.USD = 0;
+  WALLET_SETTLE_AT.CNY = 0;
+  WALLET_SETTLE_AT.HKD = 0;
+  WALLET_SETTLE_AT.USD = 0;
+  bumpFundsVersion();
+}
