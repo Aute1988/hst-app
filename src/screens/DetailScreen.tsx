@@ -243,7 +243,7 @@ function OrderBook({ code }: { code: string }) {
       {!hasReal ? (
         <View style={st.obEmptyWrap}>
           <Text style={[st.obEmptyText, { color: colors.t3 }]}>
-            后端暂未提供该标的五档盘口数据
+            暂无五档盘口数据
           </Text>
         </View>
       ) : null}

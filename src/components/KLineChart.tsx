@@ -985,7 +985,7 @@ function KLineChartInner({
         ]}
       >
         <Text style={{ color: colors.t3, fontSize: 12.5 * fontScale }}>
-          {loading ? '行情加载中…' : '后端暂未提供该周期 K 线数据'}
+          {loading ? '行情加载中…' : '暂无该周期 K 线数据'}
         </Text>
       </View>
     );

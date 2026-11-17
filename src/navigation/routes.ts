@@ -72,8 +72,8 @@ export type RootStackParamList = {
   BlockTrade: undefined;
   /** 盘前盘后榜（美股） */
   PrePostMarket: undefined;
-  /** 资金流向 */
-  FundFlow: undefined;
+  /** 资金流向（可指定初始市场，不传默认 A股） */
+  FundFlow: { market?: MarketKey } | undefined;
 
   /* ---------------- 服务类 ---------------- */
   /** 在线客服 */

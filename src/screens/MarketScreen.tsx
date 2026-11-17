@@ -576,6 +576,20 @@ export function MarketScreen() {
         navigation.navigate('Ipo', { tab: 'mine' });
         return;
       }
+      /** 资金流向：带上当前市场 Tab，进页面直接落在对应市场 */
+      if (name === '资金流向') {
+        const goFlow = () => navigation.navigate('FundFlow', { market: mkt });
+        if (ACCOUNT_REQUIRED_FEATURES.has(name)) {
+          guardAccount(goFlow);
+          return;
+        }
+        if (LOGIN_REQUIRED_FEATURES.has(name)) {
+          guardLogin(goFlow);
+          return;
+        }
+        goFlow();
+        return;
+      }
       const go = () => {
         const route = FEATURE_ROUTES[name];
         if (route) {
@@ -594,7 +608,7 @@ export function MarketScreen() {
       }
       go();
     },
-    [guardAccount, guardLogin, navigation],
+    [guardAccount, guardLogin, mkt, navigation],
   );
 
   /**

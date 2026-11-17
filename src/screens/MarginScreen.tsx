@@ -701,7 +701,7 @@ export function MarginScreen() {
              */}
             {remoteRules.length === 0 ? (
               <Text style={{ color: colors.t3, fontSize: 13 * fontScale, textAlign: 'center' }}>
-                后端暂未提供两融规则
+                暂无两融规则
               </Text>
             ) : (
               remoteRules.map((r) => [r.label, r.value] as [string, string]).map(([a, b]) => (

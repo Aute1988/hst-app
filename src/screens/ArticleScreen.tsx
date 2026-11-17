@@ -162,8 +162,8 @@ export function ArticleScreen() {
         </Text>
 
         <Text style={[st.meta, { color: '#999999', fontSize: 13 * fontScale }]}>
-          {remote?.tag ? `${remote.tag} · ` : '华盛资讯 · '}
-          {remote?.time ?? '今天'}
+          {remote?.tag ? `${remote.tag}` : '华盛资讯'}
+          {remote?.time && remote.time !== '01-01 08:33' ? ` · ${remote.time}` : ''}
         </Text>
 
         {paragraphs.length === 0 ? (
@@ -173,7 +173,7 @@ export function ArticleScreen() {
               { color: colors.isDark ? colors.t1 : '#333333', fontSize: 17 * fontScale, lineHeight: 30.6 },
             ]}
           >
-            {newsId ? '后端暂未提供该资讯正文' : '未指定资讯 ID'}
+            {newsId ? '暂无资讯正文' : '未指定资讯 ID'}
           </Text>
         ) : null}
 

@@ -7,7 +7,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { View, Text, ScrollView, StyleSheet, Platform } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { useNavigation } from '@react-navigation/native';
+import { useNavigation, useRoute, type RouteProp } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { useTheme } from '../theme/ThemeContext';
 import { NavBar } from '../components/ui';
@@ -24,6 +24,7 @@ import type { RootStackParamList } from '../navigation/routes';
 import type { MarketKey } from '../types/market';
 
 type Nav = NativeStackNavigationProp<RootStackParamList>;
+type Rt = RouteProp<RootStackParamList, 'FundFlow'>;
 
 type Period = '今日' | '5日' | '20日';
 
@@ -79,11 +80,18 @@ function periodSupported(p: Period): boolean {
 
 export function FundFlowScreen() {
   const navigation = useNavigation<Nav>();
+  const route = useRoute<Rt>();
   const insets = useSafeAreaInsets();
   const { colors, fontScale, up, down } = useTheme();
 
-  const [mk, setMk] = useState<MarketKey>('CN');
+  const [mk, setMk] = useState<MarketKey>(route.params?.market ?? 'CN');
   const [period, setPeriod] = useState<Period>('今日');
+
+  /** 从美股/港股 Tab 进来时自动落在对应市场；同一页面内再次进入时同步切换 */
+  useEffect(() => {
+    if (route.params?.market && route.params.market !== mk) setMk(route.params.market);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [route.params?.market]);
 
   /**
    * ⚠️ **后端接入** —— 资金流向（`GET /market/fund-flow?market=`）。
@@ -371,7 +379,7 @@ export function FundFlowScreen() {
               <Text style={{ color: '#98A1B2', fontSize: 11.5 * fontScale, textAlign: 'center' }}>
                 {hasPeriod
                   ? '暂无多日资金序列数据'
-                  : '后端暂未提供该周期的资金序列数据'}
+                  : '暂无该周期的资金序列数据'}
               </Text>
             </View>
           )}

@@ -88,7 +88,7 @@ export function DocScreen() {
         <FCard padded>
           {paras.length === 0 ? (
             <Text style={{ color: colors.t3, fontSize: 13 * fontScale, lineHeight: 23.4 * fontScale }}>
-              后端暂未提供该协议正文
+              暂无协议内容
             </Text>
           ) : null}
           {paras.map((p, i) => (

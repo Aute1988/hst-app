@@ -507,7 +507,7 @@ export function FiveDayChart({
     return (
       <View style={[st.empty, { height, backgroundColor: colors.card, borderColor: colors.cardBorder }]}>
         <Text style={{ color: colors.t3, fontSize: 12.5 * fontScale }}>
-          {done ? '后端暂未提供 5 日分时数据' : '行情加载中…'}
+          {done ? '暂无 5 日分时数据' : '行情加载中…'}
         </Text>
       </View>
     );

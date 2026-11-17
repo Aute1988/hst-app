@@ -153,7 +153,9 @@ function NewsItem({
               {item.tag}
             </Text>
           </View>
-          <Text style={[st.newsTime, { color: colors.t3, fontSize: 11.5 * fontScale }]}>{item.time}</Text>
+          {item.time ? (
+            <Text style={[st.newsTime, { color: colors.t3, fontSize: 11.5 * fontScale }]}>{item.time}</Text>
+          ) : null}
         </View>
       </View>
       {/**
@@ -639,7 +641,8 @@ export function NewsScreen() {
             id: n.id,
             title: n.title,
             tag: n.tag ?? '',
-            time: n.time ?? '',
+            /** ⚠️ 2026-11-17：后端脏时间 `01-01 08:33` 直接清空 */
+            time: n.time && n.time !== '01-01 08:33' ? n.time : '',
             thumb: n.thumb ?? '',
             thumbUrl: n.thumbUrl ?? '',
             bg: (n.bg?.length ? n.bg : ['#6FB6F2', '#2D73C7']) as [string, string],

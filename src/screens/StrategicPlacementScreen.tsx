@@ -391,7 +391,7 @@ export function StrategicPlacementScreen() {
 
         {places.length === 0 ? (
           <View style={st.empty}>
-            <Text style={{ color: colors.t3, fontSize: 13 * fontScale }}>后端暂未提供配售项目</Text>
+            <Text style={{ color: colors.t3, fontSize: 13 * fontScale }}>暂无配售项目</Text>
           </View>
         ) : null}
 

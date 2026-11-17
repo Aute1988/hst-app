@@ -635,8 +635,8 @@ export function StockFundFlow({ code, p }: { code: string; p: number }) {
       const sign = stockMain >= 0 ? '+' : '';
       return `本股主力净流入 ${sign}${fmtFlow(stockMain)}；下方为${scopeName || '本'}大盘分档数据`;
     }
-    if (scopeName) return `后端暂无本股资金流向数据，以下为${scopeName}大盘资金流向`;
-    return '后端暂未提供个股资金流向数据';
+    if (scopeName) return `${scopeName}大盘资金流向`;
+    return '';
   }, [scope, stockMain, scopeName]);
 
   /**
@@ -863,7 +863,7 @@ export function StockFundFlow({ code, p }: { code: string; p: number }) {
        * ⇒ 个股页面展示的大多数情况是**大盘数据** ⇒ 必须**明确标注**，
        *    否则用户会以为「腾讯的主力净流入 +11.85 亿港元」。
        */}
-      {hasFlow ? <Text style={st.sfScopeNote}>{scopeNote}</Text> : null}
+      {hasFlow && scopeNote ? <Text style={st.sfScopeNote}>{scopeNote}</Text> : null}
 
       {!hasFlow ? (
         <View style={st.sfEmpty}>
@@ -1005,7 +1005,7 @@ export function StockFundFlow({ code, p }: { code: string; p: number }) {
           ) : (
             <View style={st.sfEmpty}>
               <Text style={{ color: '#98A1B2', fontSize: 12.5 * fontScale, textAlign: 'center' }}>
-                {`后端暂未提供近 ${backendDays} 日资金流向趋势数据`}
+                {'暂无趋势数据'}
               </Text>
             </View>
           )}
@@ -1016,12 +1016,7 @@ export function StockFundFlow({ code, p }: { code: string; p: number }) {
            * ⇒ 上面用的是**真实日 K 推导的估算值**（`(收盘 - 前收) × 成交量`）
            *    ⇒ 必须**明确告知用户这是估算**，不能冒充「主力净流入」。
            */}
-          {trendEstimated ? (
-            <Text style={st.sfEstNote}>
-              数据说明：后端暂未提供个股资金流向趋势，以上为按真实日 K
-              推算的资金净额（收盘价涨跌 × 成交量），仅供参考。
-            </Text>
-          ) : null}
+          {/* 趋势为估算值时不再展示后端说明文案 */}
 
           {/* `.sec-h` 流入和流出 + `.sf-tb` 5 列表格 */}
           <View style={st.sfSubHead}>

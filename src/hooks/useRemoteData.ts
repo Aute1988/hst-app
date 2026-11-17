@@ -1094,7 +1094,8 @@ export function useRemoteNews(
           id: n.id,
           title: n.title,
           tag: n.tag ?? '',
-          time: n.time ?? '',
+          /** ⚠️ 2026-11-17：后端 `time` 全是脏数据 `01-01 08:33`（publishAt 全是 2026000），正文里又无结构化发布时间 ⇒ 脏时间直接清空，列表不显示 */
+          time: n.time && n.time !== '01-01 08:33' ? n.time : '',
           thumb: n.thumb ?? '',
           thumbUrl: n.thumbUrl ?? '',
           bg: (n.bg?.length ? n.bg : ['#6FB6F2', '#2D73C7']) as [string, string],
