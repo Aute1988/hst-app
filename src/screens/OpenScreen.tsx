@@ -172,9 +172,16 @@ interface MarketGroup {
  */
 const ACCOUNT_REQUIRED_QUICK = new Set(['资金存入', '资金提取', '资金转换']);
 
-/** 格式化数字 */
+/**
+ * 格式化数字
+ *
+ * ⚠️ **2026-11-17 加固** —— 非法值（`NaN` / `Infinity` / `undefined`）统一按 `0` 显示。
+ * 后端若把数值字段返回成 `null` 或 `""` ⇒ `v.toLocaleString` 会抛 `TypeError`
+ * ⇒ 整个资产页被 `ErrorBoundary` 拦截。
+ */
 function num(v: number, digits = 2): string {
-  return v.toLocaleString('en-US', {
+  const n = typeof v === 'number' && Number.isFinite(v) ? v : 0;
+  return n.toLocaleString('en-US', {
     minimumFractionDigits: digits,
     maximumFractionDigits: digits,
   });

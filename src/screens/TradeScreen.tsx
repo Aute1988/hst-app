@@ -494,7 +494,7 @@ export function TradeScreen() {
        */
       showToast(
         isLimit
-          ? `委托已提交，将在 3~10 秒内自动成交`
+          ? `委托已提交`
           : `市价单${side === 'buy' ? '买入' : '卖出'}已成交`,
       );
       navigation.goBack();

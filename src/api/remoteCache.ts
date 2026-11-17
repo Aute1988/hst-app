@@ -401,6 +401,30 @@ export function normMarket(
 }
 
 /**
+ * ⭐ **2026-11-17** —— **数值归一**（防字符串 / null 导致的崩溃）。
+ *
+ * ## 背景
+ *
+ * 后端 `/fund/positions` 的数值字段（`qty` / `cost` / `marketValue` / `profit` …）
+ * 有时是**字符串**（PHP DECIMAL 直接吐 `"100.00"`），有时是 `null`。
+ *
+ * 前端持仓行会执行 `h.qty.toLocaleString('en-US')` / `num(h.cost)` /
+ * `(q?.p ?? h.cost).toFixed(2)` ⇒
+ * **字符串或 null ⇒ `TypeError` ⇒ 整个资产页被 `ErrorBoundary` 拦截**
+ * （用户看到的「页面加载失败 · 该页面的数据格式异常」）。
+ *
+ * ⇒ 这里统一转成**有限数字**，非法值一律归 `0`。
+ */
+function numOf(v: unknown): number {
+  if (typeof v === 'number') return Number.isFinite(v) ? v : 0;
+  if (typeof v === 'string' && v.trim() !== '') {
+    const n = Number(v);
+    return Number.isFinite(n) ? n : 0;
+  }
+  return 0;
+}
+
+/**
  * ⭐ **v2.8** —— 写入 T+1 交收规则（`GET /fund/settle` 的 `rules`）。
  *
  * 实测：
@@ -508,31 +532,31 @@ export function applyRemotePositions(
     const market = normMarket(p.market, p.code);
     /** ⚠️ 现价优先取后端 v3.2 的 `currentPrice`，其次旧字段 `price` */
     const backendPrice =
-      typeof p.currentPrice === 'number' && p.currentPrice > 0
-        ? p.currentPrice
-        : typeof p.price === 'number' && p.price > 0
-          ? p.price
+      numOf(p.currentPrice) > 0
+        ? numOf(p.currentPrice)
+        : numOf(p.price) > 0
+          ? numOf(p.price)
           : undefined;
-    const cost = p.cost || backendPrice || 0;
+    const cost = numOf(p.cost) || backendPrice || 0;
     HOLDINGS.push({
       code: p.code,
       name: p.name,
       market,
-      qty: p.qty,
+      qty: numOf(p.qty),
       cost,
       /** ⭐ 后端现价（行情表查不到时的兜底） */
       price: backendPrice,
-      marketValue: p.marketValue,
-      profit: p.profit,
-      profitPct: p.profitPct,
-      dayProfit: p.dayProfit,
-      dayProfitPct: p.dayProfitPct,
-      prev: p.prevClose,
+      marketValue: numOf(p.marketValue),
+      profit: numOf(p.profit),
+      profitPct: numOf(p.profitPct),
+      dayProfit: numOf(p.dayProfit),
+      dayProfitPct: numOf(p.dayProfitPct),
+      prev: p.prevClose === undefined ? undefined : numOf(p.prevClose),
     });
     /** ⭐ v2.8：记录 T+1 锁定信息（有才记） */
-    if (p.lockedQty && p.lockedQty > 0) {
+    if (numOf(p.lockedQty) > 0) {
       HOLDING_LOCKS[p.code] = {
-        lockedQty: p.lockedQty,
+        lockedQty: numOf(p.lockedQty),
         unlockAt: p.unlockAt ?? null,
         unlockDate: p.unlockDate ?? null,
       };

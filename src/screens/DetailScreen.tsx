@@ -600,6 +600,10 @@ export function DetailScreen() {
            *
            * 后端实测返回 `tip` 文案 + `limitUpPrice` / `limitDownPrice`。
            * 仅 A 股个股显示（涨跌停制度为 A 股特有）。
+           *
+           * ⚠️ **2026-11-17 用户需求** —— **不展示后端 `tip` 文案**
+           *   （后端会返回「该股票已涨停，买入委托需后台审核」这类审核流程提示，
+           *    用户要求删除 ⇒ 这里只用**状态 + 价格**，文案由前端自己拼）。
            */}
           {limitUp && (limitUp.isLimitUp || limitUp.isLimitDown) ? (
             <View
@@ -611,9 +615,10 @@ export function DetailScreen() {
               ]}
             >
               <Text style={[st.limitBadgeText, { fontSize: 12 * fontScale }]}>
-                {limitUp.tip ||
-                  (limitUp.isLimitUp ? '涨停' : '跌停') +
-                    ` · ${limitUp.isLimitUp ? limitUp.limitUpPrice : limitUp.limitDownPrice}`}
+                {limitUp.isLimitUp ? '涨停' : '跌停'}
+                {limitUp.isLimitUp
+                  ? ` · ${limitUp.limitUpPrice ?? ''}`
+                  : ` · ${limitUp.limitDownPrice ?? ''}`}
               </Text>
             </View>
           ) : null}
