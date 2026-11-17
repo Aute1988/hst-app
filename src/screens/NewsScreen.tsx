@@ -957,101 +957,135 @@ export function NewsScreen() {
         )}
 
         {/* ---------------- 财报站 ---------------- */}
-        {channel === '财报站' && preview ? (
-          <View style={[st.erp, { backgroundColor: colors.card, boxShadow: cardShadowCss(colors.isDark) }]}>
-            <View style={st.erpHead}>
-              <View style={[st.erpLogo, { backgroundColor: colors.card, borderColor: colors.line }]}>
-                <Text style={{ color: colors.t1, fontWeight: '700', fontSize: 11 }}>
-                  {preview.logoText}
-                </Text>
-              </View>
-              <View style={{ flex: 1 }}>
-                <Text style={[st.erpName, { color: colors.t1, fontSize: FONT_SIZE.title * fontScale }]}>
-                  {preview.name}
-                </Text>
-                <Text style={{ color: colors.t2, fontSize: FONT_SIZE.caption * fontScale }}>
-                  {preview.when}
-                </Text>
-              </View>
-              <ScalePressable
-                onPress={toggleReminder}
-                scale={0.94}
-                duration={120}
-                style={[
-                  st.remind,
-                  {
-                    backgroundColor: reminder ? colors.tint : 'transparent',
-                    borderColor: reminder ? colors.ac : colors.line,
-                  },
-                ]}
-              >
-                <Text
-                  style={{
-                    color: reminder ? colors.ac : colors.t2,
-                    fontSize: FONT_SIZE.body * fontScale,
-                  }}
-                >
-                  📅 提醒
-                </Text>
-              </ScalePressable>
-            </View>
-
-            <View style={st.erpKv}>
-              <Text style={{ color: colors.t2, fontSize: 13.5 * fontScale }}>
-                预估营收{' '}
-                <Text style={{ color: up, fontWeight: '600' }}>
-                  +{preview.rev.toFixed(2)}%⬆
-                </Text>
-              </Text>
-              <Text style={{ color: colors.t2, fontSize: 13.5 * fontScale }}>
-                预估净利润{' '}
-                <Text style={{ color: up, fontWeight: '600' }}>
-                  +{preview.profit.toFixed(2)}%⬆
-                </Text>
-              </Text>
-            </View>
-
-            <Text style={[st.erpPreview, { color: colors.t1, fontSize: 13.5 * fontScale }]}>
-              <Text style={{ color: colors.ac, fontWeight: '700' }}>前瞻 </Text>
-              {preview.preview}
-            </Text>
-
-            <View style={[st.erpMore, { borderTopColor: colors.line }]}>
-              {earningsList.slice(1).map((e) => (
-                <ScalePressable
-                  key={e.code}
-                  onPress={() => navigation.navigate('Detail', { code: e.code })}
-                  scale={0.98}
-                  duration={120}
-                  style={st.erpMoreRow}
-                >
-                  <View style={st.earnLogo}>
-                    {'logo' in e && e.logo ? (
-                      <e.logo size={26} color={colors.t1} />
-                    ) : (
-                      <Text style={{ color: colors.t1, fontWeight: '700', fontSize: 10 }}>
-                        {e.logoText}
-                      </Text>
-                    )}
-                  </View>
-                  <View style={{ flex: 1 }}>
-                    <Text style={{ color: colors.t1, fontSize: 13.5 * fontScale, fontWeight: '500' }}>
-                      {e.name}
-                    </Text>
-                    <Text style={{ color: colors.t2, fontSize: FONT_SIZE.caption * fontScale }}>
-                      {e.when}
-                    </Text>
-                  </View>
+        {/**
+         * ⚠️ **2026-11-17 修复** —— 之前整个「财报站」区块被 `preview` 卡死：
+         *
+         * ```tsx
+         * {channel === '财报站' && preview ? ( ... ) : null}
+         * ```
+         *
+         * 而 `preview` 来自 `GET /news/earnings-preview` —— 后端该表（`part_earnings`）
+         * **没有数据** ⇒ 返回 `[]` ⇒ `preview = null` ⇒ **整块不渲染**。
+         *
+         * ⇒ 但本频道的**新闻列表**走的是另一条路：`GET /news/list?channel=财报站`
+         *   （实测 **total=13**，有真实数据！）—— 却因为整块被 `preview` 挡住而**一条都显示不出来**。
+         *
+         * ✅ 正确做法：
+         *   ① `preview` 有 ⇒ 渲染「财报前瞻大卡 + 财报列表」（原设计）；
+         *   ② `preview` 无 ⇒ **仍然渲染新闻列表**（`remoteNews`），
+         *      只是不显示前瞻大卡。
+         */}
+        {channel === '财报站' &&
+          (preview ? (
+            <View style={[st.erp, { backgroundColor: colors.card, boxShadow: cardShadowCss(colors.isDark) }]}>
+              <View style={st.erpHead}>
+                <View style={[st.erpLogo, { backgroundColor: colors.card, borderColor: colors.line }]}>
+                  <Text style={{ color: colors.t1, fontWeight: '700', fontSize: 11 }}>
+                    {preview.logoText}
+                  </Text>
+                </View>
+                <View style={{ flex: 1 }}>
+                  <Text style={[st.erpName, { color: colors.t1, fontSize: FONT_SIZE.title * fontScale }]}>
+                    {preview.name}
+                  </Text>
                   <Text style={{ color: colors.t2, fontSize: FONT_SIZE.caption * fontScale }}>
-                    预估营收{' '}
-                    <Text style={{ color: up, fontWeight: '600' }}>+{e.rev.toFixed(2)}%⬆</Text>
-                    {'\n'}预估净利润{' '}
-                    <Text style={{ color: up, fontWeight: '600' }}>+{e.profit.toFixed(2)}%⬆</Text>
+                    {preview.when}
+                  </Text>
+                </View>
+                <ScalePressable
+                  onPress={toggleReminder}
+                  scale={0.94}
+                  duration={120}
+                  style={[
+                    st.remind,
+                    {
+                      backgroundColor: reminder ? colors.tint : 'transparent',
+                      borderColor: reminder ? colors.ac : colors.line,
+                    },
+                  ]}
+                >
+                  <Text
+                    style={{
+                      color: reminder ? colors.ac : colors.t2,
+                      fontSize: FONT_SIZE.body * fontScale,
+                    }}
+                  >
+                    📅 提醒
                   </Text>
                 </ScalePressable>
-              ))}
+              </View>
+
+              <View style={st.erpKv}>
+                <Text style={{ color: colors.t2, fontSize: 13.5 * fontScale }}>
+                  预估营收{' '}
+                  <Text style={{ color: up, fontWeight: '600' }}>
+                    +{preview.rev.toFixed(2)}%⬆
+                  </Text>
+                </Text>
+                <Text style={{ color: colors.t2, fontSize: 13.5 * fontScale }}>
+                  预估净利润{' '}
+                  <Text style={{ color: up, fontWeight: '600' }}>
+                    +{preview.profit.toFixed(2)}%⬆
+                  </Text>
+                </Text>
+              </View>
+
+              <Text style={[st.erpPreview, { color: colors.t1, fontSize: 13.5 * fontScale }]}>
+                <Text style={{ color: colors.ac, fontWeight: '700' }}>前瞻 </Text>
+                {preview.preview}
+              </Text>
+
+              {earningsList.length ? (
+                <View style={[st.erpMore, { borderTopColor: colors.line }]}>
+                  {earningsList.slice(1).map((e) => (
+                    <ScalePressable
+                      key={e.code}
+                      onPress={() => navigation.navigate('Detail', { code: e.code })}
+                      scale={0.98}
+                      duration={120}
+                      style={st.erpMoreRow}
+                    >
+                      <View style={st.earnLogo}>
+                        {'logo' in e && e.logo ? (
+                          <e.logo size={26} color={colors.t1} />
+                        ) : (
+                          <Text style={{ color: colors.t1, fontWeight: '700', fontSize: 10 }}>
+                            {e.logoText}
+                          </Text>
+                        )}
+                      </View>
+                      <View style={{ flex: 1 }}>
+                        <Text style={{ color: colors.t1, fontSize: 13.5 * fontScale, fontWeight: '500' }}>
+                          {e.name}
+                        </Text>
+                        <Text style={{ color: colors.t2, fontSize: FONT_SIZE.caption * fontScale }}>
+                          {e.when}
+                        </Text>
+                      </View>
+                      <Text style={{ color: colors.t2, fontSize: FONT_SIZE.caption * fontScale }}>
+                        预估营收{' '}
+                        <Text style={{ color: up, fontWeight: '600' }}>+{e.rev.toFixed(2)}%⬆</Text>
+                        {'\n'}预估净利润{' '}
+                        <Text style={{ color: up, fontWeight: '600' }}>+{e.profit.toFixed(2)}%⬆</Text>
+                      </Text>
+                    </ScalePressable>
+                  ))}
+                </View>
+              ) : null}
             </View>
-          </View>
+          ) : null)}
+
+        {/**
+         * ⚠️ **没有前瞻大卡时的兜底**（2026-11-17）
+         *
+         * `preview` 来自 `GET /news/earnings-preview` —— 后端该表（`part_earnings`）无数据
+         * ⇒ 返回 `[]` ⇒ `preview = null` ⇒ 前瞻大卡不渲染。
+         *
+         * ⇒ 但本频道的**新闻列表**走另一条路：`GET /news/list?channel=财报站`
+         *   （实测 **total=13**，有真实数据）⇒ 必须显示出来，不能整页空白。
+         */}
+        {channel === '财报站' && !preview ? (
+          <NewsList items={remoteNews} onOpen={openArticle} />
         ) : null}
 
       </ScrollView>
