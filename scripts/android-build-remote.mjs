@@ -238,10 +238,12 @@ async function main() {
   // ---------- 2.5 停用无关的 CI workflow ----------
   // 远端仓库里的 ci.yml 每次 push 都会跑一遍（lint + 双端 export），
   // 在私有仓库上消耗额度，还会跟 Android 构建抢 runner 配额。
+  // ⚠️ 只停 ci.yml，不要碰另一个构建 workflow —— 双端并行构建时
+  // 共用同一仓库，停掉对方会导致对方 dispatch 报 422（2026-11-17 实测踩坑）。
   try {
     const wfs = await api(`/repos/${owner}/${REPO}/actions/workflows`);
     for (const wf of wfs.workflows || []) {
-      if (wf.path === `.github/workflows/${WORKFLOW}`) continue;
+      if (wf.path !== '.github/workflows/ci.yml') continue;
       try {
         await api(`/repos/${owner}/${REPO}/actions/workflows/${wf.id}/disable`, { method: 'PUT' });
         console.log(`   已停用无关 workflow：${wf.name}`);
