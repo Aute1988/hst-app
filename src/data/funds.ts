@@ -109,6 +109,30 @@ export interface HoldingItem {
   qty: number;
   /** 成本价 */
   cost: number;
+  /**
+   * ⭐ **后端现价**（2026-11-17）—— `GET /fund/positions` 直接给的 `currentPrice`。
+   *
+   * ⚠️ **为什么必须存**：
+   * 持仓标的可能**不在行情表里**（新股 / 配售 / 停牌 / 行情源没覆盖）
+   * ⇒ 前端 `findQuote()` 查不到 ⇒ 现价 0 ⇒ 市值/盈亏全 0
+   * ⇒ **用户看到「有持仓行但全是 0」**。
+   *
+   * ⇒ 现价来源优先级：
+   *   ① 实时行情（`useLiveQuote`）② 后端 `currentPrice` ③ 行情表 `findQuote()`
+   */
+  price?: number;
+  /** 后端算好的持仓市值（`marketValue`） */
+  marketValue?: number;
+  /** 后端算好的持仓盈亏（`profit`） */
+  profit?: number;
+  /** 后端算好的持仓盈亏比例（`profitPct`） */
+  profitPct?: number;
+  /** 后端算好的当日盈亏（`dayProfit`） */
+  dayProfit?: number;
+  /** 后端算好的当日盈亏比例（`dayProfitPct`） */
+  dayProfitPct?: number;
+  /** 后端昨收（`prevClose` / 由 `currentPrice` 与 `dayProfit` 反推不了则 undefined） */
+  prev?: number;
 }
 
 /**

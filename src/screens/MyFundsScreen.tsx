@@ -114,8 +114,17 @@ export function MyFundsScreen() {
       HOLDINGS.map((h) => {
         const q = ALL_QUOTES[h.code];
         const rate = holdingRate(h.market, cur);
-        const mv = (q?.p ?? h.cost) * h.qty * rate;
-        const pl = ((q?.p ?? h.cost) - h.cost) * h.qty * rate;
+        /**
+         * ⭐ **2026-11-17** —— 现价三级兜底：行情表 → 后端 `currentPrice` → 成本价。
+         *
+         * ⚠️ 原来 `q?.p ?? h.cost`：行情表没覆盖该标的时**用成本价当现价**
+         * ⇒ 市值 = 成本 × 数量 ⇒ 盈亏恒为 0 ⇒ **用户以为没有盈亏数据**。
+         *
+         * ⇒ 现在优先用后端 `/fund/positions` 给的 `currentPrice`。
+         */
+        const px = q?.p ?? h.price ?? h.cost;
+        const mv = px * h.qty * rate;
+        const pl = (px - h.cost) * h.qty * rate;
         return { h, q, rate, mv, pl };
       }),
     [cur, quotesVersion, fundsVersion],

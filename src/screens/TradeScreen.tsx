@@ -48,7 +48,7 @@ import { fx, fmtMoney, fmtPercent } from '../utils/format';
 import { permOk, permDeniedText } from '../utils/tradePerm';
 import { getMarketSession } from '../utils/marketSession';
 import { useLiveQuote } from '../hooks/useLiveQuotes';
-import { useRemoteOrderBook } from '../hooks/useRemoteData';
+import { useRemoteOrderBook, useRemoteFunds, useFundsVersion } from '../hooks/useRemoteData';
 import { isAuditMode } from '../utils/audit';
 import * as api from '../api';
 import type { ApiOrderCalc, ApiTradeRule } from '../api/types';
@@ -170,6 +170,15 @@ export function TradeScreen() {
   const livePrice = q ? live.p || q.p : 0;
   const flash = useFlash(livePrice);
 
+  /**
+   * ⚠️ **2026-11-17** —— 拉真实持仓（可卖数量来源）。
+   *
+   * 之前本页**不拉 `/fund/positions`** ⇒ `HOLDINGS` 一直空
+   * ⇒ `heldQty` 恒 0 ⇒ **「可卖 0 股」**。
+   */
+  useRemoteFunds();
+  const fundsVersion = useFundsVersion();
+
   /** 原型 `.mask` 遮罩淡入（.25s）与 `.sheet` 滑入（.28s） */
   const maskOpacity = useMaskFade(true, 250);
   const slide = useSheetSlide(true, 280);
@@ -193,7 +202,13 @@ export function TradeScreen() {
   /** 当前标的的合计持股（可卖数量来源） */
   const heldQty = useMemo(
     () => HOLDINGS.filter((h) => h.code === code).reduce((sum, h) => sum + h.qty, 0),
-    [code],
+    /**
+     * ⚠️ **2026-11-17** —— 补 `fundsVersion` 依赖。
+     *
+     * 原先是 `[code]` ⇒ 后端持仓到达后 **memo 不重算**
+     * ⇒ 「可卖 0 股」⇒ 用户**卖不出**已有持仓。
+     */
+    [code, fundsVersion],
   );
 
   /**

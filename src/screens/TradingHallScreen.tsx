@@ -39,7 +39,7 @@ import { useFlash } from '../hooks/useAnimations';
 import { useQuotesVersion, useLiveQuote } from '../hooks/useLiveQuotes';
 import { useAccountGuard } from '../hooks/useAccountGuard';
 import { useTradePermGuard } from '../hooks/useTradePermGuard';
-import { useRemoteMarket } from '../hooks/useRemoteData';
+import { useRemoteMarket, useRemoteFunds, useFundsVersion } from '../hooks/useRemoteData';
 import { Search } from '../icons/generated';
 import type { RootStackParamList } from '../navigation/routes';
 import type { MarketKey } from '../types/market';
@@ -216,6 +216,15 @@ export function TradingHallScreen() {
   /** 原型 `.tdh-c` 的可用资金 = `WAL()[cur]`（`{CNY:20000, HKD:25000, USD:3000}`） */
   const available = WALLET[cur];
 
+  /**
+   * ⚠️ **2026-11-17** —— 拉真实持仓 + 资金版本号。
+   *
+   * 之前本页**完全不拉 `/fund/positions`** ⇒ `HOLDINGS` 一直是空数组
+   * ⇒ 「持股」列恒为 0（用户看到「持仓数量 0」）。
+   */
+  useRemoteFunds();
+  const fundsVersion = useFundsVersion();
+
   /** 持股数量 */
   const heldMap = useMemo(() => {
     const map: Record<string, number> = {};
@@ -223,7 +232,14 @@ export function TradingHallScreen() {
       map[h.code] = (map[h.code] ?? 0) + h.qty;
     });
     return map;
-  }, []);
+    /**
+     * ⚠️ **2026-11-17** —— 补 `fundsVersion` 依赖。
+     *
+     * 原先依赖数组是 `[]` ⇒ `HOLDINGS` 是在后端返回**之后**才被写入的
+     * ⇒ 首次渲染时 `HOLDINGS` 为空 ⇒ `heldMap` 永远是空
+     * ⇒ **「持股」列恒为 0**。
+     */
+  }, [fundsVersion]);
 
   /**
    * ⚠️ **后端接入** —— 标的清单改为**后端真实返回的股票**。

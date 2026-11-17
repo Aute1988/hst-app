@@ -356,6 +356,51 @@ export function applyRemoteWallet(wallets: {
 }
 
 /**
+ * ⭐ **2026-11-17** —— **归一化持仓的 `market` 字段**。
+ *
+ * ## 背景
+ *
+ * `part_user_position.market` 是 `varchar(5)` 自由文本（注释写 CN/HK/US，
+ * 但库里可能有 `cn` 小写 / 空串 / 带空格 / `HKEX` 这类脏值）。
+ *
+ * 前端 `OpenScreen` 按 `market` 分组：
+ * ```ts
+ * const map = { CN: [], HK: [], US: [] };
+ * holdings.forEach((h) => { map[h.mkt].push(h); });  // ← 不在 map 里 = undefined.push = 崩
+ * ```
+ * ⇒ **一个脏 market 值就能让整个资产页渲染中断（持仓分布空白）**。
+ *
+ * ## 归一规则
+ * 1. `CN` / `HK` / `US`（忽略大小写与空白）⇒ 直接用
+ * 2. 含 `hk` / `港` ⇒ `HK`；含 `us` / `美` ⇒ `US`；含 `cn` / `a股` / `sh` / `sz` ⇒ `CN`
+ * 3. 按 `code` 形态推断：`sh/sz/bj` 前缀或 6 位数字 ⇒ `CN`；`hk` 前缀或 5 位数字 ⇒ `HK`；其余字母 ⇒ `US`
+ * 4. 兜底 ⇒ `CN`（**绝不返回非法值**，保证前端不崩）
+ */
+export function normMarket(
+  raw: string | undefined | null,
+  code?: string,
+): 'CN' | 'HK' | 'US' {
+  const s = String(raw ?? '')
+    .trim()
+    .toUpperCase();
+  if (s === 'CN' || s === 'HK' || s === 'US') return s;
+  if (s.includes('HK') || s.includes('港')) return 'HK';
+  if (s.includes('US') || s.includes('美')) return 'US';
+  if (s.includes('CN') || s.includes('A') || s.includes('沪') || s.includes('深')) {
+    return 'CN';
+  }
+  /** 按 code 形态推断 */
+  const c = String(code ?? '')
+    .trim()
+    .toLowerCase();
+  if (/^(sh|sz|bj)\d{6}$/.test(c)) return 'CN';
+  if (/^\d{6}$/.test(c)) return 'CN';
+  if (/^hk\d{4,5}$/.test(c) || /^\d{4,5}$/.test(c)) return 'HK';
+  if (/^[a-z][a-z0-9.\-]{0,9}$/.test(c)) return 'US';
+  return 'CN';
+}
+
+/**
  * ⭐ **v2.8** —— 写入 T+1 交收规则（`GET /fund/settle` 的 `rules`）。
  *
  * 实测：
@@ -381,6 +426,25 @@ export function applySettleRules(
  *
  * ⚠️ 后端持仓**没有成本价**字段（`cost` 为 0）⇒ 用「现价」兜底，
  *    避免盈亏算成 -100%。
+ *
+ * ⭐ **2026-11-17** —— **保留后端算好的现价 / 市值 / 盈亏 / 当日盈亏**。
+ *
+ * ## 背景（真实故障）
+ *
+ * 原实现只把 `code/name/market/qty/cost` 写进 `HOLDINGS`，
+ * **把后端返回的 `currentPrice` / `marketValue` / `profit` / `dayProfit` 全丢了**
+ * ⇒ 页面只能靠 `findQuote(code)` 从 `/market/quotes` 补现价。
+ *
+ * 而持仓标的**可能根本不在行情表里**：
+ * - 新股上市前
+ * - 配售转持仓（用户反馈过的场景）
+ * - 停牌 / 行情源未覆盖
+ *
+ * ⇒ `findQuote()` 返回 `undefined` ⇒ 现价 0 ⇒ 市值 0 / 盈亏 0
+ * ⇒ **用户看到「有持仓行，但数字全是 0」= 持仓不显示**。
+ *
+ * ⇒ 现在把后端给的数值**一起存下来**，前端按优先级取：
+ *   ① 实时行情 → ② 后端 `currentPrice` → ③ 行情表 `findQuote()`
  */
 export function applyRemotePositions(
   positions: {
@@ -389,7 +453,20 @@ export function applyRemotePositions(
     market: 'CN' | 'HK' | 'US';
     qty: number;
     cost: number;
-    price: number;
+    /** 现价（旧字段名） */
+    price?: number;
+    /** 现价（后端 v3.2 字段名） */
+    currentPrice?: number;
+    /** 是否拿到现价 */
+    priced?: boolean;
+    /** 后端算好的市值 / 盈亏 */
+    marketValue?: number;
+    profit?: number;
+    profitPct?: number;
+    dayProfit?: number;
+    dayProfitPct?: number;
+    /** 昨收（部分后端版本给） */
+    prevClose?: number;
     /** ⭐ v2.8：T+1 锁定股数 */
     lockedQty?: number;
     /** ⭐ v2.8：解锁时间（毫秒时间戳） */
@@ -409,13 +486,48 @@ export function applyRemotePositions(
   /** ⭐ v2.8：T+1 锁定信息也要重置 */
   for (const k of Object.keys(HOLDING_LOCKS)) delete HOLDING_LOCKS[k];
   for (const p of positions) {
-    const cost = p.cost || p.price || 0;
+    /**
+     * ⚠️⚠️ **2026-11-17** —— **`market` 必须归一化**（否则整页崩）。
+     *
+     * ## 背景
+     *
+     * `part_user_position.market` 是 `varchar(5)` 自由文本（注释写 CN/HK/US，
+     * 但历史数据里可能有 `cn` 小写 / 空串 / `HK ` 带空格 / `HKEX` 之类）。
+     *
+     * 前端 `OpenScreen` 里：
+     * ```ts
+     * const map = { CN: [], HK: [], US: [] };
+     * holdings.forEach((h) => { map[h.mkt].push(h); });   // ← mkt 不在 map 里 = undefined.push
+     * ```
+     * ⇒ **`map[h.mkt]` 是 `undefined` ⇒ `.push` 抛 TypeError**
+     * ⇒ **整个资产页渲染中断 ⇒ 持仓分布 Tab 空白**（后端明明有数据）。
+     *
+     * ⇒ 现在这里**强制归一**：拿不到合法市场 ⇒ 按 `code` 形态推断，
+     *    再不行 ⇒ 归到 `CN`（保证不崩；数值由后端兜底）。
+     */
+    const market = normMarket(p.market, p.code);
+    /** ⚠️ 现价优先取后端 v3.2 的 `currentPrice`，其次旧字段 `price` */
+    const backendPrice =
+      typeof p.currentPrice === 'number' && p.currentPrice > 0
+        ? p.currentPrice
+        : typeof p.price === 'number' && p.price > 0
+          ? p.price
+          : undefined;
+    const cost = p.cost || backendPrice || 0;
     HOLDINGS.push({
       code: p.code,
       name: p.name,
-      market: p.market,
+      market,
       qty: p.qty,
       cost,
+      /** ⭐ 后端现价（行情表查不到时的兜底） */
+      price: backendPrice,
+      marketValue: p.marketValue,
+      profit: p.profit,
+      profitPct: p.profitPct,
+      dayProfit: p.dayProfit,
+      dayProfitPct: p.dayProfitPct,
+      prev: p.prevClose,
     });
     /** ⭐ v2.8：记录 T+1 锁定信息（有才记） */
     if (p.lockedQty && p.lockedQty > 0) {

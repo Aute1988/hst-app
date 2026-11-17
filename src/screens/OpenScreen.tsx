@@ -105,6 +105,16 @@ interface Holding {
   /** 昨收（后端行情） */
   prev: number;
   /**
+   * ⭐ **2026-11-17** —— 后端算好的数值（行情表没覆盖该标的时兜底）。
+   *
+   * ⚠️ `undefined` = 后端没给 ⇒ 一律走前端自算（行情表有值时）。
+   */
+  marketValue?: number;
+  profit?: number;
+  profitPct?: number;
+  dayProfit?: number;
+  dayProfitPct?: number;
+  /**
    * ⭐ **v2.8** —— T+1 锁定股数（A股当日买入不可卖）。
    */
   lockedQty: number;
@@ -209,7 +219,14 @@ function HoldingRow({ h }: { h: Holding }) {
 
   /** 现价：实时价优先 */
   const price = live.raw?.code ? live.p || h.price : h.price;
-  const mv = price * h.qty;
+  /**
+   * ⭐ **2026-11-17** —— 市值优先用后端算好的 `marketValue`。
+   *
+   * ⚠️ 行情表没覆盖该标的时 `price = 0` ⇒ `price * qty = 0`
+   * ⇒ 用户看到「持仓行在、但市值是 0」⇒ 以为没数据。
+   * ⇒ 现在：无实时行情且后端给了 `marketValue` ⇒ 用后端的。
+   */
+  const mv = price > 0 ? price * h.qty : (h.marketValue ?? 0);
   /**
    * ⚠️ **2026-11-12：当日盈亏由后端行情实时算**
    * （昨收 `prev` 来自 `/market/quotes`）⇒ 不再使用写死的演示盈亏。
@@ -224,7 +241,11 @@ function HoldingRow({ h }: { h: Holding }) {
     : prev
       ? ((price - prev) / prev) * 100
       : 0;
-  const dayPnl = prev ? (price - prev) * h.qty : 0;
+  /**
+   * ⭐ **2026-11-17** —— 当日盈亏：前端能算就算，**算不出用后端的 `dayProfit`**。
+   */
+  const dayPnl =
+    prev > 0 ? (price - prev) * h.qty : (h.dayProfit ?? 0);
   const c = dayPnl >= 0 ? up : down;
 
   return (
@@ -531,12 +552,30 @@ export function OpenScreen() {
    * 持仓（由 `/fund/positions` 写入 `HOLDINGS`）→ 补上行情（`ALL_QUOTES`）。
    *
    * ⚠️ `ALL_QUOTES` 被后端行情**原地覆盖** ⇒ 必须依赖 `quotesVersion` 才会重算。
+   *
+   * ⭐ **2026-11-17** —— **现价三级兜底**（修「持仓有数据但页面全 0」）：
+   *   ① 行情表 `findQuote(code).p`（实时、最准）
+   *   ② 后端 `currentPrice`（`/fund/positions` 直接给，**行情表没覆盖时用这个**）
+   *   ③ 0（都没有 ⇒ 显示 `--`，不是假的 0.00）
+   *
+   * ## 为什么必须有 ②
+   *
+   * 持仓标的**可能不在行情表里**：新股上市前 / 配售转持仓 / 停牌 / 行情源未覆盖。
+   * 此时 `findQuote()` 返回 `undefined` ⇒ 原实现 `price = 0`
+   * ⇒ 市值 0、盈亏 0 ⇒ **用户看到「持仓列表在、但数字全是 0」= 不显示**。
    */
   const holdings: Holding[] = useMemo(() => {
     return HOLDINGS.map((h) => {
       const q = findQuote(h.code);
       const mkt = h.market;
       const lock = HOLDING_LOCKS[h.code];
+      /**
+       * ⭐ **现价三级兜底** —— 行情表 → 后端现价 → 0。
+       *
+       * ⚠️ `h.price` 是后端 `/fund/positions` 给的 `currentPrice`（可能为 `undefined`）。
+       */
+      const price = q?.p ?? h.price ?? 0;
+      const prev = q?.prev ?? q?.p ?? h.prev ?? h.price ?? 0;
       return {
         code: h.code,
         name: q?.name ?? h.name,
@@ -544,8 +583,14 @@ export function OpenScreen() {
         cur: CUR_MKT[mkt],
         qty: h.qty,
         cost: h.cost,
-        price: q?.p ?? 0,
-        prev: q?.prev ?? q?.p ?? 0,
+        price,
+        prev,
+        /** ⭐ 后端算好的数值（行情表缺该标的时兜底显示） */
+        marketValue: h.marketValue,
+        profit: h.profit,
+        profitPct: h.profitPct,
+        dayProfit: h.dayProfit,
+        dayProfitPct: h.dayProfitPct,
         lockedQty: lock?.lockedQty ?? 0,
         unlockDate: lock?.unlockDate ?? null,
       };
@@ -565,9 +610,31 @@ export function OpenScreen() {
     const out = {} as Record<Cur, Balance>;
     for (const c of CURRENCIES) {
       const rows = holdings.filter((h) => h.cur === c);
-      const marketValue = rows.reduce((s, h) => s + h.price * h.qty, 0);
-      const profit = rows.reduce((s, h) => s + (h.price - h.cost) * h.qty, 0);
-      const today = rows.reduce((s, h) => s + (h.price - h.prev) * h.qty, 0);
+      /**
+       * ⭐ **2026-11-17** —— 汇总优先用**后端算好的** `marketValue` / `profit` / `dayProfit`。
+       *
+       * ## 为什么
+       *
+       * 原来全部前端自算：`marketValue = price * qty`。
+       * 但 `price` 来自行情表（`findQuote`）⇒ **行情表没覆盖该标的时 price = 0**
+       * ⇒ 市值 0 ⇒ 汇总也是 0 ⇒ **资产卡整块显示 0 / `--`**。
+       *
+       * 现在口径：
+       * - 前端能自算（有现价）⇒ 用前端算的（能实时跟随行情跳动）
+       * - 前端算不了（无现价）⇒ 用后端给的 `marketValue` / `profit` / `dayProfit`
+       */
+      const marketValue = rows.reduce(
+        (s, h) => s + (h.price > 0 ? h.price * h.qty : (h.marketValue ?? 0)),
+        0,
+      );
+      const profit = rows.reduce(
+        (s, h) => s + (h.price > 0 ? (h.price - h.cost) * h.qty : (h.profit ?? 0)),
+        0,
+      );
+      const today = rows.reduce(
+        (s, h) => s + (h.price > 0 ? (h.price - h.prev) * h.qty : (h.dayProfit ?? 0)),
+        0,
+      );
       const cash = WALLET[c] ?? 0;
       out[c] = {
         total: marketValue + cash,
@@ -647,9 +714,23 @@ export function OpenScreen() {
 
   /** 按市场分组持仓 */
   const grouped = useMemo(() => {
+    /**
+     * ⚠️⚠️ **2026-11-17 加固** —— 不能因为一个脏 `market` 值就崩掉整个资产页。
+     *
+     * 原来：
+     * ```ts
+     * const map = { CN: [], HK: [], US: [] };
+     * holdings.forEach((h) => { map[h.mkt].push(h); });   // ← undefined.push ⇒ TypeError
+     * ```
+     * ⇒ 一个非法 market ⇒ **持仓分布 Tab 整块空白**（后端明明有数据）。
+     *
+     * ⇒ 现在：非法 market 归到 `CN`（与 `normMarket` 同口径），
+     *    并且用可选链兜底，**永不抛异常**。
+     */
     const map: Record<string, Holding[]> = { CN: [], HK: [], US: [] };
     holdings.forEach((h) => {
-      map[h.mkt].push(h);
+      const key = h.mkt === 'HK' || h.mkt === 'US' || h.mkt === 'CN' ? h.mkt : 'CN';
+      (map[key] ?? map.CN).push(h);
     });
     return map;
   }, [holdings]);

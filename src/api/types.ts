@@ -713,7 +713,24 @@ export interface ApiPosition {
   qty: number;
   available: number;
   cost: number;
-  price: number;
+  /**
+   * ⚠️ **现价** —— 后端 v3.2 返回的是 `currentPrice`，
+   *    早期版本返回 `price`（两个都兼容读）。
+   *
+   * ⭐ **前端优先用后端给的现价**（2026-11-17）：
+   *    持仓标的可能**不在行情表里**（新股 / 配售 / 停牌），
+   *    此时前端 `findQuote()` 查不到 ⇒ 现价 0 ⇒ 市值/盈亏全 0
+   *    ⇒ 用户看到「有持仓但什么都不显示」。
+   */
+  price?: number;
+  /** 后端 v3.2 字段名 */
+  currentPrice?: number;
+  /** 后端 v3.2：是否拿到现价（false ⇒ 现价不可信，显示 `--`） */
+  priced?: boolean;
+  /** 后端 v3.2：现价来源（quote=行情 / stored=持仓表落库价） */
+  currentPriceFrom?: string;
+  /** 后端 v3.2：成本来源（position=持仓加权成本 / order_avg=已成交买单均价） */
+  costFrom?: string;
   marketValue: number;
   profit: number;
   profitPct: number;
@@ -741,6 +758,8 @@ export interface ApiPositions {
     profitPct: number;
     /** T+1 锁定股数合计 */
     lockedQty: number;
+    /** ⭐ v3.2：拿不到现价的标的数 */
+    unpriced?: number;
   };
 }
 
