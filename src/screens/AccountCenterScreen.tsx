@@ -38,8 +38,16 @@
  *   - `.form label span { width:96px; color:#333 }` —— 标签色是**固定 #333**，不是 `--t1`
  *   - `.fsh` 为 13px / 600 / `--ink`；`.fbtn` 文字为 14px / 500 / **白色居中**
  */
-import React, { useEffect, useState } from 'react';
-import { View, Text, ScrollView, TextInput, StyleSheet, type TextStyle } from 'react-native';
+import React, { useCallback, useEffect, useState } from 'react';
+import {
+  View,
+  Text,
+  ScrollView,
+  TextInput,
+  StyleSheet,
+  RefreshControl,
+  type TextStyle,
+} from 'react-native';
 import { LinearGradient } from 'expo-linear-gradient';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useNavigation } from '@react-navigation/native';
@@ -175,16 +183,28 @@ export function AccountCenterScreen({ route }: { route?: { params?: { tab?: Tab 
   /** ⚠️ 提交中（防重复提交） */
   const [submitting, setSubmitting] = useState(false);
 
+  /**
+   * ⚠️ 拉取银行卡 / USDT 地址（**挂载时**与**下拉刷新时**共用）。
+   *
+   * ⚠️ **2026-11-15** —— 等 token 就绪再拉。
+   *
+   * `useSessionBootstrap` 异步恢复 token ⇒ 首帧请求可能**不带 token**
+   * ⇒ 后端返 `40100` ⇒ 银行卡 / USDT 地址列表全空。
+   */
+  const loadRemote = useCallback(async () => {
+    await waitForToken();
+    const [c, a] = await Promise.all([
+      api.account.fetchBankCards().catch(() => null),
+      api.account.fetchUsdtAddresses().catch(() => null),
+    ]);
+    setRemoteCards(c?.list ?? []);
+    setRemoteAddrs(a?.list ?? []);
+  }, []);
+
   useEffect(() => {
     if (isAuditMode()) return;
     let alive = true;
     (async () => {
-      /**
-       * ⚠️ **2026-11-15** —— 等 token 就绪再拉。
-       *
-       * `useSessionBootstrap` 异步恢复 token ⇒ 首帧请求可能**不带 token**
-       * ⇒ 后端返 `40100` ⇒ 银行卡 / USDT 地址列表全空。
-       */
       await waitForToken();
       const [c, a] = await Promise.all([
         api.account.fetchBankCards().catch(() => null),
@@ -198,6 +218,32 @@ export function AccountCenterScreen({ route }: { route?: { params?: { tab?: Tab 
       alive = false;
     };
   }, []);
+
+  /**
+   * ⚠️⚠️ **2026-11-19** —— 下拉刷新（**APK 修复**）。
+   *
+   * ## 根因（与 `OpenScreen` / `MyFundsScreen` 同源）
+   *
+   * - 安卓 `SwipeRefreshLayout` 在 `refreshing === true` 时会**吞掉下拉手势**；
+   * - 后端不响应时 promise 永不 resolve ⇒ 刷新圈会**永久转** ⇒ 永远拉不动。
+   *
+   * ## 修复
+   *
+   * - 刷新圈用**本页局部 state**（不绑定任何 hook 的全局 loading）；
+   * - 加 **12s 超时兜底** ⇒ 刷新圈一定会停。
+   */
+  const [pullRefreshing, setPullRefreshing] = useState(false);
+  const handlePullRefresh = useCallback(() => {
+    setPullRefreshing(true);
+    const done = () => setPullRefreshing(false);
+    const timer = setTimeout(done, 12000);
+    Promise.resolve(loadRemote())
+      .catch(() => undefined)
+      .then(() => {
+        clearTimeout(timer);
+        done();
+      });
+  }, [loadRemote]);
 
   /** 后端有数据优先，否则用本地 */
   const cardList = remoteCards.length ? remoteCards : (cards ?? []);
@@ -356,6 +402,21 @@ export function AccountCenterScreen({ route }: { route?: { params?: { tab?: Tab 
         contentContainerStyle={{ paddingBottom: insets.bottom + 20 }}
         showsVerticalScrollIndicator={false}
         keyboardShouldPersistTaps="handled"
+        /**
+         * ⚠️⚠️ **2026-11-19** —— 下拉刷新（**APK 修复**）。
+         *
+         * 之前本页**没有** `RefreshControl` ⇒ 银行卡 / USDT 地址只能杀进程重开才更新。
+         * ⚠️ 且**不能**同时开 `removeClippedSubviews`（安卓会裁掉刷新指示器）。
+         */
+        refreshControl={
+          <RefreshControl
+            refreshing={pullRefreshing}
+            onRefresh={handlePullRefresh}
+            tintColor={colors.t3}
+            colors={[colors.ac]}
+            progressBackgroundColor={colors.card}
+          />
+        }
       >
         <SegRow options={TABS} value={tab} onChange={setTab} />
 

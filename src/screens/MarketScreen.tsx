@@ -548,9 +548,31 @@ export function MarketScreen() {
     return () => clearTimeout(t);
   }, []);
 
+  /**
+   * ⚠️⚠️ **2026-11-19** —— 下拉刷新（**APK 修复**）。
+   *
+   * ## 根因（与 `OpenScreen` / `MyFundsScreen` 同源）
+   *
+   * RN 在 Android 上把 ScrollView 包进 `AndroidSwipeRefreshLayout`
+   * （见 `react-native/Libraries/Components/ScrollView/ScrollView.js` L1938），
+   * 而 `SwipeRefreshLayout` 在 `refreshing === true` 时会**吞掉下拉手势**。
+   *
+   * ⇒ `refreshQuotes()` 若不 resolve（后端不响应），刷新圈会**永久转** ⇒ 永远拉不动。
+   *
+   * ## 修复
+   *
+   * 加 **12s 超时兜底** ⇒ 刷新圈一定会停。
+   */
   const onRefresh = useCallback(() => {
     setRefreshing(true);
-    refreshQuotes().finally(() => setRefreshing(false));
+    const done = () => setRefreshing(false);
+    const timer = setTimeout(done, 12000);
+    Promise.resolve(refreshQuotes())
+      .catch(() => undefined)
+      .then(() => {
+        clearTimeout(timer);
+        done();
+      });
   }, [refreshQuotes]);
 
   /**

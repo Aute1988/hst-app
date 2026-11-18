@@ -26,13 +26,13 @@
  * 2. **现金 = 钱包三币种总额换算**（`walTotal`），不是单一币种余额；
  * 3. 表格用原型 `.tbl` —— 列宽 `1.3fr 1.1fr 1fr 1.1fr`、gap 6px、行 padding 10px 14px。
  */
-import React, { useMemo, useState } from 'react';
+import React, { useCallback, useMemo, useState } from 'react';
 import {
   View,
   Text,
   ScrollView,
   StyleSheet,
-  RefreshControl, Platform } from 'react-native';
+  RefreshControl } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useNavigation } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
@@ -99,7 +99,42 @@ export function MyFundsScreen() {
    * （例如 token 还没恢复 ⇒ 后端返 40100），
    * 用户**只能杀进程重开**才能看到持仓。
    */
-  const { refresh: refreshFunds, loading: fundsLoading } = useRemoteFunds();
+  const { refresh: refreshFunds } = useRemoteFunds();
+
+  /**
+   * ⚠️⚠️ **2026-11-19 修复（APK 下拉刷新拉不动）** —— 刷新圈状态**独立管理**。
+   *
+   * ## 根因（与 `OpenScreen` 完全相同）
+   *
+   * 之前写的是 `refreshing={fundsLoading}`，而 `useRemoteFunds` 的 `loading`
+   * **初始值就是 `true`**、`load()` 里的接口调用**没有超时**：
+   *
+   * - 安卓 `SwipeRefreshLayout` 在 `refreshing === true` 时会**吞掉下拉手势**
+   *   （圈在转，但怎么拉都不触发）；
+   * - `loading` 卡在 `true` 就 ⇒ **永远拉不动**。
+   *
+   * H5 上 `react-native-web` 表现不同 ⇒ 只有 APK 有问题。
+   */
+  const [pullRefreshing, setPullRefreshing] = useState(false);
+
+  /**
+   * ⚠️⚠️ **2026-11-19** —— 下拉刷新处理器（**带 12s 超时兜底**）。
+   *
+   * `refreshFunds()` 走 `api.fund.fetchWallet()` / `fetchPositions()`，
+   * 后端不响应时 promise 永不 resolve ⇒ 刷新圈会永久转。
+   * ⇒ 超时兜底保证刷新圈一定会停。
+   */
+  const handlePullRefresh = useCallback(() => {
+    setPullRefreshing(true);
+    const done = () => setPullRefreshing(false);
+    const timer = setTimeout(done, 12000);
+    Promise.resolve(refreshFunds())
+      .catch(() => undefined)
+      .then(() => {
+        clearTimeout(timer);
+        done();
+      });
+  }, [refreshFunds]);
 
   /**
    * 持仓换算 —— 原型 `asTab` 的 `mv` / `pl`
@@ -290,7 +325,12 @@ export function MyFundsScreen() {
         style={st.scroll}
         contentContainerStyle={{ paddingBottom: insets.bottom + 24 }}
         showsVerticalScrollIndicator={false}
-        removeClippedSubviews={Platform.OS === 'android'}
+        /**
+         * ⚠️⚠️ **2026-11-19 修复（APK 下拉刷新拉不动）** —— 去掉 `removeClippedSubviews`。
+         *
+         * 安卓上 `removeClippedSubviews` 会把滚出视口的子视图**卸载**，
+         * `RefreshControl` 正是挂在 ScrollView 上的子视图 ⇒ 被裁掉 ⇒ 下拉手势失效。
+         */
         /**
          * ⭐ **2026-11-16 P0** —— 下拉刷新。
          *
@@ -299,8 +339,8 @@ export function MyFundsScreen() {
          */
         refreshControl={
           <RefreshControl
-            refreshing={fundsLoading}
-            onRefresh={refreshFunds}
+            refreshing={pullRefreshing}
+            onRefresh={handlePullRefresh}
             tintColor={colors.t3}
             colors={[colors.ac]}
             progressBackgroundColor={colors.card}

@@ -16,7 +16,7 @@ import {
   StyleSheet,
   Animated,
   Pressable,
-  RefreshControl, Platform } from 'react-native';
+  RefreshControl } from 'react-native';
 import Svg, { Path } from 'react-native-svg';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useNavigation } from '@react-navigation/native';
@@ -647,7 +647,60 @@ export function OpenScreen() {
    * 之前没有 `RefreshControl` ⇒ 首次拉取失败（token 还没恢复 ⇒ 40100）
    * 时用户只能杀进程重开才能看到持仓。
    */
-  const { refresh: refreshFunds, loading: fundsLoading } = useRemoteFunds();
+  const { refresh: refreshFunds } = useRemoteFunds();
+  /**
+   * ⚠️⚠️ **2026-11-19 修复（APK 下拉刷新拉不动）** —— 刷新圈状态**独立管理**。
+   *
+   * ## 根因
+   *
+   * 之前写的是 `refreshing={fundsLoading}`，即把 `RefreshControl` 的
+   * `refreshing` 绑定到 `useRemoteFunds` 的**全局 loading**：
+   *
+   * - `useRemoteFunds` 的 `loading` **初始值就是 `true`**；
+   * - 而 `load()` 里的 `fetchWallet` / `fetchPositions` **没有超时**；
+   * - 安卓 `SwipeRefreshLayout` 在 `refreshing === true` 时会
+   *   **吞掉下拉手势**（转圈显示着，但怎么拉都不触发），
+   *   且 `loading` 只要卡在 `true` 就**永远拉不动**。
+   *
+   * H5 上 `react-native-web` 的 RefreshControl 表现不同 ⇒ 只有 APK 有问题。
+   *
+   * ## 修复
+   *
+   * - 刷新圈改为**本页局部 state** `pullRefreshing`；
+   * - 只有用户**主动下拉**时才置 `true`；
+   * - 刷新结束（或超时 12s）必定置 `false` ⇒ 永远不会卡死。
+   */
+  const [pullRefreshing, setPullRefreshing] = useState(false);
+
+  /**
+   * ⚠️⚠️ **2026-11-19** —— 下拉刷新处理器（**带超时兜底**）。
+   *
+   * ## 为什么必须自己管 `pullRefreshing`
+   *
+   * 安卓 `SwipeRefreshLayout` 在 `refreshing === true` 时会吞掉下拉手势。
+   * ⇒ `refreshing` **只能**由本页的 `pullRefreshing` 控制，
+   *   且**必须保证一定会被置回 `false`**。
+   *
+   * `refreshFunds()` / `refreshOrders()` 内部走 `api.fund.fetchWallet()` 等，
+   * **后端不响应时 promise 永不 resolve** ⇒ 若直接 `await`，刷新圈会永久转。
+   *
+   * ⇒ 这里加 12s 超时兜底，保证刷新圈一定会停。
+   */
+  const handlePullRefresh = useCallback(() => {
+    setPullRefreshing(true);
+    const done = () => setPullRefreshing(false);
+    const timer = setTimeout(done, 12000);
+    Promise.all([
+      Promise.resolve(refreshFunds()).catch(() => undefined),
+      Promise.resolve(refreshOrders()).catch(() => undefined),
+    ])
+      .catch(() => undefined)
+      .then(() => {
+        clearTimeout(timer);
+        done();
+      });
+  }, [refreshFunds, refreshOrders]);
+
   /** ⚠️ **资金版本号** —— 资金到位后触发重算 */
   const fundsVersion = useFundsVersion();
   /** ⚠️ **行情版本号** —— 后端真实价到位后触发重算 */
@@ -1178,17 +1231,23 @@ export function OpenScreen() {
           flexGrow: 1,
         }}
         showsVerticalScrollIndicator={false}
-        removeClippedSubviews={Platform.OS === 'android'}
+        /**
+         * ⚠️⚠️ **2026-11-19 修复（APK 下拉刷新拉不动）** —— 去掉 `removeClippedSubviews`。
+         *
+         * 仓库自己的批量脚本注释就写着：
+         *   「**不能影响带 `RefreshControl` 的 ScrollView** —— 裁剪会导致下拉刷新的指示器位置异常」
+         * 但 `OpenScreen` 后来加 `RefreshControl` 时同时开了裁剪 ⇒ 违反了这条规则。
+         *
+         * 安卓上 `removeClippedSubviews` 会把滚出视口的子视图**卸载**，
+         * `RefreshControl` 正是挂在 ScrollView 上的子视图 ⇒ 被裁掉 ⇒ 下拉手势失效。
+         */
         /**
          * ⭐ **2026-11-16 P0** —— 下拉刷新（钱包 / 持仓 / 订单 / 费用）。
          */
         refreshControl={
           <RefreshControl
-            refreshing={fundsLoading}
-            onRefresh={() => {
-              refreshFunds();
-              refreshOrders();
-            }}
+            refreshing={pullRefreshing}
+            onRefresh={handlePullRefresh}
             tintColor={colors.t3}
             colors={[colors.ac]}
             progressBackgroundColor={colors.card}
