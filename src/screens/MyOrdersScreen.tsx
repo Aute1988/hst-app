@@ -29,7 +29,7 @@
  * ⚠️ **`.od-st` 文案**：状态为「已报」或「待审核」时显示「待成交」，其余显示原状态。
  * ⚠️ **撤单按钮 `<i class="mini">` 仅「已报」时显示**（原型只判断 `o.st==='已报'`）。
  */
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { View, Text, ScrollView, StyleSheet, Platform } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useNavigation } from '@react-navigation/native';
@@ -54,39 +54,38 @@ type Nav = NativeStackNavigationProp<RootStackParamList>;
 /**
  * 原型 `odTab` 的分段
  *
- * ⚠️ 用户需求 4：**按照原型加上「待审核」**
- *   原型 `index.html` L1722：
- *   `seg('odSeg',['全部','待成交','已成交','已撤单','待审核'],t,'odTab')`
- *   —— 5 档，含「待审核」。
+ * ⭐⭐ **2026-11-18 用户需求** —— **删除「待审核」分页**。
+ *
+ * 之前有 5 档（含「待审核」），是给「涨停待审」用的。
+ * ⇒ 现在：涨停的票**按正常订单显示**，
+ *    下单后进入**「待成交」**分页（是否买入由后台审核决定，前端不单独列一档）。
  *
  * ⚠️ **2026-11-14 内测反馈 #4** —— 移除「提现订单」分页。
- *   原型 L1722 的 seg 只有 **5 档**（无「提现订单」）⇒ 以原型为准。
- *   ⇒ 提现单在**「资金提取 / 资金记录」**页（`FundOrdersScreen`）查看，
- *     「我的订单」只放**交易订单**。
+ *   提现单在**「资金提取 / 资金记录」**页（`FundOrdersScreen`）查看。
  */
-type Filter = '全部' | '待成交' | '已成交' | '已撤单' | '待审核';
+type Filter = '全部' | '待成交' | '已成交' | '已撤单';
 
 const FILTERS: { label: string; value: Filter }[] = [
   { label: '全部', value: '全部' },
   { label: '待成交', value: '待成交' },
   { label: '已成交', value: '已成交' },
   { label: '已撤单', value: '已撤单' },
-  /** ⚠️ 用户需求 4：按原型补回「待审核」 */
-  { label: '待审核', value: '待审核' },
 ];
 
 /**
- * 原型 `odTab` 的状态映射：`{待成交:'已报',已成交:'已成交',已撤单:'已撤单'}[t]`
- * —— 只有「待成交」映射到内部状态「已报」，其余同名。
+ * 分页 → 内部状态筛选。
  *
- * ⚠️ 用户需求 4：「待审核」映射到内部状态 `reviewing`。
+ * ⚠️ **2026-11-18** —— 「待成交」现在**同时包含** `pending` 与 `reviewing`
+ * （`reviewing` = 后台审核中，涨停单等）。
+ *
+ * ⇒ 用户看到的就是**一个「待成交」分页**，
+ *    里面既有普通挂单，也有等待后台审核的涨停单。
  */
-const FILTER_TO_STATUS: Record<Filter, OrderItem['status'] | undefined> = {
+const FILTER_TO_STATUS: Record<Filter, OrderItem['status'][] | undefined> = {
   全部: undefined,
-  待成交: 'pending',
-  已成交: 'filled',
-  已撤单: 'cancelled',
-  待审核: 'reviewing',
+  待成交: ['pending', 'reviewing'],
+  已成交: ['filled'],
+  已撤单: ['cancelled'],
 };
 
 /** 原型 `.od-st` 的显示文案 */
@@ -128,7 +127,7 @@ export function MyOrdersScreen() {
 
   const list = useMemo(() => {
     const m = FILTER_TO_STATUS[filter];
-    return m ? orders.filter((o) => o.status === m) : orders;
+    return m ? orders.filter((o) => m.includes(o.status)) : orders;
   }, [orders, filter]);
 
   /**
@@ -137,37 +136,17 @@ export function MyOrdersScreen() {
   const { refresh: refreshOrders } = useRemoteOrders();
 
   /**
-   * ⚠️ **后端接入（v2.2）** —— 涨停待审列表（`GET /trade/limit-up/pending`）。
+   * ⚠️ **2026-11-18 用户需求** —— **删除「涨停待审」列表与审核入口**。
    *
-   * 后端实测返回 `{list:[], total:0}`（测试账号无待审涨停委托）。
-   * 仅在「待审核」分页展示。
+   * 之前在「待审核」分页下有一块「涨停待审」（`GET /trade/limit-up/pending`
+   * + `POST /trade/limit-up/audit`），让用户自己「通过 / 拒绝」自己的委托 ——
+   * 这不合理（审核应该由后台做）。
+   *
+   * ⇒ 现在：
+   * - 涨停单**按正常订单**显示，下单后进入**「待成交」**分页；
+   * - 是否真的买入，**由后台审核**决定（后台通过后订单状态变为「已成交」，
+   *   前端刷新即看到）。
    */
-  const [limitUpPending, setLimitUpPending] = useState<api.limitUp.LimitUpPendingItem[]>([]);
-  const loadLimitUp = useCallback(() => {
-    api.limitUp
-      .fetchLimitUpPending(1, 50)
-      .then((r) => setLimitUpPending(r?.list ?? []))
-      .catch(() => {});
-  }, []);
-
-  useEffect(() => {
-    if (filter !== '待审核') return;
-    loadLimitUp();
-  }, [filter, loadLimitUp]);
-
-  /**
-   * ⚠️ **后端接入（v2.2）** —— 涨停板审核（`POST /trade/limit-up/audit`）。
-   */
-  const handleAudit = async (item: api.limitUp.LimitUpPendingItem, action: 'approve' | 'reject') => {
-    try {
-      await api.limitUp.auditLimitUp(item.id, action);
-      showToast(action === 'approve' ? '已通过' : '已拒绝');
-      loadLimitUp();
-    } catch (e) {
-      const msg = e instanceof api.ApiError ? e.message : '审核失败，请稍后重试';
-      showToast(msg);
-    }
-  };
 
   /**
    * ⚠️ **后端接入** —— 取消提现（`POST /fund/withdrawals/{id}/cancel`）。
@@ -298,63 +277,6 @@ export function MyOrdersScreen() {
             })}
           </View>
         )}
-
-        {/* ---------------- ⚠️ v2.2 新增：涨停待审列表 ---------------- */}
-        {filter === '待审核' ? (
-          <View
-            style={[
-              st.fcard,
-              { backgroundColor: colors.card, boxShadow: cardShadowCss(colors.isDark) },
-            ]}
-          >
-            <View style={[st.auditHead, { borderBottomColor: colors.line }]}>
-              <Text style={[st.auditTitle, { color: colors.t1, fontSize: 15 * fontScale }]}>
-                涨停待审
-              </Text>
-              <Text style={{ color: '#98A1B2', fontSize: 12 * fontScale }}>
-                {limitUpPending.length} 笔
-              </Text>
-            </View>
-
-            {limitUpPending.length === 0 ? (
-              <View style={st.auditEmpty}>
-                <Text style={{ color: colors.t3, fontSize: 13.5 * fontScale }}>暂无待审涨停委托</Text>
-              </View>
-            ) : (
-              limitUpPending.map((it, idx) => (
-                <View
-                  key={it.id}
-                  style={[st.frow, { borderTopColor: colors.line }, idx > 0 && { borderTopWidth: 1 }]}
-                >
-                  <View style={st.nm}>
-                    <Text style={[st.nmTitle, { color: colors.t1, fontSize: 14 * fontScale }]}>
-                      {it.name ?? it.code ?? '--'}
-                    </Text>
-                    <Text style={[st.nmSub, { color: '#98A1B2', fontSize: 11 * fontScale }]}>
-                      {it.code ?? ''} · {it.side === 'buy' ? '买入' : '卖出'} · 价 {it.price ?? '--'} ×{' '}
-                      {it.qty ?? 0}
-                    </Text>
-                  </View>
-
-                  <View style={st.auditBtns}>
-                    <ShiftPressable
-                      onPress={() => handleAudit(it, 'approve')}
-                      style={[st.mini, { borderColor: colors.ac, marginRight: 6 }]}
-                    >
-                      <Text style={{ color: colors.ac, fontSize: 11.5 * fontScale }}>通过</Text>
-                    </ShiftPressable>
-                    <ShiftPressable
-                      onPress={() => handleAudit(it, 'reject')}
-                      style={[st.mini, { borderColor: down }]}
-                    >
-                      <Text style={{ color: down, fontSize: 11.5 * fontScale }}>拒绝</Text>
-                    </ShiftPressable>
-                  </View>
-                </View>
-              ))
-            )}
-          </View>
-        ) : null}
       </ScrollView>
     </View>
   );
@@ -432,17 +354,4 @@ const st = StyleSheet.create({
 
   /** `.empty{ text-align:center; padding:44px 0 60px; color:#999; font-size:13.5px }` */
   empty: { alignItems: 'center', paddingTop: 44, paddingBottom: 60 },
-
-  /** ⚠️ **v2.2 新增** —— 涨停待审区块 */
-  auditHead: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    paddingHorizontal: 14,
-    paddingVertical: 12,
-    borderBottomWidth: 1,
-  },
-  auditTitle: { fontWeight: '600' },
-  auditEmpty: { alignItems: 'center', paddingVertical: 24 },
-  auditBtns: { flexDirection: 'row', alignItems: 'center' },
 });

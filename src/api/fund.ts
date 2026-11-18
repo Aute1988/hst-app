@@ -25,6 +25,15 @@ export async function fetchWallet(): Promise<ApiWallet> {
   return {
     ...data,
     wallets: data?.wallets ?? [],
+    /**
+     * ⭐⭐ **2026-11-19** —— **账户总盈亏**（`data.pnl`）。
+     *
+     * ⚠️ 之前这个字段被**整个丢掉**（`fetchWallet` 只透传 `wallets`）
+     *    ⇒ 资产页「总盈亏」只能退回 `positions.summary.profit`（**只有浮动**）。
+     *
+     * 后端实测：`pnl = { floating:1490, realized:358267.91, total:359757.91 }`
+     */
+    pnl: data?.pnl ?? null,
   };
 }
 

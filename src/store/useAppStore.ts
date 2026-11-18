@@ -375,7 +375,16 @@ export interface AppState {
   /** 直接覆盖自选列表（如置顶排序） */
   setWatchlist: (codes: string[]) => void;
   isWatched: (code: string) => boolean;
-  addOrder: (order: Omit<OrderItem, 'id' | 'createdAt' | 'status'>) => OrderItem;
+  /**
+   * ⭐⭐ **2026-11-18** —— 新增一条**后端返回的**订单。
+   *
+   * ⚠️ `id` / `status` / `createdAt` **都来自后端**（`POST /trade/orders` 的响应）
+   *    ⇒ 前端不再自己造 id、不再自己推进状态。
+   *
+   * - `status: 'reviewing'` ⇒ 等待后台审核 ⇒ 前端显示「待成交」；
+   * - 后台审核通过 ⇒ 后端 `status` 变 `filled` ⇒ 推送触发重拉 ⇒ 显示「已成交」。
+   */
+  addOrder: (order: OrderItem) => OrderItem;
   /**
    * ⚠️ **后端接入** —— 直接覆盖订单列表（来自 `GET /trade/orders`）。
    */
@@ -383,8 +392,13 @@ export interface AppState {
   /** 推进订单状态（待审核 → 待成交 → 已成交） */
   advanceOrder: (id: string) => void;
   cancelOrder: (id: string) => void;
-  /** 新增一条提现订单（用户需求 4） */
-  addWithdrawOrder: (order: Omit<WithdrawOrderItem, 'id' | 'createdAt' | 'status'>) => WithdrawOrderItem;
+  /**
+   * ⭐⭐ **2026-11-18** —— 新增一条**后端返回的**提现订单。
+   *
+   * ⚠️ `id` / `status` / `createdAt` **都来自后端**（`POST /fund/withdrawals` 的响应）
+   *    ⇒ 前端不再自己造 id、不再自己假推到「已到账」。
+   */
+  addWithdrawOrder: (order: WithdrawOrderItem) => WithdrawOrderItem;
   /**
    * ⚠️ **后端接入** —— 直接覆盖提现订单列表（来自 `GET /fund/withdrawals`）。
    */
@@ -397,8 +411,13 @@ export interface AppState {
   advanceWithdrawOrder: (id: string) => void;
   /** 取消提现订单 */
   cancelWithdrawOrder: (id: string) => void;
-  /** 新增一条充值订单（用户需求 1） */
-  addDepositOrder: (order: Omit<DepositOrderItem, 'id' | 'createdAt' | 'status'>) => DepositOrderItem;
+  /**
+   * ⭐⭐ **2026-11-18** —— 新增一条**后端返回的**充值订单。
+   *
+   * ⚠️ `id` / `status` / `createdAt` **都来自后端**（`POST /fund/deposits` 的响应）
+   *    ⇒ 前端不再自己造 id、不再自己假推到「已到账」。
+   */
+  addDepositOrder: (order: DepositOrderItem) => DepositOrderItem;
   /** 推进充值订单状态（审核中 → 已到账） */
   advanceDepositOrder: (id: string) => void;
   /** 推送一条消息 */
@@ -545,66 +564,45 @@ export const useAppStore = create<AppState>()(
       setDepositOrders: (orders) => set({ depositOrders: orders }),
       addOrder: (order) => {
         /**
-         * ⚠️ **2026-11-15 用户需求（明确要求，不要反）** ——
-         *   「市价下单交易的话，是**立马交易**。
-         *    委托交易，**挂单之后随机延迟 3~10 秒**后自动提交到市价交易的接口，
-         *    自动完全交易。」
+         * ⭐⭐ **2026-11-18** —— **不再前端假推进订单状态**。
          *
-         * ⇒ `type === 'market'`：下单即 **已成交**（status = 'filled'），不进委托队列。
-         * ⇒ `type === 'limit'`：先进 **待审核**，审核通过后成为**挂单（已报）**，
-         *    再随机 3~10 秒自动按市价撮合并**完全成交**。
+         * ## 原来的问题
+         *
+         * 委托单下单后，前端用两个 `setTimeout` **自己模拟**整个审核 + 撮合流程：
+         *
+         * ```text
+         * status: 'reviewing'
+         *   ↓ 2500ms（前端自己）        → 'pending'
+         *   ↓ 随机 3~10s（前端自己）    → 'filled'
+         * ```
+         *
+         * ⇒ ① **完全不等后台审核** —— 涨停单买完 2.5 秒后前端就当它审核通过；
+         * ⇒ ② 前端自己标「已成交」，**与后台状态脱节**；
+         * ⇒ ③ 造的是**本地 id**（`O${Date.now()}xxx`），不是后端 id
+         *    ⇒ 撤单拿错 id 调后端 ⇒ 撤单失败。
+         *
+         * ## 现在
+         *
+         * **状态一律以后端为准**：
+         * - 后端返回 `status: 'reviewing'`（涨停待审核）⇒ 保持 `reviewing`
+         *   ⇒ 前端显示「待成交」（`MyOrdersScreen` 的 `statusText`）；
+         * - 后台审核通过 ⇒ 后端 `status` 变 `filled`
+         *   ⇒ Socket 推送触发重拉 `GET /trade/orders` ⇒ 显示「已成交」；
+         * - 后台驳回 ⇒ 后端 `status` 变 `cancelled` ⇒ 显示「已撤单」。
+         *
+         * ⚠️ 审核成交**前不会出现在持仓列表** —— 持仓只来自
+         *    `GET /fund/positions`（后端权威），前端从不自己加持仓。
          */
-        const isMarket = order.type === 'market';
         const item: OrderItem = {
           ...order,
-          id: `O${Date.now()}${Math.floor(Math.random() * 1000)}`,
-          /** 市价单 → 直接「已成交」；委托单 → 「待审核」 */
-          status: isMarket ? 'filled' : 'reviewing',
-          createdAt: Date.now(),
+          /** ⚠️ 用后端返回的真实 id（撤单要拿它调后端） */
+          id: order.id,
+          /** ⚠️ 用后端返回的真实状态（`reviewing` = 等待后台审核） */
+          status: order.status,
+          /** ⚠️ 用后端返回的真实创建时间（不用 `Date.now()` 兜底） */
+          createdAt: order.createdAt ?? 0,
         };
         set((s) => ({ orders: [item, ...s.orders] }));
-
-        const sideText = item.side === 'buy' ? '买入' : '卖出';
-
-        /* ---------------- 市价单：立马成交 ---------------- */
-        if (isMarket) {
-          get().pushMessage({
-            cat: 'trade',
-            title: '成交通知',
-            body: `市价${sideText} ${item.name} ${item.qty} @ ${item.price} 已全部成交`,
-          });
-          return item;
-        }
-
-        /* ---------------- 委托单：审核通过 → 挂单 → 随机 3~10 秒后自动成交 ---------------- */
-        setTimeout(() => {
-          const cur = get().orders.find((o) => o.id === item.id);
-          if (!cur || cur.status !== 'reviewing') return;
-          /** 推进为「已报 / 待成交」= 挂单 */
-          get().advanceOrder(item.id);
-          get().pushMessage({
-            cat: 'trade',
-            title: '委托审核通过',
-            body: `${sideText} ${item.name} ${item.qty} @ ${item.price} 已通过风控审核，已报送交易所`,
-          });
-
-          /**
-           * ⚠️ **挂单之后**随机延迟 **3~10 秒**，自动提交到市价撮合并完全成交。
-           * （撤单后不再推进。）
-           */
-          const delay = 3000 + Math.floor(Math.random() * 7000);
-          setTimeout(() => {
-            const c2 = get().orders.find((o) => o.id === item.id);
-            if (!c2 || c2.status !== 'pending') return;
-            get().advanceOrder(item.id);
-            get().pushMessage({
-              cat: 'trade',
-              title: '委托成交通知',
-              body: `${sideText} ${item.name} ${item.qty} @ ${item.price} 已全部成交`,
-            });
-          }, delay);
-        }, 2500);
-
         return item;
       },
 
@@ -613,7 +611,12 @@ export const useAppStore = create<AppState>()(
           orders: s.orders.map((o) => (o.id === id ? { ...o, status: 'cancelled' } : o)),
         })),
 
-      /** 推进订单状态：待审核 → 待成交 → 已成交 */
+      /**
+       * 推进订单状态：待审核 → 待成交 → 已成交
+       *
+       * ⚠️ **2026-11-18** —— **下单流程已不再使用**（前端不再假推进状态）。
+       *    订单状态一律以后端 `GET /trade/orders` 为准。
+       */
       advanceOrder: (id) =>
         set((s) => ({
           orders: s.orders.map((o) => {
@@ -627,33 +630,44 @@ export const useAppStore = create<AppState>()(
       /**
        * 新增提现订单 —— 用户需求 4
        *
-       * 新提交的提现单初始状态为 **待审核**；
-       * 5 秒后自动推进为 **已到账**（演示用，与 `addOrder` 的推进节奏一致）。
+       * ⭐⭐ **2026-11-18** —— **不再前端假到账**。
+       *
+       * ## 原来的问题
+       *
+       * 提交成功后前端用 `setTimeout(5000)` **自己**把提现单从「待审核」
+       * 推到「已到账」，还发一条假的「提现到账」站内信。
+       *
+       * ⇒ ① **完全不等后台审核** —— 用户看到「已到账」，但钱可能还没到；
+       * ⇒ ② 提现是**资金类**操作，显示假状态的风险最高；
+       * ⇒ ③ 造的是**本地 id**（`W${Date.now()}xxx`），不是后端 id
+       *    ⇒ 撤销提现拿错 id 调后端 ⇒ 撤销失败。
+       *
+       * ## 现在
+       *
+       * **状态一律以后端为准**：
+       * - 后端返回 `status: 'reviewing'` ⇒ 保持「待审核」；
+       * - 后台审核通过 ⇒ 后端 `status` 变 `arrived` ⇒ 刷新后显示「已到账」；
+       * - 后台驳回 / 用户撤销 ⇒ 后端 `status` 变 `cancelled` ⇒ 显示「已取消」。
        */
       addWithdrawOrder: (order) => {
         const item: WithdrawOrderItem = {
           ...order,
-          id: `W${Date.now()}${Math.floor(Math.random() * 1000)}`,
-          status: 'reviewing',
-          createdAt: Date.now(),
+          /** ⚠️ 用后端返回的真实 id（撤销要拿它调后端） */
+          id: order.id,
+          /** ⚠️ 用后端返回的真实状态 */
+          status: order.status,
+          createdAt: order.createdAt ?? 0,
         };
         set((s) => ({ withdrawOrders: [item, ...s.withdrawOrders] }));
-
-        setTimeout(() => {
-          const cur = get().withdrawOrders.find((o) => o.id === item.id);
-          if (!cur || cur.status !== 'reviewing') return;
-          get().advanceWithdrawOrder(item.id);
-          get().pushMessage({
-            cat: 'system',
-            title: '提现到账',
-            body: `提现 ${item.amount} ${item.currency} 已到账`,
-          });
-        }, 5000);
-
         return item;
       },
 
-      /** 推进提现订单状态：待审核 → 已到账（并写入到账时间） */
+      /**
+       * 推进提现订单状态：待审核 → 已到账（并写入到账时间）
+       *
+       * ⚠️ **2026-11-18** —— **提交流程已不再使用**（前端不再假推进状态）。
+       *    提现单状态一律以后端 `GET /fund/withdrawals` 为准。
+       */
       advanceWithdrawOrder: (id) =>
         set((s) => ({
           withdrawOrders: s.withdrawOrders.map((o) =>
@@ -676,33 +690,29 @@ export const useAppStore = create<AppState>()(
       /**
        * 新增充值订单 —— 用户需求 1
        *
-       * 新提交的充值单初始状态为 **审核中**；
-       * 5 秒后自动推进为 **已到账**（演示用，与提现单节奏一致）。
+       * ⭐⭐ **2026-11-18** —— **不再前端假到账**（同 `addWithdrawOrder`）。
+       *
+       * 后端返回 `status: 'reviewing'` ⇒ 保持「审核中」；
+       * 后台审核通过 ⇒ 后端 `status` 变 `arrived` ⇒ 刷新后显示「已到账」。
        */
       addDepositOrder: (order) => {
         const item: DepositOrderItem = {
           ...order,
-          id: `D${Date.now()}${Math.floor(Math.random() * 1000)}`,
-          status: 'reviewing',
-          createdAt: Date.now(),
+          /** ⚠️ 用后端返回的真实 id */
+          id: order.id,
+          /** ⚠️ 用后端返回的真实状态 */
+          status: order.status,
+          createdAt: order.createdAt ?? 0,
         };
         set((s) => ({ depositOrders: [item, ...s.depositOrders] }));
-
-        setTimeout(() => {
-          const cur = get().depositOrders.find((o) => o.id === item.id);
-          if (!cur || cur.status !== 'reviewing') return;
-          get().advanceDepositOrder(item.id);
-          get().pushMessage({
-            cat: 'system',
-            title: '充值到账',
-            body: `充值 ${item.amount} ${item.currency} 已到账`,
-          });
-        }, 5000);
-
         return item;
       },
 
-      /** 推进充值订单状态：审核中 → 已到账（并写入到账时间） */
+      /**
+       * 推进充值订单状态：审核中 → 已到账（并写入到账时间）
+       *
+       * ⚠️ **2026-11-18** —— **提交流程已不再使用**（前端不再假推进状态）。
+       */
       advanceDepositOrder: (id) =>
         set((s) => ({
           depositOrders: s.depositOrders.map((o) =>

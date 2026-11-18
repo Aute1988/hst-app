@@ -14,15 +14,17 @@
  * ⚠️ 与「我的订单」页（`MyOrdersScreen`）的**交易订单**不同 ——
  *    这里只展示**出入金**流水，不含股票委托。
  */
-import React, { useEffect, useMemo, useState } from 'react';
-import { View, Text, ScrollView, StyleSheet } from 'react-native';
+import React, { useCallback, useMemo, useState } from 'react';
+import { View, Text, ScrollView, StyleSheet, Alert } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { useNavigation, useRoute } from '@react-navigation/native';
+import { useFocusEffect, useNavigation, useRoute } from '@react-navigation/native';
 import type { RouteProp } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { useTheme } from '../theme/ThemeContext';
 import { cardShadowCss } from '../theme/shadows';
 import { NavBar } from '../components/ui';
+import { ScalePressable } from '../components/press';
+import { useToast } from '../components/toast';
 import type { DepositOrderItem, WithdrawOrderItem } from '../store/useAppStore';import { fmtMoney, toMs } from '../utils/format';
 import { isAuditMode } from '../utils/audit';
 import * as api from '../api';
@@ -103,6 +105,7 @@ export function FundOrdersScreen() {
   const route = useRoute<Rt>();
   const insets = useSafeAreaInsets();
   const { colors, fontScale, down } = useTheme();
+  const { showToast } = useToast();
 
   const kind: FundOrderKind = route.params?.kind ?? 'deposit';
   const isDeposit = kind === 'deposit';
@@ -125,27 +128,35 @@ export function FundOrdersScreen() {
     records: ApiFundRecords['items'];
   }>({ deposits: [], withdrawals: [], records: [] });
 
-  useEffect(() => {
+  /**
+   * ⭐⭐ **2026-11-18** —— 拉取出入金记录（后端为唯一数据源）。
+   *
+   * 提现 / 充值的**审核结果由后台决定**（前端不再假推到「已到账」），
+   * ⇒ 每次进入本页、每次撤销后都要**重新拉一次**，
+   *    才能看到后台的真实状态（待审核 / 已到账 / 已取消）。
+   */
+  const reload = useCallback(async () => {
     if (isAuditMode()) return;
-    let alive = true;
-    const load = async () => {
-      const [dep, wdr, rec] = await Promise.all([
-        api.fund.fetchDeposits({ page: 1, pageSize: 100 }).catch(() => null),
-        api.fund.fetchWithdrawals({ page: 1, pageSize: 100 }).catch(() => null),
-        api.fund.fetchFundRecords({ page: 1, pageSize: 100 }).catch(() => null),
-      ]);
-      if (!alive) return;
-      setRemote({
-        deposits: dep?.list ?? [],
-        withdrawals: wdr?.items ?? [],
-        records: rec?.items ?? [],
-      });
-    };
-    load();
-    return () => {
-      alive = false;
-    };
+    const [dep, wdr, rec] = await Promise.all([
+      api.fund.fetchDeposits({ page: 1, pageSize: 100 }).catch(() => null),
+      api.fund.fetchWithdrawals({ page: 1, pageSize: 100 }).catch(() => null),
+      api.fund.fetchFundRecords({ page: 1, pageSize: 100 }).catch(() => null),
+    ]);
+    setRemote({
+      deposits: dep?.list ?? [],
+      withdrawals: wdr?.items ?? [],
+      records: rec?.items ?? [],
+    });
   }, []);
+
+  /**
+   * ⚠️ 用 `useFocusEffect`（首次聚焦也会触发）⇒ 不需要额外的 `useEffect`。
+   */
+  useFocusEffect(
+    useCallback(() => {
+      void reload();
+    }, [reload]),
+  );
 
   /**
    * ⚠️ 后端 `status` 口径与前端不完全一致 —— 统一映射：
@@ -295,6 +306,50 @@ export function FundOrdersScreen() {
     [statList],
   );
 
+  /**
+   * ⭐⭐ **2026-11-18** —— **撤销提现**（`POST /fund/withdrawals/{id}/cancel`）。
+   *
+   * ## 为什么必须走后端
+   *
+   * 之前 `useAppStore.cancelWithdrawOrder()` **只改本地 store**
+   * ⇒ 后端仍在处理中 ⇒ 用户看到「已取消」，但**钱根本没退回来**
+   *    ⇒ 资金口径直接对不上。
+   *
+   * ⇒ 现在：**先调后端撤销接口**，后端返 `status: 'cancelled'` 才更新 UI；
+   *    失败则提示错误并**重新拉取**列表（以真实状态为准）。
+   *
+   * ⚠️ 后端规则：**仅 `reviewing`（待审核）状态可撤销**。
+   */
+  const [cancellingId, setCancellingId] = useState<string | null>(null);
+
+  const handleCancelWithdraw = (id: string) => {
+    Alert.alert('撤销提现', '确定要撤销这笔提现申请吗？', [
+      { text: '再想想', style: 'cancel' },
+      {
+        text: '确定撤销',
+        style: 'destructive',
+        onPress: () => {
+          void (async () => {
+            setCancellingId(id);
+            try {
+              await api.fund.cancelWithdraw(id);
+              showToast('撤销成功');
+              /** 重新拉取，让状态以后端为准 */
+              reload();
+            } catch (e) {
+              const msg = e instanceof api.ApiError ? e.message : '撤销失败，请稍后重试';
+              showToast(msg);
+              /** 失败也刷新，避免本地与后端状态不一致 */
+              reload();
+            } finally {
+              setCancellingId(null);
+            }
+          })();
+        },
+      },
+    ]);
+  };
+
   return (
     <View style={[st.root, { backgroundColor: colors.bg }]}>
       <View style={{ paddingTop: insets.top, backgroundColor: colors.card }}>
@@ -427,6 +482,39 @@ export function FundOrdersScreen() {
                       {isDep ? '充值是否到账：' : '提现是否到账：'}
                       {statusText(o.status)}
                     </Text>
+
+                    {/**
+                     * ⭐⭐ **2026-11-18** —— **撤销提现**按钮。
+                     *
+                     * ⚠️ **只在「提现订单」页（`kind='withdraw'`）显示** ——
+                     *    「资金记录」页（`kind='all'`）的记录来自 `GET /fund/records`，
+                     *    那是**合并视图**，其 `id` 与 `GET /fund/withdrawals` 的提现单 id
+                     *    **不是同一个** ⇒ 拿它调 `/fund/withdrawals/{id}/cancel` 会撤销错单。
+                     *
+                     * ⚠️ 后端规则：**仅 `reviewing`（待审核）可撤销**。
+                     */}
+                    {isWithdraw && o.status === 'reviewing' ? (
+                      <ScalePressable
+                        onPress={() => handleCancelWithdraw(o.id)}
+                        scale={0.95}
+                        duration={100}
+                        hitSlop={6}
+                        disabled={cancellingId === o.id}
+                        style={[st.cancelBtn, { borderColor: colors.ac }]}
+                        accessibilityRole="button"
+                        accessibilityLabel="撤销提现"
+                      >
+                        <Text
+                          style={{
+                            color: colors.ac,
+                            fontSize: 10.5 * fontScale,
+                            fontWeight: '600',
+                          }}
+                        >
+                          {cancellingId === o.id ? '撤销中…' : '撤销'}
+                        </Text>
+                      </ScalePressable>
+                    ) : null}
                   </View>
                 </View>
               );
@@ -486,6 +574,15 @@ const st = StyleSheet.create({
   frLabel: { marginBottom: 2 },
   frMain: { fontVariant: ['tabular-nums'], letterSpacing: 0.2 },
   odSt: { fontWeight: '600', marginTop: 2 },
+
+  /** ⭐⭐ **2026-11-18** —— 撤销提现按钮（描边小按钮） */
+  cancelBtn: {
+    marginTop: 6,
+    paddingHorizontal: 10,
+    paddingVertical: 3,
+    borderRadius: 10,
+    borderWidth: 1,
+  },
 
   /** `.empty{ text-align:center; padding:44px 0 60px; color:#999; font-size:13.5px }` */
   empty: { alignItems: 'center', paddingTop: 44, paddingBottom: 60 },

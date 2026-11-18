@@ -266,14 +266,24 @@ export function DepositScreen() {
         voucherImageId: up.fileId,
       });
       /**
-       * ⚠️ 用户需求 1：提交充值 → 生成一条**充值订单**（初始「审核中」）。
+       * ⭐⭐ **2026-11-18** —— 写入**后端返回的**充值单。
+       *
+       * ⚠️ `id` / `status` / `createdAt` 都取后端的：
+       * - `id` ⇒ 后端 `POST /fund/deposits` 返回**数字 id**（实测 `id: 31`）
+       *   ⇒ 必须 `String()` 转一下（前端 `DepositOrderItem.id` 是 `string`）；
+       * - `status` ⇒ 后端返 `reviewing`（审核中）⇒ **前端不再假推到「已到账」**；
+       * - `createdAt` ⇒ 记录页按时间排序要用它。
        */
       addDepositOrder({
+        id: String(r?.id ?? ''),
         currency: cur,
         amount: amountNum,
         fee: r?.fee ?? 0,
         method: isUsdt ? 'usdt' : 'bank',
         network: isUsdt ? net : undefined,
+        status: r?.status ?? 'reviewing',
+        createdAt: r?.createdAt ?? 0,
+        arrivedAt: r?.arrivedAt ?? undefined,
       });
       showToast('转入通知已提交，请等待审核');
       navigation.goBack();

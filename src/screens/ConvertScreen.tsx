@@ -26,7 +26,6 @@ import { PrimaryButton } from '../components/hero';
 import { NUM_TEXT_STYLE } from '../theme/tokens';
 import {
   walletAvailable,
-  fxRate,
   type ExchangeCurrency,
 } from '../data/funds';
 import { fmtMoney, toMs } from '../utils/format';
@@ -162,10 +161,30 @@ export function ConvertScreen() {
     };
   }, [from, to, amount]);
 
-  /** 后端实时汇率优先，失败回退静态表 */
-  const rate = remoteRate ?? rateMap[`${from}->${to}`] ?? fxRate(from, to);
+  /**
+   * ⭐⭐ **2026-11-18** —— 汇率**只用后端值**，不再回退占位汇率。
+   *
+   * ## 为什么必须改
+   *
+   * 原来 `remoteRate ?? rateMap[…] ?? fxRate(from, to)` —— 最后那个 `fxRate()`
+   * 用的是**写死的占位汇率**（`USD:7.78 / CNY:1.08 / USDT:7.77`）。
+   *
+   * ⇒ 后端汇率接口挂掉时，页面显示的**兑换比例是假的**
+   *   ⇒ 用户按这个比例填金额、提交兑换 ⇒ **实际到手金额与预期差一大截**
+   *   ⇒ 这是**资金**问题，比显示假资产更严重。
+   *
+   * ## 现在的做法
+   *
+   * 三级来源（`remoteRate` 单笔试算 → `rateMap` 批量表 → `null`）
+   * 全都拿不到 ⇒ `rate = null` ⇒ 页面显示「汇率暂不可用」，
+   * **禁用提交按钮**，不显示任何假比例。
+   */
+  const rate: number | null =
+    remoteRate ?? rateMap[`${from}->${to}`] ?? null;
   const amountNum = Number(amount) || 0;
-  const receive = amountNum * rate;
+  const receive = rate === null ? 0 : amountNum * rate;
+  /** ⚠️ 汇率不可用 ⇒ 不能提交兑换 */
+  const rateUnavailable = rate === null || rate <= 0;
   /** ⚠️ 后端给的是**独立的 USDT 钱包** ⇒ 不能读 `WALLET.USD` */
   const available = walletAvailable(from);
 
@@ -200,6 +219,16 @@ export function ConvertScreen() {
   const doExchange = async () => {
     if (amountNum <= 0) {
       showToast('请输入兑换金额');
+      return;
+    }
+    /**
+     * ⭐⭐ **2026-11-18** —— 汇率不可用 ⇒ **拒绝提交**。
+     *
+     * 之前页面会用**占位汇率**算出「≈ 到手金额」⇒ 用户看到假数字就提交
+     * ⇒ 实际到手与预期差一大截 ⇒ **资金纠纷**。
+     */
+    if (rateUnavailable) {
+      showToast('汇率暂不可用，请稍后重试');
       return;
     }
     setSubmitting(true);
@@ -309,16 +338,22 @@ export function ConvertScreen() {
                   NUM_TEXT_STYLE,
                 ]}
               >
-                ≈ {fmtMoney(receive)} {to}
+                {/**
+                 * ⭐⭐ **2026-11-18** —— 汇率不可用 ⇒ 显示「--」+ 明确提示，
+                 *    不显示用占位汇率算出的**假到手金额**。
+                 */}
+                {rateUnavailable ? `-- ${to}` : `≈ ${fmtMoney(receive)} ${to}`}
               </Text>
               <Text
                 style={[
                   st.exrSub,
-                  { color: '#98A1B2', fontSize: 11 * fontScale },
+                  { color: rateUnavailable ? '#E8A33A' : '#98A1B2', fontSize: 11 * fontScale },
                   NUM_TEXT_STYLE,
                 ]}
               >
-                参考汇率 1 {from} = {rate.toFixed(4)} {to} · 可用 {fmtMoney(available)} {from}
+                {rateUnavailable
+                  ? `汇率暂不可用，请稍后重试 · 可用 ${fmtMoney(available)} ${from}`
+                  : `参考汇率 1 ${from} = ${rate.toFixed(4)} ${to} · 可用 ${fmtMoney(available)} ${from}`}
               </Text>
             </View>
           </FCard>
@@ -331,7 +366,11 @@ export function ConvertScreen() {
           <PrimaryButton
             label={submitting ? '兑换中…' : '确认兑换'}
             onPress={doExchange}
-            disabled={submitting || amountNum <= 0}
+            /**
+             * ⭐⭐ **2026-11-18** —— 汇率不可用 ⇒ **禁用提交**。
+             *    否则用户会按**假比例**提交兑换 ⇒ 到手金额与预期差一大截。
+             */
+            disabled={submitting || amountNum <= 0 || rateUnavailable}
           />
         </ScrollView>
       </View>

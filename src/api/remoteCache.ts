@@ -38,7 +38,10 @@ import {
   SETTLE_RULES,
   HOLDINGS,
   HOLDING_LOCKS,
+  HOLDING_SUMMARY,
+  WALLET_PNL,
   FXR,
+  FX_STATUS,
   bumpFundsVersion,
 } from '../data/funds';
 import {
@@ -50,6 +53,7 @@ import {
 } from '../data/backendUniverse';
 import { setLivePrices, markRemotePricesReady } from '../hooks/useLiveQuotes';
 import type { Quote } from '../types/market';
+import type { ApiWalletPnl } from './types';
 
 /* ------------------------------------------------------------------ *
  * 远程行情覆盖
@@ -298,19 +302,29 @@ export function overriddenCount(): number {
  *    而前端 `WALLET` 只有 3 个币种 ⇒ 原实现 `if (!(cur in WALLET)) continue;`
  *    直接把 USDT 余额**丢弃**（提现 / 兑换页显示 USDT 可用 0）。
  *    ⇒ 现在 USDT 单独存到 `WALLET_USDT`（不混入 USD，避免与真 USD 余额混淆）。
+ *
+ * ⭐⭐ **2026-11-19** —— 同时写入**账户总盈亏**（后端 `data.pnl`）。
+ *
+ * ⚠️ 之前「总盈亏」只取 `positions.summary.profit`
+ *    ⇒ 那只是**浮动盈亏**，**不含卖出已兑现的部分** ⇒ 数字严重偏小。
+ * ⇒ 现在以 `pnl`（浮动 + 已实现）为准，见 `WALLET_PNL` / `walletTotalPnl()`。
  */
-export function applyRemoteWallet(wallets: {
-  currency: string;
-  total: number;
-  available: number;
-  frozen: number;
-  /** ⭐ v2.8：T+1 在途资金（已卖出未交收） */
-  pendingSettle?: number;
-  /** ⭐ v2.8：在途交收时间（毫秒时间戳） */
-  settleAt?: number | null;
-  /** ⭐ v2.8：在途笔数 */
-  settleCount?: number;
-}[]): void {
+export function applyRemoteWallet(
+  wallets: {
+    currency: string;
+    total: number;
+    available: number;
+    frozen: number;
+    /** ⭐ v2.8：T+1 在途资金（已卖出未交收） */
+    pendingSettle?: number;
+    /** ⭐ v2.8：在途交收时间（毫秒时间戳） */
+    settleAt?: number | null;
+    /** ⭐ v2.8：在途笔数 */
+    settleCount?: number;
+  }[],
+  /** ⭐⭐ 2026-11-19：账户总盈亏（后端 `data.pnl`） */
+  pnl?: ApiWalletPnl | null,
+): void {
   /** 先全部归零 —— 后端少返回某个币种时，前端不能残留上一次的旧值 */
   WALLET.CNY = 0;
   WALLET.HKD = 0;
@@ -349,6 +363,53 @@ export function applyRemoteWallet(wallets: {
     /** ⭐ v2.8：在途交收时间 */
     WALLET_SETTLE_AT[cur] = Number.isFinite(w.settleAt) ? (w.settleAt as number) : 0;
   }
+
+  /**
+   * ⭐⭐ **2026-11-19** —— 写入**账户总盈亏**（后端 `data.pnl`）。
+   *
+   * ## 口径
+   *
+   * - `total` = `floating`（浮动）+ `realized`（已实现，已扣手续费）；
+   * - `floatByCcy` → 分币种浮动盈亏；
+   * - `realizedByCcy` / `byCcy` → 分币种已实现盈亏（取 `net`，已扣费）。
+   *
+   * ⚠️ 后端没给 `pnl` ⇒ 全部归零（保持 `trusted:false`），
+   *    前端会退回 `positions.summary` 的浮动盈亏。
+   */
+  WALLET_PNL.floating = numOf(pnl?.floating);
+  WALLET_PNL.realized = numOf(pnl?.realized);
+  WALLET_PNL.total = numOf(pnl?.total);
+  WALLET_PNL.floatingCNY = numOf(pnl?.floatingCNY);
+  WALLET_PNL.realizedCNY = numOf(pnl?.realizedCNY);
+  WALLET_PNL.totalCNY = numOf(pnl?.totalCNY);
+  WALLET_PNL.trusted = pnl?.trusted === true;
+  /** ⚠️ 后端到底有没有给 `pnl` 字段 —— 调用方据此决定是否回退 */
+  WALLET_PNL.hasData = !!pnl;
+
+  /** 分币种浮动盈亏 */
+  WALLET_PNL.floatByCcy = {};
+  for (const [k, v] of Object.entries(pnl?.floatByCcy ?? {})) {
+    WALLET_PNL.floatByCcy[String(k).toUpperCase()] = numOf(v);
+  }
+
+  /**
+   * 分币种已实现盈亏 —— `realizedByCcy` 与 `byCcy` 内容相同，**取并集**。
+   *
+   * ⚠️ 取 `net`（已扣手续费）作为该币种的已实现盈亏。
+   */
+  WALLET_PNL.realizedByCcy = {};
+  WALLET_PNL.grossByCcy = {};
+  const realizedSrc = {
+    ...(pnl?.realizedByCcy ?? {}),
+    ...(pnl?.byCcy ?? {}),
+  };
+  for (const [k, v] of Object.entries(realizedSrc)) {
+    const key = String(k).toUpperCase();
+    if (!v) continue;
+    WALLET_PNL.realizedByCcy[key] = numOf(v.net);
+    WALLET_PNL.grossByCcy[key] = numOf(v.gross);
+  }
+
   /**
    * ⚠️ **资金版本号** —— 通知订阅页面重算（钱包 / 持仓 / 汇率）。
    */
@@ -489,8 +550,13 @@ export function applyRemotePositions(
     profitPct?: number;
     dayProfit?: number;
     dayProfitPct?: number;
+    /** ⭐⭐ 2026-11-18：后端 v3.2 当日盈亏字段名 */
+    todayProfit?: number;
+    todayProfitPct?: number;
     /** 昨收（部分后端版本给） */
     prevClose?: number;
+    /** ⭐⭐ 2026-11-18：后端 v3.2 昨收字段名 */
+    prevPrice?: number;
     /** ⭐ v2.8：T+1 锁定股数 */
     lockedQty?: number;
     /** ⭐ v2.8：解锁时间（毫秒时间戳） */
@@ -498,6 +564,36 @@ export function applyRemotePositions(
     /** ⭐ v2.8：解锁日期（`YYYY-MM-DD`） */
     unlockDate?: string | null;
   }[],
+  /**
+   * ⭐⭐ **2026-11-18** —— 后端算好的**汇总**（`summary`）。
+   *
+   * 口径（用户实测确认）：
+   * - `marketValue` = 持有总市值
+   * - `profit` = 总盈亏
+   * - `profitPct` = 总盈亏率（%）
+   * - `lockedQty` = 总待解锁的持仓（股）
+   * - `unpriced` = 没拿到现价的持仓数（不参与上面的合计）
+   */
+  summary?: {
+    marketValue?: number;
+    profit?: number;
+    profitPct?: number;
+    lockedQty?: number;
+    unpriced?: number;
+    /** ⭐⭐ 2026-11-18：总当日盈亏（后端权威值） */
+    todayProfit?: number;
+    todayProfitCNY?: number;
+    /** ⭐⭐ 2026-11-18：分币种合计 */
+    byCcy?: {
+      currency: string;
+      count: number;
+      marketValue?: number;
+      profit?: number;
+      profitPct?: number;
+      todayProfit?: number;
+      todayProfitCNY?: number;
+    }[];
+  } | null,
 ): void {
   /**
    * ⚠️ **后端返回空数组 ⇒ 清空本地持仓**（2026-11-12）。
@@ -509,6 +605,24 @@ export function applyRemotePositions(
   HOLDINGS.length = 0;
   /** ⭐ v2.8：T+1 锁定信息也要重置 */
   for (const k of Object.keys(HOLDING_LOCKS)) delete HOLDING_LOCKS[k];
+  /**
+   * ⭐⭐ **2026-11-18** —— 写入后端汇总（`summary`）。
+   *
+   * ⚠️ 后端没给 `summary` ⇒ 归零（不保留上一次的旧值，避免串号）。
+   */
+  HOLDING_SUMMARY.marketValue = numOf(summary?.marketValue);
+  HOLDING_SUMMARY.profit = numOf(summary?.profit);
+  HOLDING_SUMMARY.profitPct = numOf(summary?.profitPct);
+  HOLDING_SUMMARY.lockedQty = numOf(summary?.lockedQty);
+  HOLDING_SUMMARY.unpriced = numOf(summary?.unpriced);
+  /**
+   * ⭐⭐ **2026-11-18** —— **总当日盈亏**（后端权威值）。
+   *
+   * 后端实测 `summary.todayProfit` = -760（前端自算会是 -724.46，口径不同）。
+   */
+  HOLDING_SUMMARY.todayProfit = numOf(summary?.todayProfit);
+  /** ⭐⭐ **2026-11-18** —— **分币种合计**（`byCcy`） */
+  HOLDING_SUMMARY.byCcy = (summary?.byCcy ?? []).map((b) => ({ ...b }));
   for (const p of positions) {
     /**
      * ⚠️⚠️ **2026-11-17** —— **`market` 必须归一化**（否则整页崩）。
@@ -547,11 +661,44 @@ export function applyRemotePositions(
       /** ⭐ 后端现价（行情表查不到时的兜底） */
       price: backendPrice,
       marketValue: numOf(p.marketValue),
-      profit: numOf(p.profit),
-      profitPct: numOf(p.profitPct),
-      dayProfit: numOf(p.dayProfit),
-      dayProfitPct: numOf(p.dayProfitPct),
-      prev: p.prevClose === undefined ? undefined : numOf(p.prevClose),
+      /**
+       * ⭐⭐ **2026-11-18** —— 盈亏字段**保留 `undefined`**（不能用 `numOf` 归 0）。
+       *
+       * ## 为什么
+       *
+       * `numOf(undefined)` = `0` ⇒ 「后端没给 `profit`」与「后端给 `profit: 0`」
+       * 变得无法区分 ⇒ 前端没法判断「该用后端值还是自己算」。
+       *
+       * ⇒ 这里：字段**缺失** ⇒ `undefined`（前端自算）；
+       *    字段**存在**（哪怕是 0）⇒ 原值（用后端的）。
+       */
+      profit: p.profit === undefined || p.profit === null ? undefined : numOf(p.profit),
+      profitPct: p.profitPct === undefined || p.profitPct === null ? undefined : numOf(p.profitPct),
+      /**
+       * ⭐⭐ **2026-11-18** —— **当日盈亏读后端 `todayProfit`**（旧版叫 `dayProfit`）。
+       *
+       * 后端 v3.2 实测：`{ "todayProfit": -760, "todayProfitPct": -4.68 }`
+       * ⚠️ 之前只读 `dayProfit` ⇒ 永远是 `undefined` ⇒ 前端自算（口径不一致）。
+       */
+      dayProfit:
+        p.todayProfit !== undefined && p.todayProfit !== null
+          ? numOf(p.todayProfit)
+          : p.dayProfit === undefined || p.dayProfit === null
+            ? undefined
+            : numOf(p.dayProfit),
+      dayProfitPct:
+        p.todayProfitPct !== undefined && p.todayProfitPct !== null
+          ? numOf(p.todayProfitPct)
+          : p.dayProfitPct === undefined || p.dayProfitPct === null
+            ? undefined
+            : numOf(p.dayProfitPct),
+      /** ⚠️ 后端 v3.2 是 `prevPrice`（旧版 `prevClose`） */
+      prev:
+        p.prevPrice !== undefined && p.prevPrice !== null
+          ? numOf(p.prevPrice)
+          : p.prevClose === undefined || p.prevClose === null
+            ? undefined
+            : numOf(p.prevClose),
     });
     /** ⭐ v2.8：记录 T+1 锁定信息（有才记） */
     if (numOf(p.lockedQty) > 0) {
@@ -587,6 +734,7 @@ export function applyRemotePositions(
 export function applyRemoteRates(
   rates: { from: string; to: string; rate: number }[],
 ): void {
+  let applied = false;
   for (const r of rates) {
     if (r.from !== 'CNY' || !r.rate) continue;
     // 1 X = (1 / r.rate) CNY
@@ -594,9 +742,17 @@ export function applyRemoteRates(
     if (r.to === 'HKD') FXR.HKD = v;
     else if (r.to === 'USD') FXR.USD = v;
     else if (r.to === 'USDT') FXR.USDT = v;
+    applied = true;
   }
   /** ⚠️ 本表是 **CNY 基准** ⇒ CNY 自身恒为 1（绝不能写成 `FXR.HKD`） */
   FXR.CNY = 1;
+  /**
+   * ⭐⭐ **2026-11-18** —— 标记汇率**已来自后端**。
+   *
+   * ⚠️ 只有真正拿到后端汇率才置 `true`
+   *    ⇒ 前端不会拿占位汇率当真实汇率去算资产 / 兑换比例。
+   */
+  if (applied) FX_STATUS.fromRemote = true;
   bumpFundsVersion();
 }
 
@@ -649,6 +805,14 @@ export function stopQuotePolling(): void {
 export function clearRemoteFunds(): void {
   HOLDINGS.length = 0;
   for (const k of Object.keys(HOLDING_LOCKS)) delete HOLDING_LOCKS[k];
+  /** ⭐⭐ 2026-11-18：后端汇总也要清（否则 A 用户的合计留给 B 看） */
+  HOLDING_SUMMARY.marketValue = 0;
+  HOLDING_SUMMARY.profit = 0;
+  HOLDING_SUMMARY.profitPct = 0;
+  HOLDING_SUMMARY.lockedQty = 0;
+  HOLDING_SUMMARY.unpriced = 0;
+  HOLDING_SUMMARY.todayProfit = 0;
+  HOLDING_SUMMARY.byCcy = [];
   WALLET.CNY = 0;
   WALLET.HKD = 0;
   WALLET.USD = 0;

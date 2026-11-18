@@ -32,6 +32,7 @@ import { useAppStore, type TradePermStatus } from '../store/useAppStore';
 import { PERM_MKT_NAME, permNeed, type OpenMkt } from '../utils/tradePerm';
 import { isAuditMode } from '../utils/audit';
 import * as api from '../api';
+import { FXR } from '../data/funds';
 import type { MarketKey } from '../types/market';
 import type { RootStackParamList } from '../navigation/routes';
 
@@ -44,10 +45,21 @@ const MKTS: MarketKey[] = ['CN', 'HK', 'US'];
  * 币种 → 人民币汇率 —— 门槛以**累计净入金（折合人民币）**计算。
  *
  * ⚠️ 用户需求（本轮）：门槛币种从「折合港币」改为「**折合人民币**」。
- * 汇率沿用项目 `FXR`（1 HKD = 1.08 CNY ⇒ CNY = HKD / 1.08）口径：
- *   `rate = FXR[cur] / FXR.CNY`
+ *
+ * ⭐⭐ **2026-11-18** —— **删除本页独立写死的 `FXR`**，改用项目统一的
+ *    `src/data/funds.ts` 的 `FXR`（由后端 `GET /fund/fx-rates` 原地覆盖）。
+ *
+ * ## 为什么必须改
+ *
+ * 1. **口径冲突** —— 这一份是 `HKD` 基准（`CNY: 1.08`），
+ *    而项目统一的 `FXR` 是 **CNY 基准**（`CNY` 恒为 1）。
+ *    ⇒ 同一屏里两套汇率口径 ⇒ 算出来的**门槛进度是错的**；
+ * 2. **不更新** —— 后端汇率变了，这一页**永远不变**
+ *    ⇒ 用户看到的「还差多少」与后台实际门槛**对不上**。
+ *
+ * ⇒ 统一用 `FXR`（CNY 基准，1 单位 X = ? CNY）。
+ *    折算人民币：`amountCNY = amount * FXR[cur]`。
  */
-const FXR: Record<string, number> = { HKD: 1, USD: 7.78, CNY: 1.08, USDT: 7.77 };
 
 /**
  * ⚠️ **2026-11-15 用户需求** —— 「入金计数 **USDT 记为 USD**」。
@@ -56,7 +68,8 @@ const FXR: Record<string, number> = { HKD: 1, USD: 7.78, CNY: 1.08, USDT: 7.77 }
  *   一律按 **USD** 的汇率折算（不按 USDT 的独立汇率）。
  */
 function fxOf(cur: string): number {
-  return FXR[cur === 'USDT' ? 'USD' : cur] ?? 1;
+  const key = (cur === 'USDT' ? 'USD' : cur) as 'CNY' | 'HKD' | 'USD' | 'USDT';
+  return FXR[key] ?? 1;
 }
 
 /** 进度条分母（最高门槛 50 万） */

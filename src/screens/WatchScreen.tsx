@@ -38,7 +38,7 @@ import { findQuote } from '../data/quotes';
 import { useAppStore } from '../store/useAppStore';
 import { useToast } from '../components/toast';
 import { useMarketClock } from '../hooks/useLiveQuotes';
-import { marketStatusText } from '../utils/marketSession';
+import { marketStatusText, marketClockText, useTradeTimeVersion } from '../utils/marketSession';
 import { calcChange } from '../utils/format';
 import { useRemoteWatchlist, useRemoteIndices, useRemoteTrends } from '../hooks/useRemoteData';
 import { Palette, Search, Trend, Phone, Gear, 自选空状态 } from '../icons/generated';
@@ -258,10 +258,21 @@ export function WatchScreen() {
    * ⚠️ **2026-11-13**：原型是写死的「交易中 <clock>」，
    *   ⇒ 收盘后仍显示「交易中」（用户反馈的 bug）。
    *   ⇒ 改为按真实交易时段判断（见 `src/utils/marketSession.ts`）。
+   *
+   * ⭐⭐ **2026-11-18** —— 时段来自**后端** `GET /config/trade-time`
+   *   ⇒ 订阅版本号，后端到位后文案自动更新。
+   */
+  const tradeTimeVersion = useTradeTimeVersion();
+  /**
+   * ⭐⭐ **2026-11-19** —— 时钟改用**各市场自己的时区**（后端 `markets[mkt].tz`）。
+   *
+   * 之前用**设备本地时间**（`useMarketClock`）⇒ 海外设备 / 设备时钟被改时，
+   * 「交易中」后面的时钟与状态判定（用后端 `serverTime`）**对不上**。
    */
   const mktStatus = useCallback(
-    (m: MarketKey) => marketStatusText(m, clock),
-    [clock],
+    (m: MarketKey) => marketStatusText(m, marketClockText(m)),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [clock, tradeTimeVersion],
   );
 
   /**

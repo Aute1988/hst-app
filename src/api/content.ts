@@ -23,6 +23,7 @@ import type {
   ApiPlacementMine,
   ApiPlacementMineStatus,
   ApiShortPool,
+  ApiTradeTime,
   ApiAppInfo,
 } from './types';
 
@@ -202,6 +203,42 @@ export function fetchMarginTargets(): Promise<ApiMarginTargets> {
 
 export function fetchShortPool(): Promise<ApiShortPool> {
   return get<ApiShortPool>('/config/short-pool');
+}
+
+/* ------------------------------------------------------------------ *
+ * 8.4.1 交易时段（`GET /config/trade-time`）
+ * ------------------------------------------------------------------ */
+
+/**
+ * ⭐⭐ **2026-11-18** —— **交易时段配置**（`GET /config/trade-time`，无参）。
+ *
+ * ## 响应
+ *
+ * ```json
+ * { "serverTime": 1763424000000, "timezone": "Asia/Shanghai",
+ *   "settle": { "enable": true,
+ *     "CN": { "pos": 1, "fund": 1 }, "HK": { "pos": 0, "fund": 2 },
+ *     "US": { "pos": 0, "fund": 1 } },
+ *   "markets": { "CN": { ... }, "HK": { ... }, "US": { ... } } }
+ * ```
+ *
+ * ## 为什么需要
+ *
+ * 之前 `src/utils/marketSession.ts` 的时段是**前端写死**的
+ * （A股 09:30-11:30 / 13:00-15:00、港股 09:30-12:00 / 13:00-16:00、美股 09:30-16:00）
+ * + **前端自己维护节假日表**（2026/2027 硬编码）⇒
+ * 调休 / 临时休市 / 假期调整都会算错，且跨年后必然失效。
+ *
+ * ⇒ 现在：**以��端为准**（后端给了 `startTs` / `endTs` 绝对时间戳
+ *    + `isTradeDate` + `holidays`），前端只做兜底。
+ */
+export async function fetchTradeTime(): Promise<ApiTradeTime> {
+  const data = await get<ApiTradeTime>('/config/trade-time');
+  return {
+    ...data,
+    settle: data?.settle ?? {},
+    markets: data?.markets ?? {},
+  };
 }
 
 /* ------------------------------------------------------------------ *

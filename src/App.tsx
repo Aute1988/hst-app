@@ -10,6 +10,7 @@ import { ErrorBoundary } from './components/ErrorBoundary';
 import { RootNavigator } from './navigation/RootNavigator';
 import { SplashScreen } from './screens/SplashScreen';
 import { useSessionBootstrap } from './hooks/useSession';
+import { useRemoteTradeTime } from './hooks/useRemoteData';
 import {
   setRemoteQuoteFetcher,
   startRemotePolling,
@@ -21,6 +22,7 @@ import { safeQuotes } from './api/market';
 import { applyRemoteQuotes } from './api/remoteCache';
 import * as pushParser from './api/pushParser';
 import { emitUserMessage } from './api/userMessageBus';
+import { emitOrderChanged } from './api/orderEventBus';
 import {
   getBackendStockCodes,
   subscribeUniverse,
@@ -83,6 +85,17 @@ function SocketGate({ children }: { children: React.ReactNode }) {
       /* 用户定向消息 ⇒ 转发给消息中心（由 MessagesScreen 订阅） */
       if (pushParser.isUserMessagePush(m)) {
         emitUserMessage(pushParser.extractUserMessage(m));
+        /**
+         * ⭐⭐ **2026-11-18** —— 订单状态变化信号。
+         *
+         * 后台审核涨停委托后会有**用户定向消息**推过来
+         * ⇒ 触发重新拉订单 + 重新拉持仓
+         *    （订单变「已成交」；该票才进持仓列表）。
+         *
+         * ⚠️ 推送只当**信号**，权威数据仍来自
+         *    `GET /trade/orders` / `GET /fund/positions`。
+         */
+        emitOrderChanged();
         return;
       }
 
@@ -243,6 +256,25 @@ function SessionGate({ children }: { children: React.ReactNode }) {
 }
 
 /**
+ * ⭐⭐ **2026-11-18** —— **交易时段预热**（`GET /config/trade-time`）。
+ *
+ * ## 为什么需要
+ *
+ * 之前 `src/utils/marketSession.ts` 的交易时段 + 节假日**全是前端写死的**
+ * （含 2026/2027 节假日表）⇒ 调休 / 临时休市必然算错，跨年后直接失效。
+ *
+ * ⇒ 现在启动时拉一次后端时段，写入 `src/api/tradeTimeCache.ts`，
+ *    全站 `getMarketSession()` / `marketStatusText()` 自动改用后端口径。
+ *
+ * ⚠️ **不阻塞首屏**（后台拉取，拉到就生效）；
+ * ⚠️ **失败静默降级**（继续用前端写死的兜底时段）。
+ */
+function TradeTimeGate({ children }: { children: React.ReactNode }) {
+  useRemoteTradeTime();
+  return <>{children}</>;
+}
+
+/**
  * ⚠️ **Android 冷启动白屏修复（2026-11-16）**
  *
  * `index.ts` 已在全局作用域调用 `SplashScreen.preventAutoHideAsync()`，
@@ -351,7 +383,14 @@ export default function App() {
                   <BackendUniverseGate>
                     <LiveQuotesGate>
                       <SocketGate>
-                        <RootNavigator />
+                        {/**
+                         * ⭐⭐ **2026-11-18** —— 交易时段（`GET /config/trade-time`）。
+                         *
+                         * 放在最内层：后台拉取，不阻塞首屏。
+                         */}
+                        <TradeTimeGate>
+                          <RootNavigator />
+                        </TradeTimeGate>
                       </SocketGate>
                     </LiveQuotesGate>
                   </BackendUniverseGate>

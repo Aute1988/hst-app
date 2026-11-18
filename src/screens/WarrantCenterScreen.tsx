@@ -57,12 +57,12 @@ import { SegRow, KeyValueRow, FCard } from '../components/forms';
 import { Sheet, SheetButton } from '../components/sheet';
 import { ScalePressable } from '../components/press';
 import { useToast } from '../components/toast';
-import { TblHead, TblRow, TblText, TblNum, TblBold, TblSub } from '../components/table';
-import { ALL_QUOTES } from '../data/quotes';
+import { TblHead, TblRow, TblText, TblNum, TblSub } from '../components/table';
 import {
   WR_TYPES,
-  WR_UNDERLYINGS,
+  WR_UNDERLYINGS_FALLBACK,
   type WrType,
+  type WrUnderlying,
 } from '../data/features';
 import { fmtPercent } from '../utils/format';
 import { isAuditMode } from '../utils/audit';
@@ -108,7 +108,75 @@ export function WarrantCenterScreen() {
   const [selected, setSelected] = useState<WrRow | null>(null);
   const [qty, setQty] = useState('10000');
 
-  const basePrice = ALL_QUOTES[underlying]?.p ?? 0;
+  /**
+   * ⭐⭐ **2026-11-18** —— **轮证标的列表改为后端动态**。
+   *
+   * ## 数据来源
+   *
+   * `GET /market/quotes?market=HK`（实测可用，返回港股行情表）
+   * ⇒ 后端有哪些港股标的，轮证筛选项就有哪些 ⇒ **永远同步**。
+   *
+   * ## 为什么不用写死清单
+   *
+   * 之前 `WR_UNDERLYINGS` 写死 5 个：
+   * - 后端新增标的 ⇒ 前端看不到；
+   * - 后端删除标的 ⇒ 前端还显示，点了得到**空列表**（用户以为页面坏了）。
+   *
+   * ## 降级
+   *
+   * 后端行情**完全拉不到**（网络失败）⇒ 用 `WR_UNDERLYINGS_FALLBACK`
+   * （只含实测存在的港股代码），避免页面空白。
+   */
+  const [underlyings, setUnderlyings] = useState<WrUnderlying[]>([]);
+  useEffect(() => {
+    if (isAuditMode()) return;
+    let alive = true;
+    api.market
+      .fetchQuotes('HK')
+      .then((qs) => {
+        if (!alive) return;
+        /**
+         * 只保留**非指数**的港股标的（指数 `idx:true` 不是轮证标的）
+         * + 按代码去重。
+         */
+        const seen = new Set<string>();
+        const list2: WrUnderlying[] = [];
+        for (const q of qs) {
+          const code = q.code ?? '';
+          if (!code || seen.has(code)) continue;
+          if (q.idx) continue;
+          seen.add(code);
+          list2.push({ label: q.name || code, code });
+        }
+        setUnderlyings(list2);
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  /** 实际使用的标的清单（后端优先） */
+  const wrUnderlyings = useMemo<WrUnderlying[]>(
+    () => (underlyings.length ? underlyings : WR_UNDERLYINGS_FALLBACK),
+    [underlyings],
+  );
+
+  /**
+   * ⚠️ 当前选中的标的若已不在后端清单里（后端改了标的池）
+   *    ⇒ **实际生效的标的**取清单里的第一个，避免「筛选项对不上」的空页面。
+   *
+   * ⭐⭐ **2026-11-18** —— 用**派生值**代替 `useEffect` + `setState`
+   *    （`react-hooks/set-state-in-effect` 规则：effect 里同步 setState
+   *      会触发级联渲染）。
+   */
+  const effectiveUnderlying = useMemo(() => {
+    if (!wrUnderlyings.length) return underlying;
+    return wrUnderlyings.some((u) => u.code === underlying)
+      ? underlying
+      : wrUnderlyings[0].code;
+  }, [wrUnderlyings, underlying]);
+
   /**
    * ⚠️ **后端接入** —— 轮证列表（`GET /market/warrants`）。
    *
@@ -121,7 +189,7 @@ export function WarrantCenterScreen() {
   useEffect(() => {
     if (isAuditMode()) return;
     let alive = true;
-    api.market.fetchWarrants(TYPE_TO_API[type], underlying).then(
+    api.market.fetchWarrants(TYPE_TO_API[type], effectiveUnderlying).then(
       (r) => {
         if (alive) setRemote(r ?? []);
       },
@@ -130,7 +198,7 @@ export function WarrantCenterScreen() {
     return () => {
       alive = false;
     };
-  }, [type, underlying]);
+  }, [type, effectiveUnderlying]);
 
   /**
    * ⚠️ **纯后端（2026-11-12）** —— 不再回退 `buildWrList()`。
@@ -170,7 +238,7 @@ export function WarrantCenterScreen() {
       >
         <SegRow options={TYPE_OPTIONS} value={type} onChange={setType} />
         <SegRow
-          options={WR_UNDERLYINGS.map((u) => ({ label: u.label, value: u.code }))}
+          options={wrUnderlyings.map((u) => ({ label: u.label, value: u.code }))}
           value={underlying}
           onChange={setUnderlying}
         />

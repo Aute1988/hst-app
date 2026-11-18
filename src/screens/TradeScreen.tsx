@@ -42,14 +42,15 @@ import { useTheme } from '../theme/ThemeContext';
 import { useToast, ToastHost } from '../components/toast';
 import { StockPickerSheet } from '../components/StockPickerSheet';
 import { ALL_QUOTES, MARKET_RULES, findQuote } from '../data/quotes';
-import { HOLDINGS, WALLET } from '../data/funds';
+import { HOLDINGS, WALLET, HOLDING_LOCKS } from '../data/funds';
 import { useAppStore } from '../store/useAppStore';
 import { fx, fmtMoney, fmtPercent } from '../utils/format';
 import { permOk, permDeniedText } from '../utils/tradePerm';
-import { getMarketSession } from '../utils/marketSession';
+import { getMarketSessionByServerTime } from '../utils/marketSession';
 import { useLiveQuote } from '../hooks/useLiveQuotes';
 import { useRemoteOrderBook, useRemoteFunds, useFundsVersion } from '../hooks/useRemoteData';
 import { isAuditMode } from '../utils/audit';
+import { applyRemoteQuotes } from '../api/remoteCache';
 import * as api from '../api';
 import type { ApiOrderCalc, ApiTradeRule } from '../api/types';
 import { useFlash, useMaskFade, useSheetSlide } from '../hooks/useAnimations';
@@ -102,11 +103,23 @@ export function TradeScreen() {
   /**
    * ⚠️ 用 `findQuote()`：行业板块的成分股不在主行情表 `QUOTES` 里
    *   （见 `src/data/sectorStocks.ts`），从个股详情页跳转过来时必须能取到。
+   *
+   * ⚠️⚠️ **2026-11-19 修复** —— `code` **不能**依赖 `findQuote()` 才有值！
+   *
+   * 旧实现：`useState(initial?.code ?? '')` —— 行情表里**还没这只票**时
+   *   `initial` 为 `undefined` ⇒ `code` 恒为 `''`
+   *   ⇒ 面板显示「点击选择股票」、`heldQty` 恒 0 ⇒ **快捷仓位全是 0**。
+   *
+   * ⇒ 现在直接用 `route.params.code`（后端持仓/详情页传的是纯代码），
+   *   行情由下面的 effect **补拉**。
    */
-  const initial = route.params?.code ? findQuote(route.params.code) : undefined;
-  const [mk, setMk] = useState<MarketKey>(initial?.mkt ?? 'CN');
+  const paramCode = route.params?.code ?? '';
+  const initial = paramCode ? findQuote(paramCode) : undefined;
+  const [mk, setMk] = useState<MarketKey>(
+    initial?.mkt ?? ((route.params?.market as MarketKey | undefined) ?? 'CN'),
+  );
   const [side, setSide] = useState<'buy' | 'sell'>(route.params?.side ?? 'buy');
-  const [code, setCode] = useState(initial?.code ?? '');
+  const [code, setCode] = useState(paramCode);
   const [price, setPrice] = useState(initial ? String(initial.p) : '');
   const [qty, setQty] = useState('100');
   const [pickerVisible, setPickerVisible] = useState(false);
@@ -115,6 +128,30 @@ export function TradeScreen() {
   );
   /** ⚠️ **后端接入** —— 下单中 */
   const [submitting, setSubmitting] = useState(false);
+
+  /**
+   * ⚠️ **2026-11-19** —— 补拉当前标的的行情。
+   *
+   * 全市场行情只覆盖前 200 只（后端分页），持仓股（如 `605378`）常常**不在里面**
+   * ⇒ `findQuote(code)` 返回 `undefined` ⇒ 面板没有名称 / 价格。
+   *
+   * ⇒ 打开面板时用 `codes=<code>` **精确补拉一次**（同 `DetailScreen` 的做法）。
+   */
+  useEffect(() => {
+    if (isAuditMode()) return;
+    if (!code) return undefined;
+    let alive = true;
+    api.market.fetchQuotes(undefined, [code]).then(
+      (list) => {
+        if (!alive) return;
+        applyRemoteQuotes(list ?? []);
+      },
+      () => {},
+    );
+    return () => {
+      alive = false;
+    };
+  }, [code]);
 
   const addOrder = useAppStore((s) => s.addOrder);
   const logged = useAppStore((s) => s.user.logged);
@@ -315,28 +352,55 @@ export function TradeScreen() {
   }, [available, tradePrice, lotSize, calc, calcLoaded]);
 
   /**
-   * 最大可卖出（股）
-   * —— 持仓不足 1 手时，按实际持仓全部卖出（零股可一次性卖出）。
-   * ⚠️ **后端接入** —— 后端 `maxSellQty` 优先（同 `maxBuyQty` 的规则）。
+   * 最大可卖出（股）—— **按持仓数量**。
+   *
+   * ⚠️ **2026-11-19 修复** —— 之前直接用后端 `maxSellQty`，
+   *    而后端在 **T+1 锁定** 时返回 **0**
+   *    （实测：`availableQty=0 / maxSellQty=0 / pendingUnlockQty=1000`）
+   *    ⇒ 页面显示「最大可卖出 0 股（持仓）」⇒ 用户明明有 1000 股却卖不出。
+   *
+   * ⇒ 现在口径统一为**持仓数量**（后端有非零值时仍以后端为准）。
    */
   const maxSellQty = useMemo(() => {
-    if (calcLoaded && calc) return Math.max(0, calc.maxSellQty ?? 0);
+    if (calcLoaded && calc && (calc.maxSellQty ?? 0) > 0) return calc.maxSellQty ?? 0;
     const n = toLot(heldQty, lotSize);
     return n === 0 ? heldQty : n;
   }, [heldQty, lotSize, calc, calcLoaded]);
 
   /**
-   * 可卖持仓（**优先用后端 `availableQty`**）。
+   * 卖出基数（快捷仓位 1/4 / 1/3 / 1/2 / 全仓 用）—— **持仓数量**。
    *
-   * ⚠️ 后端 `availableQty` 才是「真的能卖」（T+1、冻结等规则后端最清楚）。
-   * 本地 `HOLDINGS` 只是展示用持仓。
+   * ⚠️ **2026-11-19 修复** —— 之前用后端 `availableQty`：
+   * ```ts
+   * const sellableQty = calc.availableQty;   // ← T+1 锁定时 = 0
+   * const n = toLot(sellableQty * frac, lotSize);  // ⇒ 全部算成 0
+   * ```
+   * ⇒ 用户点 1/4 / 1/3 / 1/2 / 全仓，**数量直接显示 0**（按钮完全没用）。
+   *
+   * ⇒ 现在**按持仓股票数**计算占比（后端可卖为 0 时也能给出数量），
+   *    真正的可卖限制交由**后端下单接口**判定（T+1 / 冻结由后端最清楚）。
    */
-  const sellableQty = useMemo(() => {
-    if (calcLoaded && calc && Number.isFinite(calc.availableQty)) {
-      return calc.availableQty;
-    }
+  const sellBaseQty = useMemo(() => {
+    /** 后端可卖数量（> 0 时更准确） */
+    if (calcLoaded && calc && (calc.availableQty ?? 0) > 0) return calc.availableQty ?? 0;
+    /** 否则用持仓数量 */
     return heldQty;
   }, [calc, calcLoaded, heldQty]);
+
+  /**
+   * T+1 锁定股数（来自 `GET /fund/positions` 的 `lockedQty`）。
+   *
+   * ⚠️ 2026-11-19：快捷仓位改成「按持仓算」后，需要提示用户
+   *   「显示的是持仓，其中一部分今天还不能卖」。
+   */
+  const lockedQty = useMemo(() => {
+    const l = HOLDING_LOCKS[code];
+    return l?.lockedQty ?? 0;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [code, fundsVersion]);
+
+  /** T+1 解锁日期（`YYYY-MM-DD`） */
+  const unlockDate = HOLDING_LOCKS[code]?.unlockDate ?? '';
 
   const ccy = mk === 'CN' ? 'CNY' : mk === 'HK' ? 'HKD' : 'USD';
   const sideColor = side === 'buy' ? up : down;
@@ -388,7 +452,7 @@ export function TradeScreen() {
      *    用户最需要知道的就是「现在不能交易」，
      *    不该被开户状态挡住。
      */
-    const sess = getMarketSession(mk);
+    const sess = getMarketSessionByServerTime(mk);
     if (!sess.open) {
       showToast(
         side === 'buy' ? '非交易时间内，无法买入' : '非交易时间内，无法卖出',
@@ -471,9 +535,18 @@ export function TradeScreen() {
         price: p,
         qty: n,
       });
-      // 后端返回订单 ⇒ 直接写入本地 store
+      /**
+       * ⭐⭐ **2026-11-18** —— 直接写入**后端返回的订单**。
+       *
+       * ⚠️ `id` / `status` / `createdAt` 都取后端的：
+       * - `id` ⇒ 撤单要拿它调 `POST /trade/orders/{id}/cancel`；
+       * - `status` ⇒ 涨停单后端返 `reviewing`（等后台审核）
+       *   ⇒ 前端显示「待成交」，**不再前端自己假推进**；
+       * - `createdAt` ⇒ 「当日订单」按自然日筛选要用它。
+       */
       if (r?.id) {
         addOrder({
+          id: String(r.id),
           code: r.code ?? q.code,
           name: r.name ?? q.name,
           market: (r.market ?? q.mkt) as 'CN' | 'HK' | 'US',
@@ -482,6 +555,15 @@ export function TradeScreen() {
           price: r.price ?? p,
           qty: r.qty ?? n,
           amount: r.amount ?? p * n,
+          status: r.status ?? 'pending',
+          /**
+           * ⚠️ **2026-11-18** —— 不用 `Date.now()` 兜底
+           *（`react-hooks/purity` 规则禁止在 render 路径调不纯函数）。
+           *
+           * ⇒ 后端没给 `createdAt` 时用 `0` ⇒ 「当日订单」按自然日筛选时
+           *    会把它排除（`toMs(0) === 0` ⇒ `ms > 0` 不成立）⇒ 不会被误算进当日。
+           */
+          createdAt: r.createdAt ?? 0,
         });
       }
       /**
@@ -525,11 +607,29 @@ export function TradeScreen() {
       setQty(String(n));
     } else {
       /**
-       * ⚠️ **2026-11-14 P2-3** —— 卖出快捷仓位用**后端 `availableQty`**。
-       *   （本地 `heldQty` 只是展示持仓，不含 T+1 / 冻结限制。）
+       * ⚠️ **2026-11-19 修复** —— 卖出快捷仓位**按持仓数量**计算占比。
+       *
+       * 之前用后端 `availableQty`（T+1 锁定时 = 0）⇒ 1/4 / 1/3 / 1/2 / 全仓
+       * 全部算成 **0** ⇒ 按钮点了没反应。
+       *
+       * 现在：`数量 = floor(持仓 × 占比 ÷ 每手) × 每手`
+       *   - 「全仓」⇒ 全部持仓（不足 1 手时按实际股数）
+       *   - 不足 1 手 ⇒ 至少给 1 手（前提是确有持仓）
        */
-      const n = toLot(sellableQty * frac, lotSize);
-      setQty(String(n === 0 && sellableQty > 0 ? sellableQty : n));
+      const base = sellBaseQty;
+      if (!(base > 0)) {
+        setQty('0');
+        return;
+      }
+      if (frac >= 1) {
+        /** 全仓：全部卖出（零股可一次性卖出） */
+        setQty(String(base));
+        return;
+      }
+      let n = toLot(base * frac, lotSize);
+      /** 不足 1 手 ⇒ 给 1 手 */
+      if (n === 0) n = Math.min(base, lotSize);
+      setQty(String(n));
     }
   };
 
@@ -860,6 +960,22 @@ export function TradeScreen() {
                         : `${maxSellQty.toLocaleString('en-US')} 股（持仓）`}
                     </Text>
                   </View>
+                  {/**
+                   * ⚠️ **2026-11-19** —— 卖出时提示 **T+1 锁定**。
+                   *
+                   * 快捷仓位改成「按持仓算」后，页面上显示 1000 股，
+                   * 但这 1000 股此刻**全部处于 T+1 锁定**（后端 `availableQty=0`）
+                   * ⇒ 不提示的话用户会以为「能卖却卖不掉」。
+                   */}
+                  {side === 'sell' && lockedQty > 0 && (
+                    <View style={s.kvr}>
+                      <Text style={{ color: '#98A1B2', fontSize: 12.5 * fontScale }}>T+1 锁定</Text>
+                      <Text style={{ color: colors.t1, fontSize: 12.5 * fontScale, textAlign: 'right' }}>
+                        {lockedQty.toLocaleString('en-US')} 股
+                        {unlockDate ? ` · ${unlockDate} 解锁` : ''}
+                      </Text>
+                    </View>
+                  )}
                   <View style={s.kvr}>
                     <Text style={{ color: colors.t3, fontSize: 12.5 * fontScale }}>预估金额</Text>
                     <Text style={{ color: colors.t1, fontSize: 12.5 * fontScale, textAlign: 'right' }}>

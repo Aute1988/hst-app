@@ -44,17 +44,18 @@ import { ScalePressable } from '../components/press';
 import {
   HOLDINGS,
   HOLDING_LOCKS,
-  holdingRate,
-  walletTotal,
+  WALLET,
   WALLET_PENDING_SETTLE,
+  WALLET_PNL,
   WALLET_SETTLE_AT,
+  CURRENCY_MARKET,
   settleRuleText,
   type Currency,
 } from '../data/funds';
 import { ALL_QUOTES } from '../data/quotes';
 import { useRemoteFunds, useFundsVersion } from '../hooks/useRemoteData';
 import { useQuotesVersion } from '../hooks/useLiveQuotes';
-import { fmtMoney } from '../utils/format';
+import { fmtMoney, fmtPercent } from '../utils/format';
 import type { RootStackParamList } from '../navigation/routes';
 
 type Nav = NativeStackNavigationProp<RootStackParamList>;
@@ -75,7 +76,16 @@ export function MyFundsScreen() {
   const navigation = useNavigation<Nav>();
   const insets = useSafeAreaInsets();
   const { colors, fontScale, up, down } = useTheme();
-  const [cur, setCur] = useState<Currency>('HKD');
+  /**
+   * ⭐⭐ **2026-11-19** —— 默认 **CNY（A股）**。
+   *
+   * ⚠️ 之前默认 `HKD` ⇒ 用户进来看到的是**空持仓列表**
+   *    （持仓已随市场隔离，HKD 段可能确实没有持仓）
+   *    ⇒ 用户以为「持仓没数据」。
+   *
+   * ⇒ 与「资产」Tab 页（`OpenScreen`，默认 `CNY`）保持一致。
+   */
+  const [cur, setCur] = useState<Currency>('CNY');
 
   /**
    * ⚠️ **后端接入** —— 拉取真实钱包 / 持仓 / 汇率。
@@ -109,11 +119,43 @@ export function MyFundsScreen() {
    */
   const fundsVersion = useFundsVersion();
 
+  /**
+   * ⭐⭐ **2026-11-19 用户需求** —— **持仓随市场隔离**。
+   *
+   * ## 之前的问题
+   *
+   * 原型 `asTab(cur)` 是「**全部持仓**（跨市场）按汇率换算到目标币种」，
+   * ⇒ 切到 HKD 时，**A 股的持仓**也会出现在列表里（还按汇率折算成了 HKD）
+   * ⇒ 用户在「港股」页看到的是 A 股股票，**完全对不上**。
+   *
+   * ## 现在的口径
+   *
+   * 币种 ↔ 市场一一对应：`CNY` = A股、`HKD` = 港股、`USD` = 美股
+   * （见 `CURRENCY_MARKET`）。
+   *
+   * ⇒ **只显示该币种对应市场的持仓**；市值 / 盈亏 **不再跨币种折算**
+   *   （`rate` 恒为 1）⇒ 数字就是后端给的**原币**值。
+   */
+  const curMkt = CURRENCY_MARKET[cur];
+
   const rows = useMemo(
     () =>
-      HOLDINGS.map((h) => {
+      HOLDINGS.filter((h) => h.market === curMkt).map((h) => {
+        /**
+         * ⚠️ `quotesVersion` / `fundsVersion` 只作**重算触发器** ——
+         *    `ALL_QUOTES` / `HOLDINGS` 是被 `applyRemoteQuotes()` /
+         *    `applyRemotePositions()` **原地改写**的（引用不变）⇒ 必须在依赖里。
+         */
+        void quotesVersion;
+        void fundsVersion;
         const q = ALL_QUOTES[h.code];
-        const rate = holdingRate(h.market, cur);
+        /**
+         * ⭐⭐ **2026-11-19** —— **不做跨币种折算**（`rate` 恒为 1）。
+         *
+         * 持仓已按市场隔离 ⇒ 每个币种就是**原币**口径
+         * ⇒ 再乘汇率反而把数字算错。
+         */
+        const rate = 1;
         /**
          * ⭐ **2026-11-17** —— 现价三级兜底：行情表 → 后端 `currentPrice` → 成本价。
          *
@@ -124,15 +166,92 @@ export function MyFundsScreen() {
          */
         const px = q?.p ?? h.price ?? h.cost;
         const mv = px * h.qty * rate;
-        const pl = (px - h.cost) * h.qty * rate;
-        return { h, q, rate, mv, pl };
+        /**
+         * ⭐⭐ **2026-11-18 —— 盈亏用后端 `profit`**
+         *
+         * 后端 `GET /fund/positions` 已算好 `profit` ⇒ 直接用，
+         * 不要前端自算 `(px - h.cost) * h.qty`
+         * （口径不一致 + `cost` 为 0 时算出假巨亏）。
+         *
+         * ⚠️ `profit` 是**原币** ⇒ 持仓已按市场隔离 ⇒ **不用折算**。
+         */
+        const pl = (h.profit ?? (px - h.cost) * h.qty) * rate;
+        /**
+         * ⭐⭐ **2026-11-18 —— 个股盈亏率用后端 `profitPct`**（%）。
+         *
+         * 后端 `GET /fund/positions` 的每条持仓都有 `profitPct`
+         * （例：`"profitPct": 347.53`）⇒ 直接用，不要前端自算。
+         *
+         * ⚠️ `profitPct` 是**百分比**（不是 0~1 的小数）
+         *    ⇒ 渲染时不要再乘 100。
+         */
+        const plPct = h.profitPct;
+        return { h, q, px, rate, mv, pl, plPct };
       }),
-    [cur, quotesVersion, fundsVersion],
+    [curMkt, quotesVersion, fundsVersion],
   );
 
   const mv = rows.reduce((s, r) => s + r.mv, 0);
-  const pl = rows.reduce((s, r) => s + r.pl, 0);
-  const cash = walletTotal(cur);
+  /**
+   * ⭐⭐⭐ **2026-11-19** —— 「持仓盈亏」**直接按后端字段显示**。
+   *
+   * ## 后端口径（`GET /fund/wallet` 的 `data.pnl`）
+   *
+   * ```json
+   * "pnl": { "floating":1490, "realized":358267.91, "total":359757.91,
+   *          "floatByCcy":{ "CNY":1490 },
+   *          "realizedByCcy":{ "CNY":{ "gross":358620, "net":358267.91 } } }
+   * ```
+   *
+   * ## 取值（**直接按字段**）
+   *
+   * - `floatByCcy[币种]` ⇒ 浮动盈亏；
+   * - `realizedByCcy[币种].net` ⇒ 已实现盈亏（已扣手续费）；
+   * - 相加 ⇒ 总盈亏。
+   *
+   * ⚠️ 之前用的是**逐条持仓浮动盈亏求和** ⇒ **漏掉卖出已兑现的部分**。
+   *
+   * ⚠️ **2026-11-19** —— 持仓已按市场隔离 ⇒ 后端 `pnl` 的分币种数据
+   *    就是**原币**口径 ⇒ **不做折算**（`holdingRate` 会把数字算错）。
+   *
+   * ⚠️ 后端**没给** `pnl` ⇒ 回退逐条求和（兼容旧后端）。
+   */
+  const plPnl = useMemo(() => {
+    /**
+     * ⚠️ `fundsVersion` 只作**重算触发器** —— `WALLET_PNL` 是被
+     *    `applyRemoteWallet()` **原地改写**的（引用不变）⇒ 必须在依赖里。
+     */
+    void fundsVersion;
+    if (!WALLET_PNL.hasData) return null;
+    return (
+      (WALLET_PNL.floatByCcy[cur] ?? 0) + (WALLET_PNL.realizedByCcy[cur] ?? 0)
+    );
+  }, [cur, fundsVersion]);
+
+  const pl = plPnl ?? rows.reduce((s, r) => s + r.pl, 0);
+  /**
+   * ⭐⭐ **2026-11-19** —— **现金也随市场隔离**（只取该币种）。
+   *
+   * ⚠️ 之前用 `walletTotal(cur)` = **三币种总额**按汇率换算
+   *    ⇒ 切到 HKD 时，A股 / 美股的现金也被折算进来
+   *    ⇒ 与「持仓只显示该市场」的口径**自相矛盾**。
+   *
+   * ⇒ 现在只取 `WALLET[cur]`（该币种可用余额），与「资产」Tab 页一致。
+   */
+  const cash = WALLET[cur] ?? 0;
+
+  /**
+   * ⭐⭐ **2026-11-19** —— **汇率不再参与本页计算** ⇒ 不再需要 `ratesReady` 门禁。
+   *
+   * ## 为什么
+   *
+   * 之前本页「总资产 / 持仓市值 / 持仓盈亏」都要**跨币种换算**
+   * （`holdingRate` / `walletTotal`）⇒ 后端 `GET /fund/fx-rates` 拿不到时
+   * 显示 `--`（避免显示用占位汇率算出的假数字）。
+   *
+   * 现在**持仓与现金都随市场隔离**（原币口径）⇒ **完全不涉及汇率**
+   * ⇒ 数据到位就直接显示真实数字。
+   */
 
   /**
    * ⭐ **v2.8** —— T+1 在途交收（已卖出但**尚未交收**的资金）。
@@ -195,6 +314,10 @@ export function MyFundsScreen() {
         {/* 原型 `<div class="fhero">` */}
         <HeroCard
           label={`总资产(${cur})`}
+          /**
+           * ⭐⭐ **2026-11-19** —— 持仓与现金**均随市场隔离**（原币口径）
+           * ⇒ 不再涉及汇率 ⇒ 直接显示真实数字。
+           */
           value={fmtMoney(mv + cash)}
           stats={[
             { label: '持仓市值', value: fmtMoney(mv) },
@@ -288,7 +411,7 @@ export function MyFundsScreen() {
         <FCard>
           {/* 原型 `.tbl .tr.th` —— 表头 padding 9px 14px / 11px / #98A1B2 */}
           <View style={st.tblHead}>
-            {['持仓', '市值', '现价/成本', '盈亏'].map((t, i) => (
+            {['持仓', '市值', '现价/成本', '盈亏/盈亏率'].map((t, i) => (
               <Text
                 key={t}
                 numberOfLines={1}
@@ -303,7 +426,7 @@ export function MyFundsScreen() {
             ))}
           </View>
 
-          {rows.map(({ h, q, mv: mvVal, pl: profit }) => (
+          {rows.map(({ h, q, px, mv: mvVal, pl: profit, plPct }) => (
             <ScalePressable
               key={h.code}
               onPress={() => navigation.navigate('Detail', { code: h.code })}
@@ -363,6 +486,9 @@ export function MyFundsScreen() {
                   },
                 ]}
               >
+                {/**
+                 * ⭐⭐ **2026-11-19** —— **原币口径**（持仓已随市场隔离）⇒ 直接显示。
+                 */}
                 {fmtMoney(mvVal)}
               </Text>
 
@@ -372,7 +498,14 @@ export function MyFundsScreen() {
                   numberOfLines={1}
                   style={[st.tblRight, { color: colors.t1, fontSize: 12.5 * fontScale, lineHeight: 19 }]}
                 >
-                  {(q?.p ?? h.cost).toFixed(2)}
+                  {/**
+                   * ⭐ **2026-11-17** —— 用已算好的 `px`（行情表 → 后端现价 → 成本价）。
+                   *
+                   * ⚠️ 原来写的是 `q?.p ?? h.cost` ⇒ 行情表没覆盖该标的时
+                   *    **现价列显示成本价**（如 `688802` 显示 104.66 而不是 468.38）
+                   *    ⇒ 用户以为「没有现价数据」。
+                   */}
+                  {px.toFixed(2)}
                 </Text>
                 <Text
                   numberOfLines={1}
@@ -383,22 +516,47 @@ export function MyFundsScreen() {
               </View>
 
               {/* 第四列：`<b class="u|d">盈亏</b>` —— 700 / 无 letter-spacing */}
-              <Text
-                numberOfLines={1}
-                style={[
-                  st.tblRight,
-                  st.tblNumBold,
-                  {
-                    flex: COLS[3],
-                    color: profit >= 0 ? up : down,
-                    fontSize: 12.5 * fontScale,
-                    lineHeight: 19,
-                  },
-                ]}
-              >
-                {profit >= 0 ? '+' : ''}
-                {fmtMoney(profit)}
-              </Text>
+              <View style={[st.tblRightWrap, { flex: COLS[3] }]}>
+                <Text
+                  numberOfLines={1}
+                  style={[
+                    st.tblRight,
+                    st.tblNumBold,
+                    {
+                      color: profit >= 0 ? up : down,
+                      fontSize: 12.5 * fontScale,
+                      lineHeight: 19,
+                    },
+                  ]}
+                >
+                  {/**
+                   * ⭐⭐ **2026-11-19** —— **原币口径**（持仓已随市场隔离）⇒ 直接显示。
+                   */}
+                  {`${profit >= 0 ? '+' : ''}${fmtMoney(profit)}`}
+                </Text>
+                {/**
+                 * ⭐⭐ **2026-11-18 —— 个股盈亏率**（后端 `profitPct`）。
+                 *
+                 * 后端 `GET /fund/positions` 每条持仓都带 `profitPct`（%）
+                 * ⇒ 直接用；后端没给才前端自算。
+                 */}
+                {plPct !== undefined ? (
+                  <Text
+                    numberOfLines={1}
+                    style={[
+                      st.tblSub,
+                      st.tblRight,
+                      {
+                        color: profit >= 0 ? up : down,
+                        fontSize: 10.5 * fontScale,
+                        lineHeight: 15,
+                      },
+                    ]}
+                  >
+                    {fmtPercent(plPct)}
+                  </Text>
+                ) : null}
+              </View>
             </ScalePressable>
           ))}
         </FCard>

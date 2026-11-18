@@ -127,11 +127,11 @@ export interface HoldingItem {
   profit?: number;
   /** 后端算好的持仓盈亏比例（`profitPct`） */
   profitPct?: number;
-  /** 后端算好的当日盈亏（`dayProfit`） */
+  /** 后端算好的当日盈亏（`todayProfit`，旧版叫 `dayProfit`） */
   dayProfit?: number;
-  /** 后端算好的当日盈亏比例（`dayProfitPct`） */
+  /** 后端算好的当日盈亏比例（`todayProfitPct`，旧版叫 `dayProfitPct`） */
   dayProfitPct?: number;
-  /** 后端昨收（`prevClose` / 由 `currentPrice` 与 `dayProfit` 反推不了则 undefined） */
+  /** 后端昨收（`prevPrice`，旧版叫 `prevClose`） */
   prev?: number;
 }
 
@@ -147,6 +147,150 @@ export interface HoldingItem {
  *    ⇒ 现在默认为 **空数组**（审计模式 `?audit=1` 保留原型基线）。
  */
 export const HOLDINGS: HoldingItem[] = [];
+
+/**
+ * ⭐⭐ **2026-11-18** —— **后端持仓汇总**（`GET /fund/positions` 的 `summary`）。
+ *
+ * ## 字段口径（用户实测确认）
+ *
+ * ```json
+ * { "marketValue": 468380,  // 持有总市值
+ *   "profit": 363720,       // 总盈亏
+ *   "profitPct": 347.53,    // 总盈亏率（%）
+ *   "lockedQty": 1000,      // 总待解锁的持仓（股）
+ *   "unpriced": 0 }         // 没拿到现价的持仓数（不参与上面的合计）
+ * ```
+ *
+ * ## 为什么单独存
+ *
+ * - `summary` 是**后端算好的权威合计**（跨市场、跨币种）
+ *   ⇒ 前端自己 `reduce` 出来的合计可能与之不一致（漏 `unpriced` 的口径差异等）；
+ * - `profitPct` / `lockedQty` / `unpriced` 这三个字段前端**根本没有**，
+ *   ⇒ 必须落缓存才能显示。
+ *
+ * ⚠️ `summary` 是**全局**合计（没有币种/市场拆分）
+ *    ⇒ 只有在「全部持仓同属一个市场」时才能安全地直接用于单个币种/市场的展示。
+ */
+export interface HoldingSummary {
+  /** 持有总市值 */
+  marketValue: number;
+  /** 总盈亏 */
+  profit: number;
+  /** 总盈亏率（%） */
+  profitPct: number;
+  /** 总待解锁股数 */
+  lockedQty: number;
+  /** 没拿到现价的持仓数（不参与合计） */
+  unpriced: number;
+  /**
+   * ⭐⭐ **2026-11-18** —— 后端 `summary.todayProfit`（**总当日盈亏**）。
+   *
+   * 后端实测：`{ "todayProfit": -760, "todayProfitCNY": -760 }`
+   *
+   * ⚠️ 旧版后端字段名是 `dayProfit` ⇒ 两个都兼容读。
+   */
+  todayProfit: number;
+  /**
+   * ⭐⭐ **2026-11-18** —— 后端 `summary.byCcy`（**分币种合计**）。
+   *
+   * 后端实测：
+   * ```json
+   * [{ "currency": "CNY", "count": 1, "marketValue": 15490,
+   *    "profit": 1490, "todayProfit": -760, "todayProfitCNY": -760 }]
+   * ```
+   *
+   * ⇒ 资产页切换币种时，「当日盈亏」直接取**对应币种**的权威值。
+   */
+  byCcy: {
+    currency: string;
+    count: number;
+    marketValue?: number;
+    profit?: number;
+    profitPct?: number;
+    todayProfit?: number;
+    todayProfitCNY?: number;
+  }[];
+}
+
+/** 后端持仓汇总（运行时由 `applyRemotePositions()` 原地覆盖） */
+export const HOLDING_SUMMARY: HoldingSummary = {
+  marketValue: 0,
+  profit: 0,
+  profitPct: 0,
+  lockedQty: 0,
+  unpriced: 0,
+  todayProfit: 0,
+  byCcy: [],
+};
+
+/* ------------------------------------------------------------------ *
+ * ⭐⭐ **2026-11-19** —— 账户总盈亏（`GET /fund/wallet` 的 `data.pnl`）
+ * ------------------------------------------------------------------ */
+
+/**
+ * ⭐⭐ **2026-11-19** —— **账户总盈亏**（后端 `GET /fund/wallet` 的 `data.pnl`）。
+ *
+ * ## 为什么要有这一层
+ *
+ * 之前资产卡片「总盈亏」用的是 `positions.summary.profit`
+ * ⇒ 那只是**持仓浮动盈亏**（floating），**不含卖出已兑现的部分**。
+ *
+ * 后端实测（账号 `3588415149@qq.com`）：
+ * ```json
+ * "pnl": { "floating": 1490, "realized": 358267.91, "total": 359757.91,
+ *          "totalCNY": 359757.91,
+ *          "floatByCcy": { "CNY": 1490 },
+ *          "realizedByCcy": { "CNY": { "gross":358620, "sellFee":352.09,
+ *                                      "net":358267.91, "symbols":2 } } }
+ * ```
+ * ⇒ `1490 + 358267.91 = 359757.91` ⇒ **总盈亏 = 浮动 + 已实现**。
+ *
+ * ⇒ 资产卡片「总盈亏」应显示 `pnl.total`（CNY 口径），
+ *   港股 / 美股切换时按 `floatByCcy` / `realizedByCcy` 取对应币种。
+ */
+export interface WalletPnl {
+  /** 浮动盈亏（持仓未卖出部分） */
+  floating: number;
+  /** 已实现盈亏（卖出兑现部分，已扣手续费） */
+  realized: number;
+  /** 总盈亏 = 浮动 + 已实现 */
+  total: number;
+  /** 浮动盈亏（CNY 折算） */
+  floatingCNY: number;
+  /** 已实现盈亏（CNY 折算） */
+  realizedCNY: number;
+  /** 总盈亏（CNY 折算） */
+  totalCNY: number;
+  /** 分币种浮动盈亏：`{ CNY: 1490 }` */
+  floatByCcy: Record<string, number>;
+  /** 分币种已实现盈亏（**已扣费**的净额） */
+  realizedByCcy: Record<string, number>;
+  /** 分币种已实现盈亏（未扣费总额） */
+  grossByCcy: Record<string, number>;
+  /** 后端说数据是否可信 */
+  trusted: boolean;
+  /** ⭐ 后端**确实给了** `pnl` 字段（没给 ⇒ false） */
+  hasData: boolean;
+}
+
+/**
+ * ⭐⭐ **2026-11-19** —— 后端账户总盈亏（运行时由 `applyRemoteWallet()` 原地覆盖）。
+ *
+ * ⚠️ `total = 0` **不代表**「没有盈亏」—— 后端没给 `pnl` 时保持全 0。
+ */
+export const WALLET_PNL: WalletPnl = {
+  floating: 0,
+  realized: 0,
+  total: 0,
+  floatingCNY: 0,
+  realizedCNY: 0,
+  totalCNY: 0,
+  floatByCcy: {},
+  realizedByCcy: {},
+  grossByCcy: {},
+  trusted: false,
+  hasData: false,
+};
 
 /**
  * 钱包总额（换算到目标币种）—— 原型 `walTotal()`
@@ -384,14 +528,26 @@ export type UsdtNetwork = (typeof USDT_NETWORKS)[number];
  * ⇒ 现在**只认后端** `GET /fund/usdt-deposit-config` 下发的地址。
  */
 
-/** USDT 提现手续费 */
-export const USDT_WITHDRAW_FEE: Record<UsdtNetwork, number> = {
-  TRC20: 1,
-  ERC20: 5,
-};
-
-/** 提现最低金额 */
-export const USDT_WITHDRAW_MIN = 10;
+/**
+ * ⭐⭐ **2026-11-18** —— **已删除前端写死的 USDT 提现手续费 / 最低提现**
+ *    （`USDT_WITHDRAW_FEE` = `{TRC20:1, ERC20:5}` / `USDT_WITHDRAW_MIN` = `10`）。
+ *
+ * ## 为什么删
+ *
+ * 真实手续费由**后端下单时计算并返回**（`POST /fund/withdrawals` 响应里的 `fee`），
+ * 后端可随时调整（改费率 / 活动减免）。
+ *
+ * ⇒ 前端写死 ⇒ 页面显示的数字与**实际扣费不一致**
+ *    ⇒ 提现是**资金操作**，少收多收都是事故。
+ *
+ * ⚠️ 后端**目前没有**独立的「USDT 提现配置」接口
+ *    （接口文档里 `TRC20=1 / ERC20=5` 只是**校验规则说明**，
+ *      `GET /fund/usdt-deposit-config` 是**充值**配置）
+ *    ⇒ 提交前拿不到权威手续费 ⇒ 页面不显示具体数字，
+ *      提交后用后端返回的 `fee` 写入提现单（记录页显示真实值）。
+ *
+ * ⇒ 后端补上提现配置接口后，这里可以再接回来。
+ */
 
 /* ------------------------------------------------------------------ *
  * 汇率（货币兑换，1 单位 from = rate 单位 to）
@@ -400,15 +556,26 @@ export const USDT_WITHDRAW_MIN = 10;
 /**
  * 汇率（货币兑换，1 单位 from = rate 单位 to）
  *
- * ⚠️ **严格照搬原型 `index.html` 的 `FXR`**：
- * ```js
- * const FXR={HKD:1,USD:7.78,CNY:1.08,USDT:7.77};
- * ```
- * 原型换算：`rate(from,to) = FXR[from] / FXR[to]`
- * —— 例如 HKD→USD = 1 / 7.78 = 0.128534…（展示时 `toFixed(4)` = 0.1285）。
+ * ⭐⭐ **2026-11-18** —— **不再无声地用写死汇率算资产**。
  *
- * ❗ 不能直接把比值写死为 0.1285 —— 那会让 10000 HKD 兑成 1285.00，
- *    而原型是 `money(10000 * 1/7.78)` = **1,285.35**。
+ * ## 原来的问题
+ *
+ * `FXR` 写死 `{HKD:1, USD:7.78, CNY:1.08, USDT:7.77}`，
+ * 后端 `GET /fund/fx-rates` 到位时会被覆盖，但**接口失败时**：
+ * - `walletTotal()` 用假汇率算出**假的总资产**（用户看到「我的资产 ¥X」）；
+ * - `holdingRate()` 算出**假的持仓市值**；
+ * - `ConvertScreen` 的兑换预览用假汇率 ⇒ 用户看到的兑换比例是**错的**
+ *   ⇒ 用户按这个比例下单 ⇒ **兑换金额对不上**。
+ *
+ * ## 现在的做法
+ *
+ * 保留一份**参考汇率**（仅用于「后端完全拿不到汇率」时避免除零 / 显示 NaN），
+ * 但用 `hasRemoteRates` 标记**是否来自后端**：
+ * - 来自后端 ⇒ 一切照常；
+ * - **不是**后端 ⇒ 页面显示「汇率暂不可用」，**不显示假数字**。
+ *
+ * ⚠️ 参考汇率取自**原型** `index.html` 的 `FXR`（HKD 基准），
+ *    不是随便编的数；但它**只用于占位**，不参与任何对外展示的计算。
  */
 export const FXR: Record<'CNY' | 'HKD' | 'USD' | 'USDT', number> = {
   HKD: 1,
@@ -416,6 +583,24 @@ export const FXR: Record<'CNY' | 'HKD' | 'USD' | 'USDT', number> = {
   CNY: 1.08,
   USDT: 7.77,
 };
+
+/**
+ * ⭐⭐ **2026-11-18** —— **汇率是否来自后端**。
+ *
+ * ⚠️ `false` ⇒ `FXR` 是**占位值**，任何跨币种换算结果**都不能对外展示**。
+ *    由 `applyRemoteRates()`（`src/api/remoteCache.ts`）在拿到
+ *    `GET /fund/fx-rates` 后置为 `true`。
+ */
+export const FX_STATUS = { fromRemote: false };
+
+/**
+ * 汇率是否已来自后端。
+ *
+ * @returns `true` = `FXR` 是后端实时汇率；`false` = 占位值，不可用于展示。
+ */
+export function hasRemoteRates(): boolean {
+  return FX_STATUS.fromRemote;
+}
 
 /** 原型换算：`FXR[from] / FXR[to]` */
 export function fxRate(from: Currency | 'USDT', to: Currency | 'USDT'): number {
@@ -474,166 +659,44 @@ export interface FeeRecord {
   fees: FeeItem[];
 }
 
-const FEE_CN = {
-  commission: 0.00025,
-  minCommission: 5,
-  stamp: 0.0005,
-  transfer: 0.00001,
-};
-
-const FEE_HK = {
-  commission: 0.0003,
-  minCommission: 3,
-  platform: 15,
-  stamp: 0.001,
-  trading: 0.00565,
-  sfc: 0.0027,
-  frc: 0.00015,
-  settlement: 0.002,
-};
-
-const FEE_US = {
-  commissionPerShare: 0.0049,
-  minCommission: 0.99,
-  platformPerShare: 0.005,
-  exchangePerShare: 0.0003,
-  sec: 0.0000278,
-  taf: 0.000166,
-};
-
-/** 计算 A股费用 */
-export function calcCnFees(amount: number, side: 'buy' | 'sell'): FeeItem[] {
-  const commission = Math.max(amount * FEE_CN.commission, FEE_CN.minCommission);
-  const transfer = amount * FEE_CN.transfer;
-  const items: FeeItem[] = [
-    { name: '佣金', amount: commission },
-    { name: '过户费', amount: transfer },
-    { name: '经手费', amount: amount * 0.0000342 },
-  ];
-  if (side === 'sell') items.push({ name: '印花税', amount: amount * FEE_CN.stamp });
-  return items;
-}
-
-/** 计算港股费用 */
-export function calcHkFees(amount: number): FeeItem[] {
-  const commission = Math.max(amount * FEE_HK.commission, FEE_HK.minCommission);
-  return [
-    { name: '佣金', amount: commission },
-    { name: '平台使用费', amount: FEE_HK.platform },
-    { name: '印花税', amount: amount * FEE_HK.stamp },
-    { name: '交易费', amount: amount * FEE_HK.trading },
-    { name: '证监会征费', amount: amount * FEE_HK.sfc },
-    { name: '会财局征费', amount: amount * FEE_HK.frc },
-    { name: '结算费', amount: amount * FEE_HK.settlement },
-  ];
-}
-
-/** 计算美股费用 */
-export function calcUsFees(qty: number, side: 'buy' | 'sell'): FeeItem[] {
-  const items: FeeItem[] = [
-    { name: '佣金', amount: Math.max(qty * FEE_US.commissionPerShare, FEE_US.minCommission) },
-    { name: '平台费', amount: qty * FEE_US.platformPerShare },
-    { name: '交收费', amount: qty * FEE_US.exchangePerShare },
-  ];
-  if (side === 'sell') {
-    items.push({ name: 'SEC 费', amount: qty * FEE_US.sec });
-    items.push({ name: 'TAF 费', amount: qty * FEE_US.taf });
-  }
-  return items;
-}
-
-/** 演示费率说明（页面底部提示） */
 /**
- * 费用说明脚注
+ * ⭐⭐ **2026-11-18** —— **已删除前端费率计算**（`calcFees` / `calcCnFees` /
+ *    `calcHkFees` / `calcUsFees` / `FEE_CN` / `FEE_HK` / `FEE_US` / `FeeCalcResult`）。
  *
- * ⚠️ **必须带「（演示）」前缀** —— 原型 `index.html` L2098 / `65_费用明细.html` L14
- *    的 `.fnote` 原文为「**收费标准（演示）**：A股 佣金 0.025%…」。
- *    漏掉「（演示）」会被原型对比审计判为**文案不一致**（缺 1 / 多 1）。
+ * ## 为什么删
+ *
+ * 这些函数按**前端写死的费率**逐项算佣金 / 印花税 / 过户费 / SEC 费…
+ *
+ * ## 危害
+ *
+ * 1. **费率会变** —— 后端 `GET /config/fee-rates` 是权威来源（实测已返回真实费率），
+ *    前端这份**写死值不会更新** ⇒ 前端算出来的费用与后端实际扣费**对不上**；
+ * 2. **本身就是死代码** —— 费用明细页早已改用后端
+ *    `GET /fund/fees`（`src/api/trade.ts` 的 `fetchFees`），
+ *    这套函数**没有任何调用方**；
+ * 3. **误导后续维护** —— 留着会让下一个人以为前端应该用它算费用。
+ *
+ * ⇒ 删除。费用一律以后端 `GET /fund/fees` + `GET /config/fee-rates` 为准。
  */
-export const FEE_RATE_NOTE =
-  '收费标准（演示）：A股 佣金 0.025%（最低 5 元）、印花税 0.05%（仅卖出）、过户费 0.001%；' +
-  '港股 佣金 0.03%（最低 3 港元）、平台费 15 港元/笔、印花税 0.1%、交易费、证监会征费、结算费；' +
-  '美股 佣金 0.0049 美元/股（最低 0.99）、平台费 0.005 美元/股、交收费，卖出另收 SEC 费与 TAF';
 
 /* ------------------------------------------------------------------ *
- * 原型精确费率计算 —— 对应 `index.html` 的 `feeCalc`
- * ------------------------------------------------------------------ */
-
-/** 原型 `r2` —— 四舍五入到 2 位 */
-const r2 = (v: number) => Math.round(v * 100) / 100;
-
-/** 原型 `cap(v, lo, hi)` —— 上下限钳制 */
-const cap = (v: number, lo?: number, hi?: number) =>
-  Math.min(hi ?? 1e18, Math.max(lo ?? 0, v));
-
-export interface FeeCalcResult {
-  /** 逐项费用 */
-  items: FeeItem[];
-  /** 合计 */
-  total: number;
-  /** 成交额 */
-  amt: number;
-  /** 结算币种 */
-  cur: Currency;
-}
+ * 费率说明脚注（后端 `GET /config/fee-rates` 的 `note`）
+ * ------------------------------------------------------------------ *
 
 /**
- * 原型 `feeCalc(mkt, side, p, n)` —— **逐项先四舍五入，再累加**。
+ * 费用说明脚注（**后端不可用时的降级值**）
  *
- * ```js
- * function feeCalc(mkt,side,p,n){
- *   const amt=p*n, sell=/卖|还券/.test(side), I=[];
- *   if(mkt==='CN'){I.push(['佣金',cap(amt*.00025,5)]);if(sell)I.push(['印花税',amt*.0005]);
- *                  I.push(['过户费',amt*.00001]);I.push(['经手费',amt*.0000341])}
- *   else if(mkt==='HK'){I.push(['佣金',cap(amt*.0003,3)]);I.push(['平台使用费',15]);
- *                  I.push(['印花税',Math.ceil(amt*.001)]);I.push(['交易费',cap(amt*.0000565,.01)]);
- *                  I.push(['证监会征费',cap(amt*.000027,.01)]);I.push(['会财局征费',amt*.0000015]);
- *                  I.push(['结算费',cap(amt*.00002,2,100)])}
- *   else{I.push(['佣金',cap(n*.0049,.99,amt*.005)]);I.push(['平台费',cap(n*.005,1,amt*.005)]);
- *        I.push(['交收费',n*.003]);
- *        if(sell){I.push(['证监会费(SEC)',cap(amt*.0000278,.01)]);I.push(['交易活动费(TAF)',cap(n*.000166,.01,8.3)])}}
- *   const items=I.map(([k,v])=>[k,r2(v)]);
- *   return{items,total:r2(items.reduce((a,x)=>a+x[1],0)),amt,cur:MK_CUR[mkt]}}
- * ```
+ * ⚠️ **2026-11-18 上线前清理** —— 原文是「**收费标准（演示）**：A股 佣金 0.025%…」
+ *    （照搬原型 `index.html` L2098 的 `.fnote`）。
+ *    ⇒ 线上版**不能带「（演示）」** ⇒ 改成正式口径「收费标准：…」。
+ *
+ * ⚠️ **本值只是「后端不可用」的降级值** —— `FeeDetailScreen`
+ *    优先用 `GET /config/fee-rates` 的 `note`（实测与后端逐字一致）。
  */
-export function calcFees(
-  mkt: MarketKey,
-  side: string,
-  price: number,
-  qty: number,
-): FeeCalcResult {
-  const amt = price * qty;
-  const sell = /卖|还券/.test(side);
-  const rows: [string, number][] = [];
-
-  if (mkt === 'CN') {
-    rows.push(['佣金', cap(amt * 0.00025, 5)]);
-    if (sell) rows.push(['印花税', amt * 0.0005]);
-    rows.push(['过户费', amt * 0.00001]);
-    rows.push(['经手费', amt * 0.0000341]);
-  } else if (mkt === 'HK') {
-    rows.push(['佣金', cap(amt * 0.0003, 3)]);
-    rows.push(['平台使用费', 15]);
-    rows.push(['印花税', Math.ceil(amt * 0.001)]);
-    rows.push(['交易费', cap(amt * 0.0000565, 0.01)]);
-    rows.push(['证监会征费', cap(amt * 0.000027, 0.01)]);
-    rows.push(['会财局征费', amt * 0.0000015]);
-    rows.push(['结算费', cap(amt * 0.00002, 2, 100)]);
-  } else {
-    rows.push(['佣金', cap(qty * 0.0049, 0.99, amt * 0.005)]);
-    rows.push(['平台费', cap(qty * 0.005, 1, amt * 0.005)]);
-    rows.push(['交收费', qty * 0.003]);
-    if (sell) {
-      rows.push(['证监会费(SEC)', cap(amt * 0.0000278, 0.01)]);
-      rows.push(['交易活动费(TAF)', cap(qty * 0.000166, 0.01, 8.3)]);
-    }
-  }
-
-  const items: FeeItem[] = rows.map(([name, v]) => ({ name, amount: r2(v) }));
-  const total = r2(items.reduce((a, x) => a + x.amount, 0));
-  const cur: Currency = mkt === 'CN' ? 'CNY' : mkt === 'HK' ? 'HKD' : 'USD';
-  return { items, total, amt, cur };
-}
+export const FEE_RATE_NOTE =
+  '收费标准：A股 佣金 0.025%（最低 5 元）、印花税 0.05%（仅卖出）、过户费 0.001%；' +
+  '港股 佣金 0.03%（最低 3 港元）、平台费 15 港元/笔、印花税 0.1%、交易费、证监会征费、结算费；' +
+  '美股 佣金 0.0049 美元/股（最低 0.99）、平台费 0.005 美元/股、交收费，卖出另收 SEC 费与 TAF';
 
 /**
  * 原型 `feeSeed()` —— 演示成交记录（固定 6 笔）。

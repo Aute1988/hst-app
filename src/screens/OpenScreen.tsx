@@ -42,7 +42,9 @@ import {
   hms,
   HOLDINGS,
   HOLDING_LOCKS,
+  HOLDING_SUMMARY,
   WALLET,
+  WALLET_PNL,
   WALLET_SETTLE_AT,
   walletPendingSettle,
   walletWithdrawable,
@@ -65,6 +67,7 @@ import { useToast } from '../components/toast';
 import { calcChange, toMs } from '../utils/format';
 import * as api from '../api';
 import type { OrderItem } from '../store/useAppStore';
+import type { MarketKey } from '../types/market';
 import type { RootStackParamList } from '../navigation/routes';
 import { TABBAR_CONTENT_PADDING } from '../navigation/RootNavigator';
 
@@ -127,6 +130,13 @@ interface Balance {
   total: number;
   marketValue: number;
   profit: number;
+  /**
+   * ⭐⭐ **2026-11-18** —— 总盈亏率（%）。
+   *
+   * 来源：后端 `summary.profitPct`（权威）；
+   * 多市场时前端按 `profit / 成本总额` 自算。
+   */
+  profitPct: number;
   today: number;
   available: number;
   withdrawable: number;
@@ -214,9 +224,25 @@ function fmtOrderAmount(amount: number, mkt: 'CN' | 'HK' | 'US'): string {
  * 单条持仓行（现价随行情实时跳动并闪烁）
  * ------------------------------------------------------------------ */
 
-function HoldingRow({ h }: { h: Holding }) {
+/**
+ * 单条持仓行（现价随行情实时跳动并闪烁）
+ *
+ * ⭐⭐ **2026-11-18 用户需求** —— 每条持仓**自带字段标签**（4 行卡片），
+ *   所以排序按钮 / 排序图标也要下沉到每一行里。
+ */
+function HoldingRow({
+  h,
+  sortKey,
+  sortAsc,
+  onSort,
+}: {
+  h: Holding;
+  sortKey: 'mv' | 'pr' | 'dp';
+  sortAsc: boolean;
+  onSort: (k: 'mv' | 'pr' | 'dp') => void;
+}) {
   const navigation = useNavigation<Nav>();
-  const { colors, fontScale, up, down } = useTheme();
+  const { colors, up, down } = useTheme();
   const live = useLiveQuote(h.code);
   /**
    * ⚠️ 交易权限守卫 —— 用户需求：
@@ -235,31 +261,57 @@ function HoldingRow({ h }: { h: Holding }) {
    */
   const mv = price > 0 ? price * h.qty : (h.marketValue ?? 0);
   /**
-   * ⚠️ **2026-11-12：当日盈亏由后端行情实时算**
-   * （昨收 `prev` 来自 `/market/quotes`）⇒ 不再使用写死的演示盈亏。
+   * ⭐⭐ **2026-11-18 修复 —— 盈亏直接用后端 `profit` / `profitPct`**
+   *
+   * ## 问题
+   *
+   * 用户反馈「市值这些数据有了，现在是盈亏错了」。
+   *
+   * ## 根因
+   *
+   * 后端 `GET /fund/positions` 的持仓盈亏字段是：
+   * ```json
+   * { "profit": 363720, "profitPct": 347.53 }
+   * ```
+   * **后端没有 `dayProfit`**（当日盈亏）⇒
+   * 而持仓行那一格渲染的是**前端自算的「当日盈亏」**
+   * ⇒ `prev` 不可信 / 缺 `dayProfit` ⇒ **恒为 0**；
+   * 汇总「持仓盈亏」也是前端自算 `(price - cost) * qty` ⇒ 与后端口径不一致。
+   *
+   * ## 修复
+   *
+   * - 盈亏 ⇒ 后端 `profit`（没有才自算 `(price - cost) * qty`）；
+   * - 盈亏率 ⇒ 后端 `profitPct`（没有才自算 `(price - cost) / cost`）。
    */
-  const prev = live.raw?.code ? live.prev : h.prev;
-  /**
-   * ⚠️ **2026-11-13** —— 当日涨跌幅优先用**后端 `change`**。
-   *   （后端 `prev` 对 CN/HK 不可信，自算会恒为 0）
-   */
-  const dayPct = live.raw?.code
-    ? calcChange(price, prev, live.raw?.change).pct
-    : prev
-      ? ((price - prev) / prev) * 100
-      : 0;
-  /**
-   * ⭐ **2026-11-17** —— 当日盈亏：前端能算就算，**算不出用后端的 `dayProfit`**。
-   */
-  const dayPnl =
-    prev > 0 ? (price - prev) * h.qty : (h.dayProfit ?? 0);
-  const c = dayPnl >= 0 ? up : down;
+  const profit =
+    h.profit !== undefined
+      ? h.profit
+      : price > 0 && h.cost > 0
+        ? (price - h.cost) * h.qty
+        : 0;
+  /** 盈亏率（%） */
+  const profitPct =
+    h.profitPct !== undefined
+      ? h.profitPct
+      : h.cost > 0
+        ? ((price - h.cost) / h.cost) * 100
+        : 0;
+  const c = profit >= 0 ? up : down;
 
   return (
     /**
      * 规范 14 章 #29：原型 `.hm-t` **没有** flash 闪烁、**也没有** `:active` 位移。
      * 原型实测（CDP）：`transform: none`、`animation: none`。
      * 故此处用普通 `Pressable`（不缩放、不位移、不闪烁）。
+     *
+     * ⭐⭐ **2026-11-18 用户需求** —— 每条持仓做成**自带标签的 4 行卡片**：
+     * ```
+     * 名称/代码   野马电池  [T+1 11-19]   605378 · 锁定 1,000 股
+     * 市值/数量        现价/成本        盈亏/盈亏率
+     * 15,490.00        15.49            +1490.00
+     * 1,000            14.00            +10.64%
+     * ```
+     * ⇒ **不再有全局表头**，每条持仓自带字段标签。
      */
     <Pressable
       onPress={() =>
@@ -267,46 +319,63 @@ function HoldingRow({ h }: { h: Holding }) {
       }
       style={[st.hmT, { borderBottomColor: colors.line }]}
     >
-      <View style={st.hmTName}>
-        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
+      {/* 第 1 行 —— 名称 + 股票代码 */}
+      <View style={st.hmTRowTop}>
+        <View style={st.hmTRowTopMain}>
           <Text style={[st.hmTNameText, { color: colors.t1 }]}>{h.name}</Text>
-          {h.lockedQty > 0 ? (
-            <View
-              style={{
-                paddingHorizontal: 4,
-                paddingVertical: 1,
-                borderRadius: 3,
-                backgroundColor: 'rgba(240,160,32,0.16)',
-              }}
-            >
-              <Text style={{ color: '#E09020', fontSize: 9.5 * fontScale }}>
-                T+1{h.unlockDate ? ` ${h.unlockDate.slice(5)}` : ''}
-              </Text>
-            </View>
-          ) : null}
+          <Text style={st.hmTCode}>{h.code}</Text>
         </View>
-        <Text style={st.hmTSub}>
-          {h.code}
-          {h.lockedQty > 0 ? ` · 锁定 ${h.lockedQty.toLocaleString('en-US')} 股` : ''}
-        </Text>
       </View>
-      <View style={st.hmTCell1}>
-        <Text style={[st.hmTValue, { color: colors.t1 }]}>{num(mv)}</Text>
-        <Text style={st.hmTSub}>{h.qty.toLocaleString('en-US')}</Text>
+      {/* 第 2 行 —— 三列标签（可点排序） */}
+      <View style={st.hmTRow}>
+        <ScalePressable
+          onPress={() => onSort('mv')}
+          scale={0.94}
+          duration={100}
+          style={st.hmThCell1st}
+        >
+          <Text style={st.hmTLabelCell}>市值/数量</Text>
+          <SortIcon k="mv" sortKey={sortKey} sortAsc={sortAsc} />
+        </ScalePressable>
+        <ScalePressable
+          onPress={() => onSort('pr')}
+          scale={0.94}
+          duration={100}
+          style={st.hmThCell2}
+        >
+          <Text style={st.hmTLabelCell}>现价/成本</Text>
+          <SortIcon k="pr" sortKey={sortKey} sortAsc={sortAsc} />
+        </ScalePressable>
+        <ScalePressable
+          onPress={() => onSort('dp')}
+          scale={0.94}
+          duration={100}
+          style={st.hmThCell3}
+        >
+          <Text style={st.hmTLabelCell}>盈亏/盈亏率</Text>
+          <SortIcon k="dp" sortKey={sortKey} sortAsc={sortAsc} />
+        </ScalePressable>
       </View>
-      <View style={st.hmTCell2}>
-        <Text style={[st.hmTValue, { color: colors.t1 }]}>{num(price)}</Text>
-        <Text style={st.hmTSub}>{num(h.cost)}</Text>
-      </View>
-      <View style={st.hmTCell3}>
-        <Text style={[st.hmTValue, { color: c }]}>
-          {dayPnl >= 0 ? '+' : ''}
-          {num(dayPnl)}
-        </Text>
-        <Text style={[st.hmTSub, { color: c }]}>
-          {dayPct >= 0 ? '+' : ''}
-          {num(dayPct)}%
-        </Text>
+      {/* 第 3/4 行 —— 三列数值 */}
+      <View style={st.hmTRow}>
+        <View style={st.hmTCell1}>
+          <Text style={[st.hmTValue, { color: colors.t1 }]}>{num(mv)}</Text>
+          <Text style={st.hmTSub}>{h.qty.toLocaleString('en-US')}</Text>
+        </View>
+        <View style={st.hmTCell2}>
+          <Text style={[st.hmTValue, { color: colors.t1 }]}>{num(price)}</Text>
+          <Text style={st.hmTSub}>{num(h.cost)}</Text>
+        </View>
+        <View style={st.hmTCell3}>
+          <Text style={[st.hmTValue, { color: c }]}>
+            {profit >= 0 ? '+' : ''}
+            {num(profit)}
+          </Text>
+          <Text style={[st.hmTSub, { color: c }]}>
+            {profitPct >= 0 ? '+' : ''}
+            {num(profitPct)}%
+          </Text>
+        </View>
       </View>
     </Pressable>
   );
@@ -379,7 +448,7 @@ function MarketSection({
   sortAsc: boolean;
   onSort: (k: 'mv' | 'pr' | 'dp') => void;
 }) {
-  const { colors, fontScale, up } = useTheme();
+  const { colors, fontScale, up, down } = useTheme();
   const [contentH, setContentH] = useState(0);
 
   /** 原型 `.hh-arr` 旋转 90deg → -90deg */
@@ -387,10 +456,12 @@ function MarketSection({
   /** 原型 `.hh-drop` grid-template-rows .25s */
   const drop = useCollapse(open, contentH, 250);
 
-  /** 表头点击排序（原型：同列再点切换升降序） */
-  const handleSort = (k: 'mv' | 'pr' | 'dp') => {
-    onSort(k);
-  };
+  /**
+   * ⚠️ **2026-11-18** —— 原来的 `handleSort` 包装已删除。
+   *
+   * 排序按钮从**全局表头下沉到每条持仓**（每行第 2 行的字段标签可点），
+   * ⇒ 直接把 `onSort` 透传给 `HoldingRow`，不再需要这层包装。
+   */
 
   return (
     <View style={st.hm}>
@@ -423,36 +494,41 @@ function MarketSection({
                 {m.empty ? '--' : num(m.marketValue)}
               </Text>
             </View>
-            <View style={[st.hmSItem, { alignItems: 'center' }]}>
-              <Text style={st.hmSLabel}>持仓盈亏</Text>
-              <Text style={[st.hmSValue, { color: up }]}>
-                {m.empty ? '--' : `${m.profit >= 0 ? '+' : ''}${num(m.profit)}`}
-              </Text>
-            </View>
+            {/**
+             * ⭐⭐⭐ **2026-11-18 用户需求** —— 「当日盈亏」**接后端的 `todayProfit`**。
+             *
+             * ## 后端口径（实测 `GET /fund/positions`）
+             *
+             * ```json
+             * // 单条持仓
+             * { "todayProfit": -760, "todayProfitPct": -4.68, "prevPrice": 16.25 }
+             * // 分币种合计
+             * "byCcy": [{ "currency": "CNY", "count": 1, "marketValue": 15490,
+             *             "profit": 1490, "todayProfit": -760, "todayProfitCNY": -760 }]
+             * ```
+             *
+             * ⚠️ **之前的问题**：这一格填的是 `m.profit`（**总盈亏** 1490）
+             *    ⇒ 与资产卡「当日盈亏」（-760）**自相矛盾**。
+             *
+             * ⇒ 现在统一取 `m.today`（= `balances[c].today`，
+             *   优先级：`byCcy[c].todayProfit` → `summary.todayProfit` → 逐条求和）。
+             */}
             <View style={[st.hmSItem, { alignItems: 'flex-end' }]}>
               <Text style={st.hmSLabel}>当日盈亏</Text>
-              <Text style={[st.hmSValue, { color: up }]}>
+              <Text style={[st.hmSValue, { color: m.today >= 0 ? up : down }]}>
                 {m.empty ? '--' : `${m.today >= 0 ? '+' : ''}${num(m.today)}`}
               </Text>
             </View>
           </View>
 
-          {/* 表头 —— 列宽与 `.hm-t` 一致（1.35fr 1.05fr .9fr 1fr） */}
-          <View style={st.hmTh}>
-            <Text style={st.hmThCell1}>名称/代码</Text>
-            <ScalePressable onPress={() => handleSort('mv')} scale={0.94} duration={100} style={st.hmThCell1st}>
-              <Text style={st.hmThText}>市值/数量</Text>
-              <SortIcon k="mv" sortKey={sortKey} sortAsc={sortAsc} />
-            </ScalePressable>
-            <ScalePressable onPress={() => handleSort('pr')} scale={0.94} duration={100} style={st.hmThCell2}>
-              <Text style={st.hmThText}>现价/成本</Text>
-              <SortIcon k="pr" sortKey={sortKey} sortAsc={sortAsc} />
-            </ScalePressable>
-            <ScalePressable onPress={() => handleSort('dp')} scale={0.94} duration={100} style={st.hmThCell3}>
-              <Text style={st.hmThText}>当日盈亏</Text>
-              <SortIcon k="dp" sortKey={sortKey} sortAsc={sortAsc} />
-            </ScalePressable>
-          </View>
+          {/**
+           * ⭐⭐ **2026-11-18 用户需求** —— **删除全局表头**。
+           *
+           * 原因：改成「每条持仓自带标签的 4 行卡片」后，
+           * 全局表头会与每行的标签**重复**（每个字段名出现两次）⇒ 冗余。
+           *
+           * ⚠️ 排序能力**下沉到每一行**（每个持仓的第二行标签都可点排序）。
+           */}
 
           {/* 持仓行 —— 无后端数据时显示诚实空状态 */}
           {list.length === 0 ? (
@@ -462,7 +538,15 @@ function MarketSection({
               </Text>
             </View>
           ) : (
-            list.map((h) => <HoldingRow key={h.code} h={h} />)
+            list.map((h) => (
+              <HoldingRow
+                key={h.code}
+                h={h}
+                sortKey={sortKey}
+                sortAsc={sortAsc}
+                onSort={onSort}
+              />
+            ))
           )}
         </View>
       </Animated.View>
@@ -475,9 +559,23 @@ export function OpenScreen() {
   const insets = useSafeAreaInsets();
   const { colors, fontScale, up, down } = useTheme();
   const { showToast } = useToast();
-  const [cur, setCur] = useState<Cur>('HKD');
+  /**
+   * ⚠️ **2026-11-18 用户需求** —— 默认展示 **A股（CNY）**。
+   *
+   * 币种 ↔ 市场一一对应：`CNY` = A股、`HKD` = 港股、`USD` = 美股。
+   */
+  const [cur, setCur] = useState<Cur>('CNY');
   const [holdTab, setHoldTab] = useState<'pos' | 'ord'>('pos');
-  const [expanded, setExpanded] = useState<Record<string, boolean>>({ CN: true, HK: true, US: true });
+  /**
+   * ⚠️ **2026-11-18 用户需求** —— 展开状态**由持仓决定**。
+   *
+   * - **有持仓**的市场 ⇒ **自动展开**
+   * - **无持仓**的市场 ⇒ **自动收起**
+   * - 用户手动点开/收起 ⇒ 记入本表（覆盖自动判定）
+   *
+   * ⇒ 存的是**用户手动覆盖值**（`undefined` = 未覆盖 ⇒ 走自动判定）。
+   */
+  const [expandedOverride, setExpandedOverride] = useState<Record<string, boolean | undefined>>({});
   const [sortKey, setSortKey] = useState<'mv' | 'pr' | 'dp'>('mv');
   const [sortAsc, setSortAsc] = useState(true);
 
@@ -582,7 +680,55 @@ export function OpenScreen() {
        * ⚠️ `h.price` 是后端 `/fund/positions` 给的 `currentPrice`（可能为 `undefined`）。
        */
       const price = q?.p ?? h.price ?? 0;
-      const prev = q?.prev ?? q?.p ?? h.prev ?? h.price ?? 0;
+      /**
+       * ⭐⭐ **2026-11-18 修复 —— 昨收三级兜底（修「当日盈亏恒为 0」）**
+       *
+       * ## 根因
+       *
+       * 原实现：`prev = q?.prev ?? q?.p ?? h.prev ?? h.price ?? 0`
+       *
+       * - 后端 CN/HK 的 `prev` **常常等于 `p`**（昨收写成了最新价）
+       *   ⇒ `q?.prev` 命中但**是错的**（`prev === price`）；
+       * - `/fund/positions` **不返回 `prevClose`** ⇒ `h.prev` 是 `undefined`；
+       * - 行情表没补拉到位 ⇒ `q` 是 `undefined` ⇒ 全落空。
+       * ⇒ 任何一处 ⇒ `prev === price` ⇒ `(price - prev) * qty === 0`
+       *   ⇒ **「当日盈亏」永远显示 0.00**。
+       *
+       * ## 修复
+       *
+       * ① **后端 `change`（= 涨跌幅 %）反推昨收** —— `calcChange()` 已封装：
+       *    `prev` 坏了（`prev === p`）时用 `change` 反推真实昨收；
+       * ② 行情表 `prev`（可信时）；
+       * ③ 后端 `currentPrice`（最后兜底，至少不是 0）。
+       */
+      const prevGuess = q?.prev ?? 0;
+      /**
+       * 昨收（用 `change` 修正过）
+       *
+       * ⭐⭐ **2026-11-18** —— **后端 `prevPrice` 优先**（最权威）。
+       *
+       * 后端 v3.2 实测 `prevPrice: 16.25`（昨收），
+       * 与 `currentPrice: 15.49` / `todayProfit: -760` 完全自洽
+       * ⇒ `(15.49 - 16.25) × 1000 = -760` ✅
+       *
+       * ⇒ 行情表反推只在**后端没给**时兜底。
+       */
+      const prev = (() => {
+        /** ① 后端 `prevPrice`（最权威） */
+        if (h.prev !== undefined && h.prev > 0) return h.prev;
+        if (q) {
+          const { pct } = calcChange(q.p ?? price, prevGuess, q.change);
+          /** `change` 反推出的涨跌幅 ⇒ 昨收 = 现价 − 涨跌额 */
+          const amt = (q.p ?? price) * (pct / 100);
+          const derived = (q.p ?? price) - amt;
+          /** 反推结果不合理（差 50% 以上）⇒ 不用 */
+          if (derived > 0 && Math.abs(derived - prevGuess) / (prevGuess || derived) < 0.5) {
+            return derived;
+          }
+          if (prevGuess > 0) return prevGuess;
+        }
+        return h.price ?? 0;
+      })();
       return {
         code: h.code,
         name: q?.name ?? h.name,
@@ -603,6 +749,31 @@ export function OpenScreen() {
       };
     });
   }, [fundsVersion, quotesVersion]);
+
+  /**
+   * ⭐⭐ **2026-11-18** —— 全部持仓是否**只属于一个市场**。
+   *
+   * ## 为什么需要
+   *
+   * 后端 `GET /fund/positions` 的 `summary` 是**全局合计**（跨市场、跨币种）：
+   * ```json
+   * { "marketValue": 468380, "profit": 363720, "profitPct": 347.53,
+   *   "lockedQty": 1000, "unpriced": 0 }
+   * ```
+   * - `marketValue` = 持有总市值
+   * - `profit` = 总盈亏
+   * - `profitPct` = 总盈亏率
+   * - `lockedQty` = 总待解锁持仓（股）
+   * - `unpriced` = 没拿到现价的持仓数（**不参与**上面三项合计）
+   *
+   * ⇒ 只有当**全部持仓同属一个市场**时，`summary` 才与该币种/市场口径一致，
+   *    这时可以直接用它做权威值；多市场时前端按 `positions[].profit` 分市场汇总。
+   */
+  const singleMarket = useMemo<'CN' | 'HK' | 'US' | null>(() => {
+    if (!holdings.length) return null;
+    const set = new Set(holdings.map((h) => h.mkt));
+    return set.size === 1 ? ([...set][0] as 'CN' | 'HK' | 'US') : null;
+  }, [holdings]);
 
   /**
    * 各币种资产汇总 —— **由持仓 + 行情 + 钱包实时计算**（不再写死）。
@@ -634,19 +805,127 @@ export function OpenScreen() {
         (s, h) => s + (h.price > 0 ? h.price * h.qty : (h.marketValue ?? 0)),
         0,
       );
-      const profit = rows.reduce(
-        (s, h) => s + (h.price > 0 ? (h.price - h.cost) * h.qty : (h.profit ?? 0)),
-        0,
-      );
-      const today = rows.reduce(
-        (s, h) => s + (h.price > 0 ? (h.price - h.prev) * h.qty : (h.dayProfit ?? 0)),
-        0,
-      );
+      /**
+       * ⭐⭐⭐ **2026-11-19 用户需求 —— 「总盈亏」直接按后端字段显示**
+       *
+       * ## 后端口径（实测 `GET /fund/wallet` 的 `data.pnl`）
+       *
+       * ```json
+       * "pnl": {
+       *   "floating": 1490,          // 浮动盈亏（持仓未卖出）
+       *   "realized": 358267.91,     // 已实现盈亏（卖出兑现，已扣手续费）
+       *   "total": 359757.91,        // 总盈亏 = 浮动 + 已实现
+       *   "totalCNY": 359757.91,
+       *   "floatByCcy": { "CNY": 1490 },
+       *   "realizedByCcy": { "CNY": { "gross":358620, "sellFee":352.09,
+       *                                "net":358267.91, "symbols":2 } }
+       * }
+       * ```
+       *
+       * ## 取值（**直接按字段**，不做多级回退）
+       *
+       * - `floatByCcy[币种]` ⇒ 该市场浮动盈亏；
+       * - `realizedByCcy[币种].net` ⇒ 该市场已实现盈亏（已扣手续费）；
+       * - 两者相加 ⇒ 该市场「总盈亏」。
+       *
+       * ⚠️ **之前的问题**：用的是 `positions.summary.profit` = **1490**（**只有浮动**）
+       *    ⇒ 漏掉卖出已兑现的 **358267.91** ⇒ 数字严重偏小。
+       *
+       * ⚠️ 后端**没给** `pnl` ⇒ 回退 `positions.summary`（兼容旧后端）。
+       */
+      const hasPnl = WALLET_PNL.hasData;
+      const profit = hasPnl
+        ? (WALLET_PNL.floatByCcy[c] ?? 0) + (WALLET_PNL.realizedByCcy[c] ?? 0)
+        : singleMarket && rows.length > 0 && HOLDING_SUMMARY.profit !== 0
+          ? HOLDING_SUMMARY.profit
+          : rows.reduce((s, h) => s + (h.profit ?? 0), 0);
+      /**
+       * ⭐⭐ **2026-11-18 修复 —— 当日盈亏汇总恒为 0**
+       *
+       * 原实现：`(h.price - h.prev) * h.qty`
+       * ⇒ `h.prev` 若等于 `h.price`（后端 CN/HK 的 `prev` 常写成最新价）
+       *   或为 `undefined`（`/fund/positions` 不返回 `prevClose`）
+       *   ⇒ 汇总恒为 0 ⇒ **资产卡「当日盈亏」也是 0**。
+       *
+       * ⇒ 现在 `h.prev` 已在 `holdings` 里用后端 `change` 反推修正过
+       *   ⇒ `(h.price - h.prev) * h.qty` 就是对的。
+       */
+      /**
+       * ⭐⭐⭐ **2026-11-18 用户需求 —— 「当日盈亏」接后端的数字**
+       *
+       * ## 后端口径（实测 `GET /fund/positions`）
+       *
+       * ```json
+       * // 单条持仓
+       * { "todayProfit": -760, "todayProfitPct": -4.68, "prevPrice": 16.25 }
+       * // 汇总
+       * "summary": { "todayProfit": -760, "todayProfitCNY": -760,
+       *              "byCcy": [{ "currency": "CNY", "count": 1, "marketValue": 15490,
+       *                          "profit": 1490, "todayProfit": -760, "todayProfitCNY": -760 }] }
+       * ```
+       *
+       * ## 取值优先级
+       *
+       * 1. **`summary.byCcy`** 里对应币种的 `todayProfit`（**最准** —— 已是本币种口径）；
+       * 2. **单一市场** ⇒ `summary.todayProfit`（后端权威合计）；
+       * 3. 兜底 ⇒ 按 `positions[].todayProfit` 逐条求和；
+       * 4. 后端完全没给 ⇒ 前端自算 `(price - prev) * qty`（历史行为）。
+       *
+       * ⚠️ **之前的问题**：前端只读 `dayProfit`（旧字段名）⇒ 后端 v3.2 的
+       *    `todayProfit` 永远读不到 ⇒ 只能自算 ⇒ 显示 -724.46（而后端是 -760）。
+       */
+      const byCcyRow = HOLDING_SUMMARY.byCcy.find((b) => b.currency === c);
+      /**
+       * ⚠️ **币种必须对齐** —— `summary.todayProfit` 是**全账户合计（CNY 口径）**。
+       *
+       * ❌ 之前写成 `singleMarket ? HOLDING_SUMMARY.todayProfit : undefined`
+       *    ⇒ 港股 / 美股**没有持仓**时也显示 `-760`（把 A 股的值套过去了）。
+       *
+       * ⇒ 现在只在 **`CNY`** 且该币种确有持仓时才用 `summary.todayProfit`；
+       *   其它币种一律走 `byCcy` 或逐条求和。
+       */
+      const backendToday =
+        byCcyRow?.todayProfit ??
+        (c === 'CNY' && singleMarket && rows.length > 0
+          ? HOLDING_SUMMARY.todayProfit
+          : undefined);
+      const today =
+        backendToday !== undefined && backendToday !== null
+          ? backendToday
+          : rows.length > 0
+            ? rows.reduce(
+                (s, h) => s + (h.dayProfit ?? (h.price > 0 ? (h.price - h.prev) * h.qty : 0)),
+                0,
+              )
+            : 0;
       const cash = WALLET[c] ?? 0;
+      /**
+       * ⭐⭐ **2026-11-18** —— 总盈亏率。
+       *
+       * - 单一市场 ⇒ 用后端 `summary.profitPct`（权威）；
+       * - 多市场 ⇒ 按「本币种盈亏 / 本币种成本总额」自算。
+       *
+       * ⚠️⭐ **2026-11-19** —— 用 `pnl`（总盈亏 = 浮动 + 已实现）时**不显示盈亏率**。
+       *
+       * 后端 `pnl` **没有给总盈亏率**（`summary.profitPct` 只是**浮动**部分的率，
+       * 例：`1490 / 14000 = 10.64%`）
+       * ⇒ 拿它配「总盈亏 359757.91」会**口径矛盾**（2570% 那种）。
+       *
+       * ⇒ `hasPnl` 时 `profitPct = 0` ⇒ UI 直接不渲染这一行。
+       */
+      const costTotal = rows.reduce((s, h) => s + h.cost * h.qty, 0);
+      const profitPct = hasPnl
+        ? 0
+        : singleMarket && rows.length > 0 && HOLDING_SUMMARY.profitPct !== 0
+          ? HOLDING_SUMMARY.profitPct
+          : costTotal > 0
+            ? (profit / costTotal) * 100
+            : 0;
       out[c] = {
         total: marketValue + cash,
         marketValue,
         profit,
+        profitPct,
         today,
         available: cash,
         /**
@@ -673,7 +952,7 @@ export function OpenScreen() {
       };
     }
     return out;
-  }, [holdings, fundsVersion, todayFees]);
+  }, [holdings, fundsVersion, todayFees, singleMarket]);
 
   const bal = balances[cur];
 
@@ -704,6 +983,20 @@ export function OpenScreen() {
   }, [orders]);
 
   /**
+   * ⚠️ **2026-11-18 用户需求** —— **当日订单跟随当前市场/币种**。
+   *
+   * 币种 ↔ 市场一一对应：`CNY` = A股、`HKD` = 港股、`USD` = 美股。
+   * ⇒ 顶部队选 `CNY` 时，「当日订单」只显示 **A股** 的委托。
+   *
+   * ⚠️ 后端 `GET /trade/orders` 返回的订单带 `market` 字段（`CN` / `HK` / `US`）。
+   */
+  const curMkt: MarketKey = cur === 'CNY' ? 'CN' : cur === 'HKD' ? 'HK' : 'US';
+  const todayOrdersOfCur = useMemo(
+    () => todayOrders.filter((o) => o.market === curMkt),
+    [todayOrders, curMkt],
+  );
+
+  /**
    * ⚠️ **2026-11-14 P1-2 修复** —— 「当日订单 (待成交数 / 总数)」角标。
    *
    * 原型 `index.html` L1985：
@@ -715,8 +1008,9 @@ export function OpenScreen() {
    * ⇒ 现在按原型口径：待成交 = `pending` + `reviewing`（未成交的在途委托）。
    */
   const todayPendingCount = useMemo(
-    () => todayOrders.filter((o) => o.status === 'pending' || o.status === 'reviewing').length,
-    [todayOrders],
+    () =>
+      todayOrdersOfCur.filter((o) => o.status === 'pending' || o.status === 'reviewing').length,
+    [todayOrdersOfCur],
   );
 
   /** 按市场分组持仓 */
@@ -791,8 +1085,8 @@ export function OpenScreen() {
         va = a.price;
         vb = b.price;
       } else {
-        va = (a.price - a.prev) * a.qty;
-        vb = (b.price - b.prev) * b.qty;
+        va = a.profit ?? 0;
+        vb = b.profit ?? 0;
       }
       return sortAsc ? va - vb : vb - va;
     });
@@ -1067,9 +1361,10 @@ export function OpenScreen() {
                   style={[
                     st.heroRow3Value,
                     {
-                      color: up,
-                      fontSize: 13.5 * fontScale,
                       /**
+                       * ⭐⭐ **2026-11-18** —— 总盈亏同样**按正负取涨跌色**
+                       *   （负数 ⇒ 绿色 `down`）。
+                       *
                        * ⚠️ 用户需求 21：总盈亏 / 当日盈亏**不能有白色底框**，
                        *   要与「持仓市值」一样 —— 直接显示涨跌色文字，红涨绿跌。
                        *
@@ -1085,6 +1380,8 @@ export function OpenScreen() {
                        *   但用户明确反馈「浅灰 / 白色配色下完全看不清」，
                        *   且要求「跟持仓市值一样，红涨绿跌」⇒ 统一去掉白底。
                        */
+                      color: bal.profit >= 0 ? up : down,
+                      fontSize: 13.5 * fontScale,
                       backgroundColor: 'transparent',
                       paddingHorizontal: 0,
                       borderRadius: 0,
@@ -1096,6 +1393,26 @@ export function OpenScreen() {
                     ? '--'
                     : `${bal.profit >= 0 ? '+' : ''}${num(bal.profit)}`}
                 </Text>
+                {/**
+                 * ⭐⭐ **2026-11-18** —— 总盈亏率（后端 `summary.profitPct`）。
+                 *
+                 * ⚠️ `unpriced > 0` 时后端合计**不含**未取到现价的持仓
+                 *    ⇒ 盈亏率同样只反映「已计价」的部分。
+                 */}
+                {!bal.empty && bal.profitPct !== 0 ? (
+                  <Text
+                    style={[
+                      st.heroRow3Label,
+                      {
+                        color: colors.heroIsLight ? colors.t3 : 'rgba(255,255,255,0.7)',
+                        fontSize: 11 * fontScale,
+                        marginTop: 1,
+                      },
+                    ]}
+                  >
+                    {`${bal.profitPct >= 0 ? '+' : ''}${num(bal.profitPct)}%`}
+                  </Text>
+                ) : null}
               </View>
               <View style={[st.heroRow3Item, { alignItems: 'flex-end' }]}>
                 <Text
@@ -1113,7 +1430,18 @@ export function OpenScreen() {
                   style={[
                     st.heroRow3Value,
                     {
-                      color: up,
+                      /**
+                       * ⭐⭐ **2026-11-18 用户需求** —— 当日盈亏**按正负取涨跌色**
+                       *   （负数 ⇒ 绿色 `down`，正数 ⇒ 红色 `up`）。
+                       *
+                       * ⚠️ **之前的问题**：这里恒定写 `color: up`
+                       *   ⇒ 后端返回 `-760`（当日亏损）却仍显示**红色**，
+                       *   与「红涨绿跌」完全相反。
+                       *
+                       * ⚠️ `up` / `down` 已由主题的「红涨绿跌 / 绿涨红跌」偏好对调过
+                       *   （`ThemeContext` 里 `riseFall` 处理）⇒ 这里直接用即可。
+                       */
+                      color: bal.today >= 0 ? up : down,
                       fontSize: 13.5 * fontScale,
                       /** ⚠️ 用户需求 21：当日盈亏同样去掉白底（见上方「总盈亏」注释） */
                       backgroundColor: 'transparent',
@@ -1421,14 +1749,14 @@ export function OpenScreen() {
                 >
                   当日订单{' '}
                   <Text style={st.hd2Small}>
-                    ({todayPendingCount}/{todayOrders.length})
+                    ({todayPendingCount}/{todayOrdersOfCur.length})
                   </Text>
                 </Text>
               </ScalePressable>
             </View>
 
             {holdTab === 'ord' ? (
-              todayOrders.length === 0 ? (
+              todayOrdersOfCur.length === 0 ? (
                 <Text
                   style={[
                     st.emptyText,
@@ -1440,7 +1768,7 @@ export function OpenScreen() {
               ) : (
                 /* 用户需求 6：当日订单列表（mock 数据） */
                 <View style={st.ordList}>
-                  {todayOrders.map((o) => {
+                  {todayOrdersOfCur.map((o) => {
                     const isBuy = o.side === 'buy';
                     const c = isBuy ? up : down;
                     return (
@@ -1483,13 +1811,17 @@ export function OpenScreen() {
                             {o.price.toFixed(2)} × {o.qty.toLocaleString('en-US')}
                           </Text>
                           <Text style={{ color: c, fontSize: 10.5 * fontScale, marginTop: 2 }}>
+                            {/**
+                             * ⭐⭐ **2026-11-18** —— `reviewing`（后台审核中）也显示**「待成交」**。
+                             *
+                             * 用户需求：涨停单不再前端显示「待审核」，按正常订单显示
+                             * ⇒ 统一归到「待成交」。是否真的买入，**由后台审核**决定。
+                             */}
                             {o.status === 'filled'
                               ? '已成交'
-                              : o.status === 'pending'
+                              : o.status === 'pending' || o.status === 'reviewing'
                                 ? '待成交'
-                                : o.status === 'reviewing'
-                                  ? '待审核'
-                                  : '已撤单'}
+                                : '已撤单'}
                           </Text>
                         </View>
                         {/**
@@ -1513,20 +1845,55 @@ export function OpenScreen() {
                 </View>
               )
             ) : (
-              mkts.map((m) => (
-                <MarketSection
-                  key={m.mkt}
-                  m={m}
-                  list={sortHoldings(grouped[m.mkt])}
-                  open={!!expanded[m.mkt]}
-                  onToggle={() =>
-                    setExpanded((p) => ({ ...p, [m.mkt]: !p[m.mkt] }))
-                  }
-                  onSort={onSort}
-                  sortKey={sortKey}
-                  sortAsc={sortAsc}
-                />
-              ))
+              <>
+                {/**
+                 * ⭐⭐ **2026-11-18 用户需求** —— **整个 `summary` 合计条删除**。
+                 *
+                 * 原内容：「持有总市值 / 未取到现价 / 待解锁」。
+                 * 原因：与下方各市场分组的「持仓市值」**重复**
+                 * （同一份市值显示了 2 遍），且「待解锁」在持仓行里已有
+                 * （`T+1 11-19` + `锁定 1,000 股`）⇒ 整个区块冗余。
+                 *
+                 * ⚠️ 后端 `GET /fund/positions` 的 `summary` **仍保留在数据层**
+                 * （`HOLDING_SUMMARY`），用于资产卡的「总盈亏 / 总盈亏率」
+                 * （单一市场时取权威 `summary.profit`）—— 只是**不在这里展示**。
+                 */}
+                {/**
+                 * ⚠️ **2026-11-18 用户需求** —— **每个市场只显示该市场的持仓**。
+                 *
+                 * 币种 ↔ 市场一一对应：`CNY` = A股、`HKD` = 港股、`USD` = 美股。
+                 * ⇒ 顶部队选 `CNY` 时，持仓分布只列 **A股**；选 `HKD` 只列港股；选 `USD` 只列美股。
+                 * ⇒ 默认进入页面是 **A股（CNY）**。
+                 */}
+                {/**
+                 * ⚠️ **2026-11-18 用户需求** —— **不再按币种过滤市场**，
+                 *   A股 / 港股 / 美股 **全部显示**。
+                 *
+                 * 展开规则：
+                 * - **有持仓**的市场 ⇒ **自动展开**
+                 * - **无持仓**的市场 ⇒ **自动收起**
+                 * - 用户手动点开/收起 ⇒ 以用户操作为准（`expandedOverride`）
+                 */}
+                {mkts.map((m) => {
+                  const list = sortHoldings(grouped[m.mkt]);
+                  /** 用户手动覆盖优先，否则按「有持仓自动展开 / 无持仓自动收起」 */
+                  const open = expandedOverride[m.mkt] ?? list.length > 0;
+                  return (
+                    <MarketSection
+                      key={m.mkt}
+                      m={m}
+                      list={list}
+                      open={open}
+                      onToggle={() =>
+                        setExpandedOverride((p) => ({ ...p, [m.mkt]: !open }))
+                      }
+                      onSort={onSort}
+                      sortKey={sortKey}
+                      sortAsc={sortAsc}
+                    />
+                  );
+                })}
+              </>
             )}
           </Block>
           </>
@@ -1675,22 +2042,44 @@ const st = StyleSheet.create({
   hmSLabel: { fontSize: 11.5, color: '#98A1B2', marginBottom: 3 },
   hmSValue: { fontSize: 15, fontWeight: '600', fontVariant: ['tabular-nums'], letterSpacing: 0.2 },
 
-  /** 原型 L948：`.hm-th{ padding:10px 0 8px }` */
-  hmTh: { flexDirection: 'row', alignItems: 'center', paddingTop: 10, paddingBottom: 8, gap: 6 },
-  /** 原型 L943 列宽 `1.35fr 1.05fr .9fr 1fr` */
-  hmThCell1: { flex: 1.35, fontSize: 11, color: '#98A1B2' },
+  /**
+   * ⭐⭐ **2026-11-18** —— **全局表头已删除**。
+   *
+   * 原因：改成「每条持仓自带标签的 4 行卡片」后，
+   * 全局表头与每行的标签**重复** ⇒ 冗余。
+   *
+   * ⇒ 排序能力下沉到每一行（`hmThCell1st` / `hmThCell2` / `hmThCell3` 复用）。
+   */
+  /** 第 2 行 —— 三列标签行（每条持仓都有） */
+  hmThRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  /**
+   * 三列标签 —— **列宽均分占满整行**（`flex: 1`）+ **三列文字分别靠左 / 居中 / 靠右**。
+   *
+   * ⚠️ **2026-11-18 用户需求**：
+   * > 「市值/数量最靠左，盈亏/盈亏率最靠右，现价/成本就在正中间。依据宽度计算」
+   *
+   * ## 实现
+   *
+   * - **列宽**：`flex: 1` ⇒ 三列**平分整行宽度**（各 1/3，占满 23→389）；
+   * - **文字位置**：列内对齐方式**各不相同** ⇒
+   *   - 第 1 列「市值/数量」 → `flex-start`（最靠左，x = 23）
+   *   - 第 2 列「现价/成本」 → `center`（正中间，x = 206）
+   *   - 第 3 列「盈亏/盈亏率」 → `flex-end`（最靠右，right = 389）
+   *
+   * ⇒ 三个标签分别落在整行的 0% / 50% / 100% 处 ⇒ 视觉上真正「均分」。
+   */
   hmThCell1st: {
-    flex: 1.05,
+    flex: 1,
     flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'flex-end',
+    justifyContent: 'flex-start',
     gap: 3,
   },
   hmThCell2: {
-    flex: 0.9,
+    flex: 1,
     flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'flex-end',
+    justifyContent: 'center',
     gap: 3,
   },
   hmThCell3: {
@@ -1700,31 +2089,49 @@ const st = StyleSheet.create({
     justifyContent: 'flex-end',
     gap: 3,
   },
-  hmThText: { fontSize: 11, color: '#98A1B2' },
   /** 原型 `.srt{ width:6px; height:9px; margin-left:3px; vertical-align:-1px }` */
   srt: { width: 6, height: 9, marginLeft: 3 },
 
   /**
-   * 原型 `components.css` L943：
-   *   `.hm-t{ display:grid; grid-template-columns:1.35fr 1.05fr .9fr 1fr; gap:6px; padding:11px 0; ... }`
-   *   `.hm-t>span:not(:first-child){ text-align:right }`
-   *
-   * RN 用 flex 比例模拟：首列 1.35 / 次列 1.05 / 第三列 0.9 / 末列 1.0。
-   * 末行（`:last-child`）无下边框 → 由 `HoldingRow` 的 `isLast` 传入控制。
+   * 持仓行 —— **4 行卡片布局**（2026-11-18 用户需求）：
+   * ```
+   * 名称/代码   野马电池 [T+1 11-19]  605378 · 锁定 1,000 股
+   * 市值/数量        现价/成本         盈亏/盈亏率
+   * 15,490.00        15.49             +1490.00
+   * 1,000            14.00             +10.64%
+   * ```
    */
   hmT: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
     paddingVertical: 11,
     borderBottomWidth: 1,
     borderBottomColor: 'rgba(120,135,165,0.08)',
   },
-  hmTName: { flex: 1.35 },
-  hmTCell1: { flex: 1.05, alignItems: 'flex-end' },
-  hmTCell2: { flex: 0.9, alignItems: 'flex-end' },
+  /** 第 1 行 —— 名称 + T+1 标签 + 代码（无左侧字段标签，整体靠左） */
+  hmTRowTop: { flexDirection: 'row', alignItems: 'center' },
+  /** 第 1 行右侧 —— 名称 + T+1 标签 + 代码 */
+  hmTRowTopMain: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: 5, flexWrap: 'wrap' },
+  /** 第 2 行字段标签（三列） */
+  hmTLabelCell: { fontSize: 11, color: '#98A1B2' },
+  /** 代码文本 */
+  hmTCode: { fontSize: 11, color: '#98A1B2' },
+  /** 第 2 行 —— 三列标签并排 */
+  hmTRow: { flexDirection: 'row', alignItems: 'flex-start', gap: 6, marginTop: 10 },
+  /**
+   * 三列数值 —— **列宽均分占满整行** + **分别靠左 / 居中 / 靠右**。
+   *
+   * ⚠️ **2026-11-18 用户需求**：
+   * > 「市值/数量最靠左，盈亏/盈亏率最靠右，现价/成本就在正中间。依据宽度计算」
+   *
+   * ⇒ 对齐方式与上方**标签行逐一一致** ⇒ 数字「跟随」标签：
+   * - 第 1 列 → `flex-start`（最靠左）
+   * - 第 2 列 → `center`（正中间）
+   * - 第 3 列 → `flex-end`（最靠右）
+   */
+  hmTCell1: { flex: 1, alignItems: 'flex-start' },
+  hmTCell2: { flex: 1, alignItems: 'center' },
   hmTCell3: { flex: 1, alignItems: 'flex-end' },
-  hmTNameText: { fontSize: 14, fontWeight: '600' },
+  /** 持仓名称 —— ⚠️ **2026-11-18 用户需求** 字号 16px（原 18px 再小 2px） */
+  hmTNameText: { fontSize: 16, fontWeight: '600' },
   hmTValue: { fontSize: 14, fontWeight: '600', fontVariant: ['tabular-nums'], letterSpacing: 0.2 },
   hmTSub: { fontSize: 11, color: '#98A1B2', marginTop: 2 },
 });

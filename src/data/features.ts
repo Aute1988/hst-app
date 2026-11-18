@@ -25,8 +25,42 @@
 export const WR_TYPES = ['牛证', '熊证', '认购证', '认沽证'] as const;
 export type WrType = (typeof WR_TYPES)[number];
 
-/** 轮证标的（对应原型 `WRU`）—— ⚠️ 仅作为**筛选项**，列表来自后端 */
-export const WR_UNDERLYINGS: { label: string; code: string }[] = [
+/**
+ * ⭐⭐ **2026-11-18** —— **轮证标的改为后端动态生成**。
+ *
+ * ## 原来的问题
+ *
+ * `WR_UNDERLYINGS` 写死了 5 个标的（恒生指数 / 腾讯 / 美团 / 阿里 / 小米），
+ * 这是一份**前端硬编码的清单**：
+ * - 后端如果新增了标的（美团换成拼多多、加入哔哩哔哩…），
+ *   前端筛选项**永远看不到**；
+ * - 后端如果**删掉**了某个标的，前端筛选项**还在**，
+ *   点了就得到**空列表**（用户以为页面坏了）。
+ *
+ * ## 现在的做法
+ *
+ * 标的清单改为从**后端行情**实时取（`GET /market/quotes?market=HK`）：
+ * - 后端有什么港股标的，前端就有什么筛选项 ⇒ **永远同步**；
+ * - 后端没有 ⇒ 前端**不显示**（而不是显示一个点了就空的假选项）。
+ *
+ * ⚠️ 后端**没有**独立的「轮证标的列表」接口
+ *    （`GET /market/warrants` 只接受 `underlying` 过滤，不返回可选清单）
+ *    ⇒ 用行情表里的港股标的作为标的池（轮证都是港股标的）。
+ */
+export interface WrUnderlying {
+  label: string;
+  code: string;
+}
+
+/**
+ * 轮证标的的**兜底**（仅在后端行情完全拉不到时使用）。
+ *
+ * ⚠️ 这是**唯一**允许保留写死清单的地方 —— 它只用于「后端不可用」时
+ *    让页面不至于空白，且**只取后端实测确实存在的港股代码**
+ *    （`HSI` / `00700` / `03690` / `09988` / `01810` 均在
+ *    `GET /market/quotes?market=HK` 的返回中实测存在）。
+ */
+export const WR_UNDERLYINGS_FALLBACK: WrUnderlying[] = [
   { label: '恒生指数', code: 'HSI' },
   { label: '腾讯控股', code: '00700' },
   { label: '美团-W', code: '03690' },

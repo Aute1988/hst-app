@@ -31,8 +31,6 @@ import { ScalePressable } from '../components/press';
 import { PrimaryButton } from '../components/hero';
 import {
   walletAvailable,
-  USDT_WITHDRAW_FEE,
-  USDT_WITHDRAW_MIN,
   USDT_NETWORKS,
   type UsdtNetwork,
 } from '../data/funds';
@@ -159,7 +157,32 @@ export function WithdrawScreen() {
   );
   const defaultAddr = addrs.find((a) => a.isDefault) ?? addrs[0] ?? null;
 
-  const fee = isUsdt ? USDT_WITHDRAW_FEE[net] : 0;
+  /**
+   * ⭐⭐ **2026-11-18** —— **USDT 提现手续费不再前端写死**。
+   *
+   * ## 原来的问题
+   *
+   * `USDT_WITHDRAW_FEE = { TRC20: 1, ERC20: 5 }` 是**前端写死**的，
+   * 页面在提交前就显示「手续费 1 USDT」。
+   *
+   * ## 为什么必须改
+   *
+   * 真实手续费由**后端在下单时计算并返回**（`POST /fund/withdrawals` 响应里的 `fee`），
+   * 后端可以随时调整（改费率 / 做活动减免）。
+   * ⇒ 前端写死 ⇒ 用户看到的数字与**实际扣费不一致**
+   *    ⇒ 提现是资金操作，**少收多收都是事故**。
+   *
+   * ## 现在的做法
+   *
+   * 提交**前**不显示具体手续费数字（显示「以后端实际计算为准」），
+   * 提交**后**用后端返回的 `r.fee` 写进提现单（记录页显示的是真实值）。
+   *
+   * ⚠️ 后端**目前没有**独立的「USDT 提现配置」接口
+   *    （文档里 `TRC20=1 / ERC20=5` 只是接口文档的**校验规则说明**，
+   *      `GET /fund/usdt-deposit-config` 是**充值**配置，不是提现）
+   *    ⇒ 提交前无法拿到权威手续费 ⇒ 只能不显示具体数字。
+   */
+  const fee = 0;
 
   /**
    * 真正提交提现单（用户需求 1：需先通过资金密码验证）
@@ -190,12 +213,24 @@ export function WithdrawScreen() {
               holder: cardHolder,
             }),
       });
+      /**
+       * ⭐⭐ **2026-11-18** —— 写入**后端返回的**提现单。
+       *
+       * ⚠️ `id` / `status` / `createdAt` 都取后端的：
+       * - `id` ⇒ 撤销提现要拿它调 `POST /fund/withdrawals/{id}/cancel`；
+       * - `status` ⇒ 后端返 `reviewing`（待审核）⇒ **前端不再假推到「已到账」**；
+       * - `createdAt` ⇒ 记录页按时间排序要用它。
+       */
       addWithdrawOrder({
+        id: String(r?.id ?? ''),
         currency: cur,
         amount: amt,
         fee: r?.fee ?? fee,
         method: isUsdt ? 'usdt' : 'bank',
         network: isUsdt ? net : undefined,
+        status: r?.status ?? 'reviewing',
+        createdAt: r?.createdAt ?? 0,
+        arrivedAt: r?.arrivedAt ?? undefined,
       });
       showToast('提取申请已提交，请等待审核');
       navigation.goBack();
@@ -415,8 +450,18 @@ export function WithdrawScreen() {
                 />
               </View>
 
-              <KeyValueRow label="手续费" value={`${net === 'TRC20' ? '1' : '5'} USDT`} />
-              <KeyValueRow label="最小提现" value={`${USDT_WITHDRAW_MIN} USDT`} />
+              {/**
+               * ⭐⭐ **2026-11-18** —— 手续费 / 最小提现**不再显示前端写死的数字**。
+               *
+               * 真实手续费由**后端下单时计算并返回**（`POST /fund/withdrawals` 的 `fee`）。
+               * 后端目前没有独立的「USDT 提现配置」接口
+               * ⇒ 提交前拿不到权威值 ⇒ **宁可不显示，也不用假数字占位**。
+               *
+               * ⚠️ 「最小提现 10 USDT」同理 —— 后端会在校验时拒（`40001`），
+               *    前端显示写死值等于替后端承诺了一个它不保证的数字。
+               */}
+              <KeyValueRow label="手续费" value="以提交时后台计算为准" />
+              <KeyValueRow label="最小提现" value="以后台校验为准" />
               <KeyValueRow label="到账时间" value="审核后约 10~30 分钟" />
               <KeyValueRow
                 label="注意"

@@ -40,6 +40,8 @@ import { toMs } from '../utils/format';
 import { isAuditMode } from '../utils/audit';
 import { waitForToken } from '../api/tokenReady';
 import { afterFirstFrame } from '../utils/afterFirstFrame';
+import { applyRemoteTradeTime } from '../api/tradeTimeCache';
+import { onOrderChanged } from '../api/orderEventBus';
 import type { MarketKey, Quote } from '../types/market';
 
 /**
@@ -155,6 +157,110 @@ export function useRemoteMarket(market?: MarketKey): RemoteMarketState {
   }, [load]);
 
   return { loading, error, count, list, refresh };
+}
+
+/* ------------------------------------------------------------------ *
+ * 交易时段
+ * ------------------------------------------------------------------ */
+
+export interface RemoteTradeTimeState {
+  loading: boolean;
+  error: string | null;
+  refresh: () => Promise<void>;
+}
+
+/** 交易时段刷新间隔（毫秒）—— 10 分钟 */
+const TRADE_TIME_REFRESH_MS = 10 * 60 * 1000;
+
+/**
+ * ⭐⭐ **2026-11-18** —— **拉取后端交易时段**（`GET /config/trade-time`，无参）。
+ *
+ * ## 为什么需要
+ *
+ * 之前 `src/utils/marketSession.ts` 的交易时段 + 节假日**全是前端写死**的
+ * ⇒ 调休 / 临时休市必然算错，跨年后失效。
+ *
+ * ## 用法
+ *
+ * 在**应用根部**（或任一常驻页面）调用一次即可 ——
+ * 数据写入 `src/api/tradeTimeCache.ts`，全站 `getMarketSession()` 自动生效：
+ *
+ * ```tsx
+ * useRemoteTradeTime();
+ * ```
+ *
+ * ⚠️ 拉取失败**不报错到 UI**（静默降级到前端兜底时段）。
+ */
+export function useRemoteTradeTime(): RemoteTradeTimeState {
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const alive = useRef(true);
+
+  const load = useCallback(
+    () =>
+      AUDIT
+        ? Promise.resolve()
+        : api.content
+            .fetchTradeTime()
+            .then((d) => {
+              applyRemoteTradeTime(d);
+            }),
+    [],
+  );
+
+  useEffect(() => {
+    alive.current = true;
+    load().then(
+      () => {
+        if (!alive.current) return;
+        setLoading(false);
+      },
+      (e) => {
+        if (!alive.current) return;
+        setError(errMsg(e));
+        setLoading(false);
+      },
+    );
+    return () => {
+      alive.current = false;
+    };
+  }, [load]);
+
+  /**
+   * ⭐⭐ **2026-11-18** —— **定时刷新**（后端时段是「当天」的）。
+   *
+   * ## 为什么必须定时刷
+   *
+   * 后端给的 `startTs` / `endTs` / `isTradeDate` / `date` 都是**当天**的绝对时间戳
+   * ⇒ 跨天后（尤其是跨交易日）**全部过期** ⇒
+   * 前端若只用启动时拉的那一份 ⇒ 次日显示的时段/休市状态全是错的。
+   *
+   * ⇒ 每 **10 分钟**刷一次（跨天最多滞后 10 分钟，误差可接受）。
+   */
+  useEffect(() => {
+    if (AUDIT) return;
+    const id = setInterval(() => {
+      if (!alive.current) return;
+      load().catch(() => {
+        /* 静默失败：保留上一次的时段 */
+      });
+    }, TRADE_TIME_REFRESH_MS);
+    return () => clearInterval(id);
+  }, [load]);
+
+  const refresh = useCallback(async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      await load();
+    } catch (e) {
+      setError(errMsg(e));
+    } finally {
+      setLoading(false);
+    }
+  }, [load]);
+
+  return { loading, error, refresh };
 }
 
 /* ------------------------------------------------------------------ *
@@ -385,12 +491,20 @@ export function useRemoteFunds(): RemoteFundsState {
       /* 未登录 ⇒ 后端会返 40100，仍发一次让钱包/持仓保持「后端为准」的语义 */
     }
 
-    // 汇率（公开接口，未登录也能拉）
+    /**
+     * 汇率（`GET /fund/fx-rates`）
+     *
+     * ⚠️ **2026-11-18 实测** —— 该接口**需要登录**（未登录返 `40100`）
+     *    ⇒ 拿不到时 `FX_STATUS.fromRemote` 保持 `false`
+     *    ⇒ 页面显示 `--`（不显示用占位汇率算出的假数字）。
+     *
+     * ⚠️ 登录态变化时会重新 `load()`（见下）⇒ 登录后必然能拿到。
+     */
     try {
       const rates = await api.fund.fetchFxRates();
       applyRemoteRates(rates?.rates ?? []);
     } catch {
-      /* 未登录 / 网络失败 —— 忽略 */
+      /* 未登录 / 网络失败 —— 保持「汇率未就绪」状态 */
     }
 
     /**
@@ -407,14 +521,22 @@ export function useRemoteFunds(): RemoteFundsState {
        */
       api.fund
         .fetchWallet()
-        .then((w) => applyRemoteWallet(w?.wallets ?? []))
+        .then((w) =>
+          /**
+           * ⭐⭐ **2026-11-19** —— 把后端 `data.pnl`（账户总盈亏）一起写进去。
+           *
+           * ⚠️ `pnl` 才是「总盈亏」的权威口径（浮动 + 已实现），
+           *    `positions.summary.profit` 只是**浮动**部分。
+           */
+          applyRemoteWallet(w?.wallets ?? [], w?.pnl ?? null),
+        )
         .catch(async (e) => {
           if (e instanceof api.ApiError && e.isUnauthorized) {
             const t = await waitForToken(1500);
             if (t) {
               try {
                 const w = await api.fund.fetchWallet();
-                applyRemoteWallet(w?.wallets ?? []);
+                applyRemoteWallet(w?.wallets ?? [], w?.pnl ?? null);
                 return;
               } catch {
                 /* 仍然失败 ⇒ 保留上一次的钱包 */
@@ -425,14 +547,52 @@ export function useRemoteFunds(): RemoteFundsState {
         }),
       api.fund
         .fetchPositions()
-        .then((p) => applyRemotePositions(p?.positions ?? []))
+        .then((p) => {
+          const list = p?.positions ?? [];
+          /**
+           * ⭐⭐ **2026-11-18** —— 把后端 `summary`（权威合计）一起写进去。
+           *
+           * `summary.marketValue` = 持有总市值
+           * `summary.profit` = 总盈亏
+           * `summary.profitPct` = 总盈亏率
+           * `summary.lockedQty` = 总待解锁持仓
+           * `summary.unpriced` = 没拿到现价的持仓数
+           */
+          applyRemotePositions(list, p?.summary ?? null);
+          /**
+           * ⭐ **2026-11-17** —— **按持仓代码补拉行情**。
+           *
+           * ## 为什么必须
+           *
+           * 后端 `GET /market/quotes` 全市场有 5500+ 只，但**分页只返回 200 条**
+           * （按代码升序，全是 `600xxx`）⇒ 科创板等排在后面的标的
+           * （如 `688802`）**永远不在行情表里**。
+           *
+           * ⇒ `findQuote(code)` 返回 `undefined`
+           * ⇒ `MyFundsScreen` 的「现价」列退化成成本价、`OpenScreen` 的
+           *    「当日盈亏」恒为 0 ⇒ **用户看到「持仓列表不显示任何信息」**。
+           *
+           * ⇒ 现在拿到持仓后，用 `codes=<持仓代码>` **精确补拉一次**行情
+           *    写进行情表（`fetchQuotes` 内部会把纯码转成后端格式）。
+           */
+          const codes = list.map((x) => x.code).filter(Boolean);
+          if (!codes.length) return;
+          return api.market
+            .fetchQuotes(undefined, codes)
+            .then((q) => {
+              applyRemoteQuotes(q ?? []);
+            })
+            .catch(() => {
+              /* 补拉失败不影响持仓本身（后端已给 currentPrice 兜底） */
+            });
+        })
         .catch(async (e) => {
           if (e instanceof api.ApiError && e.isUnauthorized) {
             const t = await waitForToken(1500);
             if (t) {
               try {
                 const p = await api.fund.fetchPositions();
-                applyRemotePositions(p?.positions ?? []);
+                applyRemotePositions(p?.positions ?? [], p?.summary ?? null);
                 return;
               } catch {
                 /* 仍然失败 ⇒ 保留上一次的持仓 */
@@ -575,6 +735,80 @@ export function useRemoteOrders(): {
       setLoading(false);
     }
   }, [load]);
+
+  /**
+   * ⭐⭐ **2026-11-18** —— **Socket 推送 ⇒ 订单状态变化 ⇒ 自动重拉**。
+   *
+   * ## 为什么需要
+   *
+   * 涨停板买单提交后，**是否真的买入由后台审核决定**。
+   * ⇒ 后台审核有结果时，前端必须能感知 ⇒ 否则订单永远停在「待成交」。
+   *
+   * ## 机制
+   *
+   * - Socket 推**用户定向消息** ⇒ `App.tsx` 广播 `emitOrderChanged()`；
+   * - 这里订阅 ⇒ **重新拉 `GET /trade/orders`**（权威）
+   *   **+ 重新拉 `GET /fund/positions`**（审核成交后该票才进持仓列表）。
+   *
+   * ⚠️ 推送只当**信号**，数据仍以后端 HTTP 接口为准。
+   */
+  useEffect(() => {
+    if (AUDIT) return;
+    return onOrderChanged(() => {
+      void load();
+      /**
+       * 审核成交 ⇒ 该票会进持仓 ⇒ **持仓也要重拉**。
+       *
+       * ⚠️ 只拉订单不够：订单变「已成交」了，持仓列表却还是旧的
+       *    ⇒ 用户看不到自己买的票。
+       */
+      void api.fund
+        .fetchPositions()
+        .then((p) => {
+          applyRemotePositions(p?.positions ?? [], p?.summary ?? null);
+        })
+        .catch(() => {
+          /* 持仓拉取失败 —— 不影响订单状态更新 */
+        });
+    });
+  }, [load]);
+
+  /**
+   * ⭐⭐ **2026-11-18** —— **轮询兜底**（Socket 推送之外的第二条通道）。
+   *
+   * ## 为什么需要轮询兜底
+   *
+   * Socket 推送是**主通道**，但：
+   * - 后端审核时可能**不推**消息（或推的 `actions` 不是 `sendUserMessage`）；
+   * - Socket 端口挂了 / 预检判定关闭 ⇒ **完全没有推送**。
+   *
+   * ⇒ 没有兜底的话，涨停单会**永远停在「待成交」**，用户看不到审核结果。
+   *
+   * ## ⭐ 零开销设计
+   *
+   * **只有存在 `reviewing`（等后台审核）订单时才轮询**：
+   * - 没有待审订单 ⇒ **不启动定时器** ⇒ 零额外请求；
+   * - 有待审订单 ⇒ 每 **8 秒**拉一次（与行情轮询同频），
+   *   直到该订单不再是 `reviewing`。
+   *
+   * ⚠️ 轮询只调 `GET /trade/orders`（轻量）；
+   *    持仓的刷新交给 Socket 推送 + 用户下拉刷新（持仓本身由后台审核后写入）。
+   */
+  const orders = useAppStore((s) => s.orders);
+  const hasReviewing = useMemo(
+    () => orders.some((o) => o.status === 'reviewing'),
+    [orders],
+  );
+
+  useEffect(() => {
+    if (AUDIT) return;
+    /** 没有待审订单 ⇒ 不轮询（零开销） */
+    if (!hasReviewing) return undefined;
+    const timer = setInterval(() => {
+      void load();
+    }, 8000);
+    return () => clearInterval(timer);
+  }, [hasReviewing, load]);
 
   return { loading, refresh };
 }

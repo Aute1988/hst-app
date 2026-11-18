@@ -91,12 +91,13 @@ import { useTheme } from '../theme/ThemeContext';
 import { glowShadowCss } from '../theme/shadows';
 import { NavBar, SecTitle } from '../components/ui';
 import { findQuote } from '../data/quotes';
+import type { Quote } from '../types/market';
 import { type Constituent } from '../api/market';
 import { useAppStore } from '../store/useAppStore';
 import { useWatchToggle } from '../hooks/useWatchToggle';
 import { fx, fxOrDash, sign, fmtPercent } from '../utils/format';
 import { useLiveQuote, useMarketClock } from '../hooks/useLiveQuotes';
-import { marketStatusText } from '../utils/marketSession';
+import { marketStatusText, marketClockText, useTradeTimeVersion } from '../utils/marketSession';
 import { useRemoteKline, useRemoteOrderBook } from '../hooks/useRemoteData';
 import { KLineChart } from '../components/KLineChart';
 import { FiveDayChart } from '../components/FiveDayChart';
@@ -147,6 +148,23 @@ const MINUTE_OPTIONS = [
  */
 function num(v: unknown): number {
   return typeof v === 'number' && Number.isFinite(v) ? v : 0;
+}
+
+/**
+ * ⭐ **2026-11-18** —— 按代码形态猜市场（详情页兜底行情用）。
+ *
+ * | 代码形态 | 市场 |
+ * |---|---|
+ * | 6 位纯数字 | `CN`（A 股） |
+ * | 4~5 位数字 | `HK`（港股，如 `00700`） |
+ * | 纯字母 | `US`（美股，如 `AAPL`） |
+ */
+function guessDetailMarket(code: string): 'CN' | 'HK' | 'US' {
+  const c = (code ?? '').trim();
+  if (/^\d{6}$/.test(c)) return 'CN';
+  if (/^\d{4,5}$/.test(c)) return 'HK';
+  if (/^[A-Za-z][A-Za-z.\-]*$/.test(c)) return 'US';
+  return 'CN';
 }
 
 /* ------------------------------------------------------------------ *
@@ -281,6 +299,41 @@ export function DetailScreen() {
    *   否则会走到「详情」兜底页。
    */
   const q = findQuote(code);
+  /**
+   * ⭐ **2026-11-18** —— 行情**还没到手**时的兜底行情对象。
+   *
+   * ## 问题
+   *
+   * 持仓类标的（如科创板 `688802`）**不在行情表**里
+   * （`/market/quotes?market=CN` 分页只返回 200 条，全是 `600xxx`）
+   * ⇒ 详情页首屏 `q === undefined`
+   * ⇒ 原实现走 `if (!q) return <只有 NavBar 的空壳/>` ⇒ **整页空白**。
+   *
+   * ## 修复
+   *
+   * 用**最小可用的行情对象**兜底，保证页面**结构完整**（K线 / 盘口 / 资金流 / 买卖按钮都在）：
+   * - `code`：路由里的代码
+   * - `name`：空（标题显示 `--`）
+   * - `mkt`：按代码形态猜
+   * - `p / prev`：0（显示 `--`，**不编造假价**）
+   * - `d`：2 位小数
+   */
+  const fallbackQuote: Quote = useMemo(
+    () => ({
+      code,
+      name: '',
+      mkt: guessDetailMarket(code),
+      exch: '',
+      p: 0,
+      prev: 0,
+      d: 2,
+      idx: false,
+      live: false,
+    }),
+    [code],
+  );
+  /** 实际用于渲染的行情（优先真实行情表） */
+  const qView = q ?? fallbackQuote;
 
   /**
    * ⚠️ **后端接入（2026-11-12）** —— 今开 / 最高 / 最低 / 成交量用**真实数据**。
@@ -348,7 +401,18 @@ export function DetailScreen() {
   const [period, setPeriod] = useState('分时');
   const live = useLiveQuote(code);
   const flash = useFlash(live.p);
-  const clock = useMarketClock();
+  /**
+   * 交易状态时钟（原型 `data-clock`，每秒跳动）。
+   *
+   * ⚠️ **2026-11-19** —— 这里**只用它来触发每秒重渲染**，
+   *    不再用它的时间值（时间值改由 `marketClockText()` 按**市场时区**给出）。
+   */
+  useMarketClock();
+  /**
+   * ⭐⭐ **2026-11-18** —— 订阅后端交易时段版本号
+   * （`GET /config/trade-time` 到位后，交易状态文案自动更新）。
+   */
+  useTradeTimeVersion();
 
   const watchlist = useAppStore((s) => s.watchlist);
   /**
@@ -368,8 +432,8 @@ export function DetailScreen() {
   const [limitUp, setLimitUp] = useState<api.limitUp.LimitUpCheck | null>(null);
   useEffect(() => {
     if (isAuditMode()) return;
-    if (q?.idx) return;
-    if (q?.mkt !== 'CN') return;
+    if (qView.idx) return;
+    if (qView.mkt !== 'CN') return;
     let alive = true;
     api.limitUp
       .fetchLimitUpCheck(code, 'CN')
@@ -380,7 +444,7 @@ export function DetailScreen() {
     return () => {
       alive = false;
     };
-  }, [code, q?.idx, q?.mkt]);
+  }, [code, qView.idx, qView.mkt]);
 
   /**
    * 指数成分股 —— **纯后端**（`GET /market/indices/{code}/constituents`）。
@@ -392,7 +456,7 @@ export function DetailScreen() {
     { name: string; code: string; p: number; c: number; w: number }[] | null
   >(null);  useEffect(() => {
     if (isAuditMode()) return;
-    if (!q?.idx) return;
+    if (!qView.idx) return;
     let alive = true;
     api.market.fetchConstituents(code).then(
       (r) => {
@@ -407,7 +471,7 @@ export function DetailScreen() {
     return () => {
       alive = false;
     };
-  }, [code, q?.idx]);
+  }, [code, qView.idx]);
 
   /** 指数成分股 —— **纯后端**（`GET /market/indices/{code}/constituents`） */
   const allConstituents = useMemo<Constituent[]>(
@@ -438,7 +502,16 @@ export function DetailScreen() {
     return { upCount: u, downCount: d };
   }, [allConstituents]);
 
-  if (!q) {
+  /**
+   * ⭐ **2026-11-18 修复 —— 详情页「空白」**
+   *
+   * 原来 `if (!q) return <只有 NavBar 的空壳/>`
+   * ⇒ 持仓标的（科创板等不在行情表里的）点进来**整页空白**。
+   *
+   * ⇒ 现在：`qView` 兜底（上面）保证页面结构完整，
+   *    这里只在**路由没带 code** 时才走空壳。
+   */
+  if (!code) {
     return (
       <View style={[st.root, { backgroundColor: colors.bg }]}>
         {/**
@@ -472,34 +545,36 @@ export function DetailScreen() {
    * ⇒ 现在：今开/最高/最低/成交量取**真实日 K**（`/market/kline`），
    *    市值取后端 `mktCap`/`marketCap`，后端没有则 `--`。
    */
-  const pv = q.prev;
+  const pv = qView.prev;
   const kv = [
     {
       /** ⚠️ 2026-11-12：今开/最高/最低一律取后端真实日 K；没有则 `--`（不再用 `prev*1.002` 编造） */
       label: '今开',
-      value: todayBar?.o ? fx(todayBar.o, q.d) : '--',
+      value: todayBar?.o ? fx(todayBar.o, qView.d) : '--',
       tone: 'flat' as const,
     },
     {
       label: '最高',
-      value: todayBar?.h ? fx(todayBar.h, q.d) : '--',
+      value: todayBar?.h ? fx(todayBar.h, qView.d) : '--',
       tone: 'up' as const,
     },
     {
       label: '成交量',
-      value: q.idx ? '--' : fmtVol(todayBar?.v ?? 0),
+      value: qView.idx ? '--' : fmtVol(todayBar?.v ?? 0),
       tone: 'flat' as const,
     },
-    { label: '昨收', value: pv ? fx(pv, q.d) : '--', tone: 'flat' as const },
+    { label: '昨收', value: pv ? fx(pv, qView.d) : '--', tone: 'flat' as const },
     {
       label: '最低',
-      value: todayBar?.l ? fx(todayBar.l, q.d) : '--',
+      value: todayBar?.l ? fx(todayBar.l, qView.d) : '--',
       tone: 'down' as const,
     },
     {
       /** ⚠️ 2026-11-12：后端不提供市值 ⇒ 显示 `--`（不再用 `p*3.1` 编造） */
       label: '市值',
-      value: q.idx ? '--' : q.mktCap || (q.marketCap ? fmtVol(q.marketCap) : '--'),
+      value: qView.idx
+        ? '--'
+        : qView.mktCap || (qView.marketCap ? fmtVol(qView.marketCap) : '--'),
       tone: 'flat' as const,
     },
   ];
@@ -508,8 +583,8 @@ export function DetailScreen() {
     <View style={[st.root, { backgroundColor: colors.bg }]}>
       <View style={{ paddingTop: insets.top, backgroundColor: colors.card }}>
         <NavBar
-          title={q.name}
-          subtitle={`${q.code} · ${q.mkt === 'CN' ? 'A股' : q.mkt === 'HK' ? '港股' : '美股'}`}
+          title={qView.name || qView.code}
+          subtitle={`${qView.code} · ${qView.mkt === 'CN' ? 'A股' : qView.mkt === 'HK' ? '港股' : '美股'}`}
           onBack={() => {
             /**
              * ⚠️ **返回兜底**（2026-11-12 用户反馈「回就自动跳回去了」）。
@@ -566,13 +641,13 @@ export function DetailScreen() {
                * ⚠️ **2026-11-14 全接口实测** —— 后端美股个股全部返回 `p = 0`
                *   ⇒ 显示 `--`（诚实空状态），而不是误导性的 `0.00`。
                */}
-              {fxOrDash(live.p, q.d)}
+              {fxOrDash(live.p, qView.d)}
             </Animated.Text>
             <Text style={[st.dtChange, { color: c, fontSize: 14 * fontScale, fontWeight: '600' }]}>
               {live.p > 0 ? (
                 <>
                   {sign(change)}
-                  {fx(change, q.d)}
+                  {fx(change, qView.d)}
                   {' '}
                   {sign(pct)}
                   {fx(pct)}%
@@ -590,9 +665,16 @@ export function DetailScreen() {
            * ⚠️ **2026-11-13**：原型是写死的「交易中」，
            *   ⇒ 收盘后仍显示「交易中」（用户反馈的 bug）。
            *   ⇒ 改为按真实交易时段判断（见 `src/utils/marketSession.ts`）。
+           *
+           * ⭐⭐ **2026-11-18** —— 时段来自**后端** `GET /config/trade-time`
+           *   ⇒ 订阅版本号，后端到位后文案自动更新。
            */}
           <Text style={[st.dtSt, { color: colors.t3, fontSize: 12 * fontScale }]}>
-            {marketStatusText(q.mkt === 'US' ? 'US' : q.mkt === 'HK' ? 'HK' : 'CN', clock)}
+            {marketStatusText(
+              qView.mkt === 'US' ? 'US' : qView.mkt === 'HK' ? 'HK' : 'CN',
+              // ⭐⭐ 2026-11-19：时钟按**市场时区**（与状态判定口径一致）
+              marketClockText(qView.mkt === 'US' ? 'US' : qView.mkt === 'HK' ? 'HK' : 'CN'),
+            )}
           </Text>
 
           {/**
@@ -708,17 +790,17 @@ export function DetailScreen() {
         </View>
 
         {/* ---------- `.ob` 五档盘口（仅个股） ---------- */}
-        {!q.idx ? <OrderBook code={code} /> : null}
+        {!qView.idx ? <OrderBook code={code} /> : null}
 
         {/*
          * ⚠️ 原型 `20261102.html` `openDetail()` L1812：
          *   `${x.idx ? consHtml(k) : stkFlowHtml(k)}`
          * ⇒ **个股详情页底部是「资金流向」区块（不是新闻）**；新闻区块已删除。
          */}
-        {!q.idx ? <StockFundFlow code={code} p={live.p} /> : null}
+        {!qView.idx ? <StockFundFlow code={code} p={live.p} /> : null}
 
         {/* ---------- `.blk#consBox` 成分股（仅指数） ---------- */}
-        {q.idx && allConstituents.length > 0 ? (
+        {qView.idx && allConstituents.length > 0 ? (
           <View style={[st.blk, { backgroundColor: colors.card }]}>
             <View style={st.consSecH}>
               <SecTitle title="成分股" fontScale={fontScale} />
@@ -872,19 +954,19 @@ export function DetailScreen() {
           }}
           scale={0.96}
           duration={120}
-          style={[st.bFav, q.idx && st.bFavIdx]}
+          style={[st.bFav, qView.idx && st.bFavIdx]}
         >
           <Text style={[st.bFavText, { color: '#333333', fontSize: 14.5 * fontScale }]}>
             {watched ? '★ 已自选' : '☆ 加自选'}
           </Text>
         </ScalePressable>
 
-        {!q.idx ? (
+        {!qView.idx ? (
           <>
             <ScalePressable
               onPress={() =>
                 guardAccount(() =>
-                  guardTradePerm(q.mkt, () => navigation.navigate('Trade', { code, side: 'buy' })),
+                  guardTradePerm(qView.mkt, () => navigation.navigate('Trade', { code, side: 'buy' })),
                 )
               }
               scale={0.97}
@@ -902,7 +984,7 @@ export function DetailScreen() {
             <ScalePressable
               onPress={() =>
                 guardAccount(() =>
-                  guardTradePerm(q.mkt, () => navigation.navigate('Trade', { code, side: 'sell' })),
+                  guardTradePerm(qView.mkt, () => navigation.navigate('Trade', { code, side: 'sell' })),
                 )
               }
               scale={0.97}

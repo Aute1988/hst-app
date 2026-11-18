@@ -30,7 +30,7 @@ export function FeatureScreen() {
   const logout = useAppStore((s) => s.logout);
 
   /** 需要登录的功能 */
-  const needLogin = ['资金存入', '资金提取', '资金转换', '我的订单', '账户中心', '我的资金'];
+  const needLogin = ['资金存入', '资金提取', '资金转换', '我的订单', '账户中心', '我的资金', '我的资产'];
 
   /** 已独立实现的功能页 → 跳转到对应路由 */
   const DEDICATED = FEATURE_ROUTES;

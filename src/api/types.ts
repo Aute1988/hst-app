@@ -688,7 +688,111 @@ export interface ApiWallet {
   totalCNYRateTime: number;
   /** ⭐ **v2.8** —— 未换汇的在途金额合计（CNY） */
   pendingSettleCNY?: number;
+  /** ⭐ **v3.3** —— 未换汇的在途金额（分币种） */
+  pendingSettleByCcy?: Record<string, { amount: number; dueDate?: string; ts?: number; count?: number }>;
+  /** ⭐ **v3.3** —— 冻结金额合计（CNY） */
+  frozenCNY?: number;
+  /** ⭐ **v3.3** —— 持有市值合计（CNY） */
+  marketValueCNY?: number;
+  /** ⭐ **v3.3** —— 总资产合计（CNY）= 现金 + 市值 */
+  totalAssetCNY?: number;
+  /**
+   * ⭐⭐ **2026-11-19** —— **账户总盈亏**（后端权威口径）。
+   *
+   * ## 实测响应（`GET /fund/wallet`）
+   *
+   * ```json
+   * "pnl": {
+   *   "floating": 1490,            // 浮动盈亏（持仓未卖出的部分）
+   *   "realized": 358267.91,       // 已实现盈亏（卖出兑现的部分，已扣手续费）
+   *   "total": 359757.91,         // 总盈亏 = floating + realized
+   *   "floatingCNY": 1490,
+   *   "realizedCNY": 358267.91,
+   *   "totalCNY": 359757.91,
+   *   "floatByCcy": { "CNY": 1490 },              // 分币种浮动盈亏
+   *   "realizedByCcy": {                          // 分币种已实现盈亏
+   *     "CNY": { "currency":"CNY", "gross":358620, "sellFee":352.09,
+   *               "buyFee":0, "net":358267.91, "unknownQty":0, "symbols":2 }
+   *   },
+   *   "byCcy": {                                  // 分币种已实现盈亏（简版）
+   *     "CNY": { "currency":"CNY", "gross":358620, "sellFee":352.09,
+   *               "buyFee":0, "net":358267.91, "unknownQty":0, "symbols":2 }
+   *   },
+   *   "gross": 358620, "sellFee": 352.09, "buyFee": 0,
+   *   "trusted": true, "unknownQty": 0, "sellQty": 1000,
+   *   "truncated": false, "unknownCcy": []
+   * }
+   * ```
+   *
+   * ## 口径
+   *
+   * - **`total` = 浮动 + 已实现** ⇒ 资产卡片「总盈亏」应显示这个值；
+   * - `floating` **只算持仓浮动部分**（旧的 `positions.summary.profit`）；
+   * - `realized` 是**卖出已兑现**的盈亏（已扣手续费）。
+   */
+  pnl?: ApiWalletPnl | null;
   updatedAt: number;
+}
+
+/**
+ * ⭐⭐ **2026-11-19** —— **账户总盈亏**（`GET /fund/wallet` 的 `data.pnl`）。
+ *
+ * ⚠️ **分币种已实现盈亏的两种形态**（后端两个字段内容相同）：
+ * - `realizedByCcy` / `byCcy` → `Record<币种, 已实现明细>`
+ * - `floatByCcy` → `Record<币种, 浮动盈亏数字>`
+ */
+export interface ApiWalletPnl {
+  /** 浮动盈亏（持仓未卖出部分） */
+  floating?: number;
+  /** 已实现盈亏（卖出兑现部分，已扣手续费） */
+  realized?: number;
+  /** 总盈亏 = `floating` + `realized` */
+  total?: number;
+  /** 浮动盈亏（CNY 折算） */
+  floatingCNY?: number;
+  /** 已实现盈亏（CNY 折算） */
+  realizedCNY?: number;
+  /** 总盈亏（CNY 折算） */
+  totalCNY?: number;
+  /** 分币种浮动盈亏：`{ CNY: 1490 }` */
+  floatByCcy?: Record<string, number>;
+  /** 分币种已实现盈亏明细 */
+  realizedByCcy?: Record<string, ApiRealizedByCcy>;
+  /** 分币种已实现盈亏明细（简版，内容同 `realizedByCcy`） */
+  byCcy?: Record<string, ApiRealizedByCcy>;
+  /** 已实现盈亏总额（未扣费） */
+  gross?: number;
+  /** 卖出手续费 */
+  sellFee?: number;
+  /** 买入手续费 */
+  buyFee?: number;
+  /** 数据是否可信 */
+  trusted?: boolean;
+  /** 数量不明的持仓数 */
+  unknownQty?: number;
+  /** 已卖出的股数 */
+  sellQty?: number;
+  /** 是否被截断（分页保护） */
+  truncated?: boolean;
+  /** 未评级币种 */
+  unknownCcy?: string[];
+}
+
+/** 分币种已实现盈亏明细 */
+export interface ApiRealizedByCcy {
+  currency: string;
+  /** 卖出总额（未扣费） */
+  gross?: number;
+  /** 卖出手续费 */
+  sellFee?: number;
+  /** 买入手续费 */
+  buyFee?: number;
+  /** 净盈亏（已扣费） */
+  net?: number;
+  /** 数量不明的持仓数 */
+  unknownQty?: number;
+  /** 涉及标的数 */
+  symbols?: number;
 }
 
 export interface ApiFxRate {
@@ -734,8 +838,23 @@ export interface ApiPosition {
   marketValue: number;
   profit: number;
   profitPct: number;
-  dayProfit: number;
-  dayProfitPct: number;
+  /**
+   * ⭐⭐ **2026-11-18** —— 后端 v3.2 字段名是 **`todayProfit`** / `todayProfitPct`
+   *    （旧版叫 `dayProfit` / `dayProfitPct`）⇒ 两个都兼容读。
+   *
+   * 后端实测：
+   * ```json
+   * { "todayProfit": -760, "todayProfitPct": -4.68,
+   *   "todayProfitFrom": "prev_close", "prevPrice": 16.25 }
+   * ```
+   */
+  dayProfit?: number;
+  dayProfitPct?: number;
+  todayProfit?: number;
+  todayProfitPct?: number;
+  /** 后端 v3.2：昨收（旧版叫 `prevClose`） */
+  prevPrice?: number;
+  prevClose?: number;
   currency: string;
   /**
    * ⭐ **v2.8** —— T+1 锁定股数（当日买入、次日才可卖）。
@@ -751,15 +870,57 @@ export interface ApiPosition {
 export interface ApiPositions {
   userId: number;
   positions: ApiPosition[];
-  /** ⭐ **v2.8** —— 汇总（实测含 `lockedQty`） */
+  /**
+   * ⭐⭐ **2026-11-18** —— 汇总（**后端算好的权威合计**）。
+   *
+   * 实测响应：
+   * ```json
+   * { "marketValue": 468380,   // 持有总市值
+   *   "profit": 363720,        // 总盈亏
+   *   "profitPct": 347.53,     // 总盈亏率（%）
+   *   "lockedQty": 1000,       // 总待解锁的持仓（股）
+   *   "unpriced": 0 }          // 没拿到现价的持仓数（**不参与**上面三项合计）
+   * ```
+   *
+   * ⚠️ 这是**全局**合计（跨市场 / 跨币种）⇒ 没有币种拆分。
+   */
   summary?: {
+    /** 持有总市值 */
     marketValue: number;
+    /** 总盈亏 */
     profit: number;
+    /** 总盈亏率（%） */
     profitPct: number;
     /** T+1 锁定股数合计 */
     lockedQty: number;
     /** ⭐ v3.2：拿不到现价的标的数 */
     unpriced?: number;
+    /**
+     * ⭐⭐ **2026-11-18** —— **总当日盈亏**（后端算好的权威值）。
+     *
+     * 后端实测：`{ "todayProfit": -760, "todayProfitCNY": -760 }`
+     */
+    todayProfit?: number;
+    /** 当日盈亏（CNY 折算） */
+    todayProfitCNY?: number;
+    /**
+     * ⭐⭐ **2026-11-18** —— **分币种合计**（`byCcy`）。
+     *
+     * 后端实测：
+     * ```json
+     * [{ "currency": "CNY", "count": 1, "marketValue": 15490,
+     *    "profit": 1490, "todayProfit": -760, "todayProfitCNY": -760 }]
+     * ```
+     */
+    byCcy?: {
+      currency: string;
+      count: number;
+      marketValue?: number;
+      profit?: number;
+      profitPct?: number;
+      todayProfit?: number;
+      todayProfitCNY?: number;
+    }[];
   };
 }
 
@@ -1161,6 +1322,103 @@ export interface ApiMarginTargets {
 
 export interface ApiShortPool {
   list: { code: string; name: string; lendQty: number; fee: number }[];
+}
+
+/* ================================================================== *
+ * 交易时段（`GET /config/trade-time`）
+ * ================================================================== */
+
+/**
+ * ⭐⭐ **2026-11-18** —— 单个时段（集合竞价 / 连续交易）。
+ *
+ * 后端同时给**墙钟字符串**（`"09:15"`）与**绝对时间戳**（`startTs` / `endTs` / `matchTs`）。
+ *
+ * ⚠️ **优先用 `*Ts`** —— 它是后端按**该市场时区**算好的绝对 UTC 毫秒，
+ *    不受设备本地时区影响（前端自己按本地时区解析 `"09:15"` 会在非 UTC+8 设备上算错）。
+ */
+export interface ApiTradeTimeWindow {
+  /** 开始墙钟（`"09:15"`） */
+  start?: string;
+  /** 结束墙钟（`"09:25"`） */
+  end?: string;
+  /** 集合竞价撮合时刻墙钟（`"09:25"`） */
+  match?: string;
+  /** 开始时刻（UTC 毫秒） */
+  startTs?: number;
+  /** 结束时刻（UTC 毫秒） */
+  endTs?: number;
+  /** 撮合时刻（UTC 毫秒） */
+  matchTs?: number;
+}
+
+/**
+ * ⭐⭐ **2026-11-18** —— 单个市场的交易时段配置。
+ *
+ * 实测响应（`GET /config/trade-time`）：
+ * ```json
+ * { "name": "A股", "tz": "Asia/Shanghai", "date": "2025-11-18",
+ *   "isTradeDate": true, "nextTradeDate": "2025-11-19",
+ *   "auction": {
+ *     "open":  { "start":"09:15","end":"09:25","match":"09:25",
+ *                "startTs":1763428500000,"endTs":1763429100000,"matchTs":1763429100000 },
+ *     "close": { "start":"14:57","end":"15:00","match":"15:00",
+ *                "startTs":1763449020000,"endTs":1763449200000,"matchTs":1763449200000 } },
+ *   "trading": [
+ *     { "index":0,"start":"09:30","end":"11:30","startTs":1763429400000,"endTs":1763436600000 },
+ *     { "index":1,"start":"13:00","end":"14:57","startTs":1763442000000,"endTs":1763449020000 } ],
+ *   "noCancelWindow": ["09:20-09:25","14:57-15:00"],
+ *   "holidays": ["2026-01-01","2026-02-16"] }
+ * ```
+ */
+export interface ApiTradeTimeMarket {
+  /** 市场名（`A股` / `港股` / `美股`） */
+  name?: string;
+  /** 时区（`Asia/Shanghai`） */
+  tz?: string;
+  /** 该时区下的当天日期（`YYYY-MM-DD`） */
+  date?: string;
+  /** 当天是否交易日 */
+  isTradeDate?: boolean;
+  /** 下一交易日（`YYYY-MM-DD`） */
+  nextTradeDate?: string;
+  /** 集合竞价（开盘 / 收盘） */
+  auction?: {
+    open?: ApiTradeTimeWindow;
+    close?: ApiTradeTimeWindow;
+  };
+  /** 连续交易时段（上午 / 下午） */
+  trading?: ApiTradeTimeWindow[];
+  /** 不可撤单的窗口（如 `09:20-09:25`） */
+  noCancelWindow?: string[];
+  /** 休市日（`YYYY-MM-DD`） */
+  holidays?: string[];
+}
+
+/**
+ * ⭐⭐ **2026-11-18** —— `GET /config/trade-time` 响应。
+ *
+ * ```json
+ * { "serverTime": 1763424000000, "timezone": "Asia/Shanghai",
+ *   "settle": { "enable": true,
+ *     "CN": { "pos": 1, "fund": 1 }, "HK": { "pos": 0, "fund": 2 },
+ *     "US": { "pos": 0, "fund": 1 } },
+ *   "markets": { "CN": { ... }, "HK": { ... }, "US": { ... } } }
+ * ```
+ */
+export interface ApiTradeTime {
+  /** 后端当前时间（UTC 毫秒） */
+  serverTime?: number;
+  /** 服务端时区 */
+  timezone?: string;
+  /** T+1 交收规则（各市场：持仓交收天数 / 资金交收天数） */
+  settle?: {
+    enable?: boolean;
+    CN?: { pos?: number; fund?: number };
+    HK?: { pos?: number; fund?: number };
+    US?: { pos?: number; fund?: number };
+  };
+  /** 各市场交易时段 */
+  markets?: Partial<Record<'CN' | 'HK' | 'US', ApiTradeTimeMarket>>;
 }
 
 /**

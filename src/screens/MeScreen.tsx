@@ -56,7 +56,7 @@ const ACCOUNT_TYPE_LABEL: Record<'cn' | 'hk' | 'us', string> = {
 
 /**
  * 功能宫格 —— 对应原型 `20261106.html` L1655 的 `ME_GRID`：
- *   我的资金  账户中心  资金存入  资金提取
+ *   我的资产  账户中心  资金存入  资金提取
  *   资金转换  交易权限  我的订单  在线客服
  *
  * ⚠️ 原型 L1666：菜单列表中新增「**活动中心**」（在「资金记录」与「帮助中心」之间），
@@ -64,9 +64,12 @@ const ACCOUNT_TYPE_LABEL: Record<'cn' | 'hk' | 'us', string> = {
  *
  * ⚠️ 用户需求（2026-11-08）：「活动中心」入口**已在菜单列表中屏蔽**（仅隐藏入口，
  *    页面与路由保留）。
+ *
+ * ⭐ **2026-11-19 用户需求** —— 「我的资金」文案改为「**我的资产**」
+ *    （与「资产」Tab 页标题一致）。
  */
 const GRID = [
-  { label: '我的资金', icon: 资产 },
+  { label: '我的资产', icon: 资产 },
   { label: '账户中心', icon: 账户中心 },
   { label: '资金存入', icon: 转入资金 },
   { label: '资金提取', icon: 转出资金 },
@@ -212,10 +215,13 @@ export function MeScreen() {
    * 原代码硬编码 `${org} · ${phone||email}`，完全忽略了 `user.nickname`
    * ⇒ 用户在「设置」里改完昵称回到「我的」页看到的还是旧的手机号/邮箱前缀。
    * 原型 `nickName()`（`20261102.html` L2246）也是 `FS.nick || (org · email)`。
+   *
+   * ⚠️ **2026-11-18 上线前清理** —— 兜底值从 `'demo'` 改为 `'用户'`
+   *    （`'demo'` 是明显的演示痕迹，线上不能出现）。
    */
   const displayName = user.logged
     ? user.nickname ||
-      `${user.org ? `${user.org} · ` : ''}${user.phone || user.email?.split('@')[0] || 'demo'}`
+      `${user.org ? `${user.org} · ` : ''}${user.phone || user.email?.split('@')[0] || '用户'}`
     : '登录 / 注册';
   const displaySub = user.logged
     ? account.opened

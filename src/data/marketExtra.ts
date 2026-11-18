@@ -1,5 +1,8 @@
 /**
- * 资金流向 / 大宗交易 / 盘前盘后 / 两融 / 战略配售 演示数据
+ * 资金流向 / 大宗交易 / 盘前盘后 / 两融 / 战略配售 —— **类型定义与空占位**
+ *
+ * ⚠️ **2026-11-18 上线前清理** —— 数值全部来自后端接口，
+ *    本文件只保留**类型**与**空数组占位**（供引用兼容）。
  */
 import type { MarketKey } from '../types/market';
 
@@ -213,18 +216,25 @@ export interface MarginTarget {
 
 export const MARGIN_TARGETS: MarginTarget[] = [];
 
-/** 融券池（演示） */
+/** 融券池（后端数据源，`GET /margin/short-pool`） */
 export const SHORT_POOL: { code: string; lendQty: number; fee: number }[] = [];
 
-/** 两融规则说明 */
-export const MARGIN_RULES = [
-  { label: '融资买入', value: '以信用额度买入，A股专有' },
-  { label: '融券卖出', value: '借入证券卖出，需先有可用券源' },
-  { label: '直接还款', value: '偿还融资本金与利息' },
-  { label: '买券还券', value: '以买入的证券归还融券负债' },
-  { label: '维持担保比例', value: '低于 130% 触发追缴' },
-  { label: '适用范围', value: '仅支持 A股，港股、美股暂不支持' },
-];
+/**
+ * ⭐⭐ **2026-11-18** —— **已删除静态两融规则 `MARGIN_RULES`**。
+ *
+ * ## 为什么删
+ *
+ * 两融规则只来自后端 `GET /config/margin-rules`
+ * （实测返回 6 条真实规则，与这份写死的内容逐字相同）。
+ *
+ * 这份写死的清单是**死代码**（`MarginScreen` 早就改用后端），
+ * 但它有**真实危害**：
+ * - 后端调整规则（改维持担保比例、改适用范围）⇒ 前端这份**不会更新**
+ *   ⇒ 页面显示的规则与后台实际执行**不一致**
+ *   ⇒ 涉及**杠杆风险告知**，属于合规问题。
+ *
+ * ⇒ 删除。页面直接用后端返回（`MarginScreen` 的 `useRemoteMarginRules()`）。
+ */
 
 /* ------------------------------------------------------------------ *
  * 战略配售

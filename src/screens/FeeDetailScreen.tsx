@@ -179,18 +179,34 @@ export function FeeDetailScreen() {
   }, [records]);
 
   /**
-   * ⚠️ **后端接入** —— 收费标准说明（`GET /config/fee-rates` 的 `note` 字段）。
+   * ⭐⭐ **2026-11-18** —— 收费标准说明（`GET /config/fee-rates` 的 `note` 字段）。
    *
-   * 后端实测 `note` 与原型静态文案**完全一致**；接上后如有调整自动生效。
+   * ## 数据来源
+   *
+   * 后端 `GET /config/fee-rates` —— 实测返回的 `note` 与原型静态文案**逐字一致**。
+   *
+   * ## 降级
+   *
+   * 后端不可用时用 `FEE_RATE_NOTE`（写死的原型文案）⇒ 但**必须标记**
+   * `isFallback = true`，让页面上能提示「费率说明暂不可用」，
+   * 而不是让用户以为看到的是后端的最新费率。
+   *
+   * ⚠️ **为什么不能删掉降级值**：后端 `note` 是纯文案，没有它 ⇒
+   *    后端一挂，页面底部就**完全没有费率说明**（更糟）。
    */
   const [feeNote, setFeeNote] = useState<string>(FEE_RATE_NOTE);
+  const [isFeeNoteFallback, setIsFeeNoteFallback] = useState(true);
   useEffect(() => {
     if (isAuditMode()) return;
     let alive = true;
     api.content
       .fetchFeeRates()
       .then((r) => {
-        if (alive && r?.note) setFeeNote(r.note);
+        if (!alive) return;
+        if (r?.note) {
+          setFeeNote(r.note);
+          setIsFeeNoteFallback(false);
+        }
       })
       .catch(() => {});
     return () => {
@@ -276,6 +292,24 @@ export function FeeDetailScreen() {
           </View>
         )}
 
+        {/**
+         * ⭐⭐ **2026-11-18** —— 费率说明脚注。
+         *
+         * ⚠️ 后端 `GET /config/fee-rates` 不可用时，这里显示的是**写死的降级文案**
+         *    ⇒ 明确标注「暂不可用」，不能让用户以为这是后台的最新费率。
+         */}
+        {isFeeNoteFallback ? (
+          <Text
+            style={{
+              marginHorizontal: 12,
+              marginTop: 8,
+              color: '#E8A33A',
+              fontSize: 11.5 * fontScale,
+            }}
+          >
+            费率说明暂不可用，以下为默认说明
+          </Text>
+        ) : null}
         <Note>{feeNote}</Note>
       </ScrollView>
     </View>

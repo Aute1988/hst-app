@@ -272,7 +272,7 @@ export function NicknameSheet({
         <TextInput
           value={text}
           onChangeText={setText}
-          placeholder="HS8888 · demo"
+          placeholder="请输入昵称"
           placeholderTextColor={colors.t3}
           maxLength={16}
           autoFocus
@@ -397,12 +397,11 @@ export function PasswordSheet({
        * ⚠️ **2026-11-15 用户反馈：「获取验证码后不输入验证码也可注册登录」** ——
        *   根因：把后端返回的 `testCode` **直接写进了输入框** ⇒ 看起来「没填验证码也成功了」。
        * ⇒ 现在**只提示、不自动填**。
+       *
+       * ⚠️ **2026-11-18 上线前清理** —— 后端生产环境**已不再返回 `testCode`**
+       *    ⇒ 一律提示「验证码已发送，请查收邮箱」，不再展示明文验证码。
        */
-      if (r?.testCode) {
-        showToast(`验证码已发送：${r.testCode}`);
-      } else {
-        showToast('验证码已发送');
-      }
+      showToast('验证码已发送，请查收邮箱');
     } catch (e) {
       const msg =
         e instanceof api.ApiError

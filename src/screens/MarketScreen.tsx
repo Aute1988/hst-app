@@ -43,7 +43,7 @@ import { GradientText } from '../components/hero';
 import { useAppStore } from '../store/useAppStore';
 import { useMarketClock } from '../hooks/useLiveQuotes';
 import { ALL_QUOTES } from '../data/quotes';
-import { marketStatusText } from '../utils/marketSession';
+import { marketStatusText, marketClockText, useTradeTimeVersion } from '../utils/marketSession';
 import { calcChange } from '../utils/format';
 import { useRemoteWatchlist, useRemoteMarket, useRemoteIndices } from '../hooks/useRemoteData';
 import { useAccountGuard } from '../hooks/useAccountGuard';
@@ -144,8 +144,13 @@ export function MarketScreen() {
   const [tab, setTab] = useState('A股');
   const [refreshing, setRefreshing] = useState(false);
 
-  /** 交易状态时钟（原型 `data-clock`，每秒跳动） */
-  const clock = useMarketClock();
+  /**
+   * 交易状态时钟（原型 `data-clock`，每秒跳动）。
+   *
+   * ⚠️ **2026-11-19** —— 这里**只用它来触发每秒重渲染**，
+   *    不再用它的时间值（时间值改由 `marketClockText()` 按**市场时区**给出）。
+   */
+  useMarketClock();
 
   const watchlist = useAppStore((s) => s.watchlist);
   /**
@@ -196,11 +201,21 @@ export function MarketScreen() {
    * ⚠️ **2026-11-13**：原型是写死的「交易中 <clock>」，
    *   ⇒ 收盘后仍显示「交易中」（用户反馈的 bug）。
    *   ⇒ 改为按真实交易时段判断（见 `src/utils/marketSession.ts`）。
+   *
+   * ⭐⭐ **2026-11-18** —— 时段来自**后端** `GET /config/trade-time`
+   *   ⇒ 订阅版本号，后端到位后文案自动更新。
+   */
+  useTradeTimeVersion();
+  /**
+   * ⭐⭐ **2026-11-19** —— 时钟改用**各市场自己的时区**（后端 `markets[mkt].tz`）。
+   *
+   * 之前用**设备本地时间**（`useMarketClock`）⇒ 海外设备 / 设备时钟被改时，
+   * 「交易中」后面的时钟与状态判定（用后端 `serverTime`）**对不上**。
    */
   const MKT_STATUS: Record<MarketKey, string> = {
-    CN: marketStatusText('CN', clock),
-    HK: marketStatusText('HK', clock),
-    US: marketStatusText('US', clock),
+    CN: marketStatusText('CN', marketClockText('CN')),
+    HK: marketStatusText('HK', marketClockText('HK')),
+    US: marketStatusText('US', marketClockText('US')),
   };
 
   /**
