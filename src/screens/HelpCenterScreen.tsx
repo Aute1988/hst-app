@@ -315,7 +315,7 @@ function FaqRow({
       {/* 折叠内容（高度动画） */}
       <Animated.View style={collapse.style}>
         <View
-          style={st.answerInner}
+          style={[st.answerInner, collapse.innerStyle]}
           onLayout={(e) => collapse.onLayout(e.nativeEvent.layout.height)}
         >
           <Text style={[st.answer, { color: '#677085', fontSize: 12.5 * fontScale }]}>{answer}</Text>

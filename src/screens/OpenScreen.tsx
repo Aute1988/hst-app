@@ -478,11 +478,31 @@ function MarketSection({
       </ScalePressable>
 
       {/* 折叠内容：始终挂载，通过 onLayout 测量真实高度 */}
+      {/**
+       * ⚠️⚠️ **2026-11-19 修复（APK 上持仓折叠点不开）**
+       *
+       * ## 根因（Yoga 布局死锁，非 JS 逻辑）
+       * 外层 `Animated.View` 带**确定的 `height`**（收起时 = 0）。
+       * Yoga 计算子节点 flex basis 时，父容器主轴尺寸已确定
+       * ⇒ 内层 `hmDropInner` 的 flex basis 被压成父高度（= 0）
+       * ⇒ `onLayout` 量到的内容高度**恒为 0** ⇒ `contentH` 永远是 0
+       * ⇒ `outputRange: [0, 0]` ⇒ 展开高度恒为 0 ⇒ **点多少次都打不开**。
+       *
+       * （H5 用 CSS 排版，子元素按内容自然高度 ⇒ 正常。所以只有 APK 有问题。）
+       *
+       * ## 修复
+       * 内层容器改成**绝对定位**（`position:absolute; left/right/top: 0`）——
+       * 绝对定位的子节点**不参与父容器高度计算** ⇒ 永远按内容自然高度布局
+       * ⇒ `onLayout` 总能量到真实高度 ⇒ `contentH` 正确 ⇒ 折叠可正常开合。
+       *
+       * ⚠️ 绝对定位相对**最近的非静态祖先**定位 ⇒ 外层 `hmDrop` 必须
+       *    是 `position: relative`（下面 `st.hmDrop` 已加）。
+       */}
       <Animated.View style={[st.hmDrop, drop]} pointerEvents={open ? 'auto' : 'none'}>
         <View
           onLayout={(e) => {
             const h = e.nativeEvent.layout.height;
-            if (Math.abs(h - contentH) > 1) setContentH(h);
+            if (h > 0 && Math.abs(h - contentH) > 1) setContentH(h);
           }}
           style={st.hmDropInner}
         >
@@ -2079,8 +2099,19 @@ const st = StyleSheet.create({
   hmNum: { fontVariant: ['tabular-nums'], letterSpacing: 0.2 },
   hmCur: { fontSize: 11, color: '#A3ABBA' },
   hmArrow: { marginLeft: 'auto', fontSize: 18 },
-  hmDrop: { overflow: 'hidden' },
-  hmDropInner: {},
+  /**
+   * ⚠️ **2026-11-19 修复（APK 折叠点不开）** —— 折叠容器必须是 `position: relative`。
+   *
+   * 测量用的内层容器 `hmDropInner` 改成了**绝对定位**
+   * （绝对定位的子节点不参与父容器高度计算 ⇒ 才能量到内容真实高度）。
+   * 绝对定位相对**最近的非静态祖先**定位 ⇒ 这里显式声明 `relative`，
+   * 保证内层始终贴着折叠容器的左上角，而不是飘到更外层祖先去。
+   */
+  hmDrop: { overflow: 'hidden', position: 'relative' },
+  /**
+   * 测量容器 —— **绝对定位**，让 Yoga 按内容自然高度布局（否则被父容器 0 高度压成 0）。
+   */
+  hmDropInner: { position: 'absolute', left: 0, right: 0, top: 0 },
 
   /** ⚠️ 2026-11-12：无后端持仓时的空状态 */
   hmEmpty: {

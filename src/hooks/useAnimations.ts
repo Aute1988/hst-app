@@ -518,11 +518,37 @@ export function useCollapse(open: boolean, height: number, duration = 250) {
 
   return useMemo(
     () => ({
-      height: value.interpolate({ inputRange: [0, 1], outputRange: [0, height] }),
+      /**
+       * ⚠️⚠️ **2026-11-19 修复（APK 折叠点不开）** —— **未测量到高度时不能锁死 0**。
+       *
+       * ## 症状
+       * 资产页「持仓分布」里 A股 / 港股 / 美股 的折叠，**APK 上点不开**（H5 正常）。
+       *
+       * ## 根因（Yoga 布局，非 JS 逻辑）
+       * 折叠容器 `hmDrop` 带**确定的 `height`**（收起时 = 0）。
+       * Yoga 计算子节点 flex basis 时，父容器主轴尺寸已确定 ⇒
+       * 子节点 `hmDropInner` 的 flex basis 被压成父高度（= 0）
+       * ⇒ `onLayout` 量到的内容高度**恒为 0** ⇒ `contentH` 永远是 0
+       * ⇒ `outputRange: [0, 0]` ⇒ 无论点几次，展开高度都是 0 ⇒ **完全点不开**。
+       *
+       * （H5 用 CSS 排版，子元素按内容自然高度 ⇒ 正常。只有 APK 受影响。）
+       *
+       * ## 修复
+       * 高度还没量出来（`height <= 0`）时**不要**把高度写死成 0：
+       * - `open === true`  ⇒ **不设 `height`**（交给 Yoga 自然撑开），
+       *   这样内容能被量到真实高度，`onLayout` 回填 `contentH` 后就能正常动画。
+       * - `open === false` ⇒ 保持 `height: 0`（收起状态正确）。
+       */
+      height:
+        height > 0
+          ? value.interpolate({ inputRange: [0, 1], outputRange: [0, height] })
+          : open
+            ? undefined
+            : 0,
       opacity: value.interpolate({ inputRange: [0, 0.4, 1], outputRange: [0, 0.6, 1] }),
       overflow: 'hidden' as const,
     }),
-    [height, value],
+    [height, open, value],
   );
 }
 
@@ -558,17 +584,59 @@ export function useCollapseAuto(open: boolean, duration = 250) {
 
   const style = useMemo(
     () => ({
-      height: value.interpolate({
-        inputRange: [0, 1],
-        outputRange: [0, contentH],
-      }),
+      /**
+       * ⚠️⚠️ **2026-11-19 修复（APK 折叠点不开）** —— 与 `useCollapse` 同一根因。
+       *
+       * 高度还没量出来（`contentH === 0`）时**不能**把高度写死成 0，
+       * 否则 `outputRange: [0, 0]` ⇒ 展开后高度恒为 0 ⇒ 点不开。
+       *
+       * - `open === true`  ⇒ 不设 `height`（交给 Yoga 自然撑开），
+       *   让内容能被量到真实高度，回填 `contentH` 后即可正常动画。
+       * - `open === false` ⇒ 保持 `height: 0`（收起状态正确）。
+       */
+      height:
+        contentH > 0
+          ? value.interpolate({ inputRange: [0, 1], outputRange: [0, contentH] })
+          : open
+            ? undefined
+            : 0,
       opacity: value.interpolate({ inputRange: [0, 0.35, 1], outputRange: [0, 0.7, 1] }),
       overflow: 'hidden' as const,
+      /**
+       * 必须是 `position: relative` —— 内层测量容器是绝对定位，
+       * 需要一个非静态祖先来锚定（否则会飘到更外层祖先去）。
+       */
+      position: 'relative' as const,
     }),
-    [contentH, value],
+    [contentH, open, value],
   );
 
-  return { style, onLayout };
+  /**
+   * ⚠️⚠️ **2026-11-19** —— 测量用的内层容器必须**绝对定位**。
+   *
+   * ## 为什么
+   * 折叠容器 `Animated.View` 带**确定的 `height`**（收起时 = 0）。
+   * Yoga 计算子节点 flex basis 时，父容器主轴尺寸已确定
+   * ⇒ 子节点 flex basis 被压成父高度（= 0）
+   * ⇒ `onLayout` 量到的内容高度**恒为 0** ⇒ 死锁（APK 专属，H5 走 CSS 不受影响）。
+   *
+   * **绝对定位**的子节点**不参与父容器的高度计算**
+   * ⇒ 永远按内容自然高度布局 ⇒ `onLayout` 总能量到真实高度。
+   *
+   * 配合上面的 `height` 回退，展开动画即可正常工作。
+   */
+  const innerStyle = useMemo(
+    () =>
+      ({
+        position: 'absolute' as const,
+        left: 0,
+        right: 0,
+        top: 0,
+      }) as const,
+    [],
+  );
+
+  return { style, innerStyle, onLayout };
 }
 
 /**

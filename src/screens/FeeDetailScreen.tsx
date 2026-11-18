@@ -472,7 +472,7 @@ function FeeRecordRow({
       <Animated.View style={collapse.style}>
         <View
           onLayout={(e) => collapse.onLayout(e.nativeEvent.layout.height)}
-          style={st.feeBoxWrap}
+          style={[st.feeBoxWrap, collapse.innerStyle]}
         >
           <View style={[st.feeBox, { backgroundColor: colors.tint }]}>
             {rec.items.map((f) => (
