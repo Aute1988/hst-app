@@ -193,23 +193,24 @@ export function MyFundsScreen() {
 
   const mv = rows.reduce((s, r) => s + r.mv, 0);
   /**
-   * ⭐⭐⭐ **2026-11-19** —— 「持仓盈亏」**直接按后端字段显示**。
+   * ⭐⭐⭐ **2026-11-19 用户确认** —— 「持仓盈亏」= **`pnl.floatByCcy[币种]`**（浮动盈亏）。
    *
-   * ## 后端口径（`GET /fund/wallet` 的 `data.pnl`）
+   * ## 后端口径（`GET /fund/wallet` → `data.pnl`）
    *
    * ```json
-   * "pnl": { "floating":1490, "realized":358267.91, "total":359757.91,
-   *          "floatByCcy":{ "CNY":1490 },
+   * "pnl": { "floating":1700, "realized":358267.91, "total":359967.91,
+   *          "floatByCcy":{ "CNY":1700 },
    *          "realizedByCcy":{ "CNY":{ "gross":358620, "net":358267.91 } } }
    * ```
    *
-   * ## 取值（**直接按字段**）
+   * ## 取值：**只取浮动部分**
    *
-   * - `floatByCcy[币种]` ⇒ 浮动盈亏；
-   * - `realizedByCcy[币种].net` ⇒ 已实现盈亏（已扣手续费）；
-   * - 相加 ⇒ 总盈亏。
+   * - `floatByCcy[币种]` ⇒ 该市场**持仓浮动盈亏**（未卖出部分）；
+   * - ❌ **不加** `realizedByCcy` ⇒ 那是**已卖出兑现**的钱（358,267.91），
+   *   与当前持仓无关，加进来会让这格显示 +359,967.91，
+   *   和下面表格逐行的「盈亏」（1,700）**自相矛盾**。
    *
-   * ⚠️ 之前用的是**逐条持仓浮动盈亏求和** ⇒ **漏掉卖出已兑现的部分**。
+   * ⇒ 现在这格与表格逐行 `positions[].profit` 求和**口径一致**。
    *
    * ⚠️ **2026-11-19** —— 持仓已按市场隔离 ⇒ 后端 `pnl` 的分币种数据
    *    就是**原币**口径 ⇒ **不做折算**（`holdingRate` 会把数字算错）。
@@ -223,9 +224,7 @@ export function MyFundsScreen() {
      */
     void fundsVersion;
     if (!WALLET_PNL.hasData) return null;
-    return (
-      (WALLET_PNL.floatByCcy[cur] ?? 0) + (WALLET_PNL.realizedByCcy[cur] ?? 0)
-    );
+    return WALLET_PNL.floatByCcy[cur] ?? 0;
   }, [cur, fundsVersion]);
 
   const pl = plPnl ?? rows.reduce((s, r) => s + r.pl, 0);
