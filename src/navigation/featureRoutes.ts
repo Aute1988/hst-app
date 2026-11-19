@@ -24,6 +24,7 @@ export type DedicatedRoute =
   | 'PrePostMarket'
   | 'FundFlow'
   | 'CustomerService'
+  | 'CustomerServiceWeb'
   | 'Activities'
   | 'TradePermission'
   | 'HelpCenter'
@@ -73,15 +74,12 @@ export const FEATURE_ROUTES: Record<string, DedicatedRoute> = {
 
   // 服务
   /**
-   * ⚠️⚠️ **2026-11-19** —— 「在线客服」**从路由表里移除**。
+   * ⚠️⚠️ **2026-11-19** —— 「在线客服」指向 **App 内嵌 WebView** 页
+   *    （`CustomerServiceWebScreen`），打开客服官网 `https://www.xsklaa.cn/`。
    *
-   * 用户需求：所有「在线客服」入口都改为**弹出系统浏览器**打开
-   * `https://www.xsklaa.cn/`（见 `src/utils/customerService.ts`），
-   * 不再进 App 内的 `CustomerServiceScreen` 聊天页。
-   *
-   * ⇒ 保留映射会导致某个漏改的入口**静默跳进 App 内聊天页**，
-   *    与用户预期不一致 ⇒ 直接删掉，让它落到 `FeatureScreen` 占位（更容易暴露问题）。
+   * ⚠️ **不是** `CustomerService`（旧的 App 内聊天页）—— 那个页面已不再作为入口。
    */
+  在线客服: 'CustomerServiceWeb',
   活动中心: 'Activities',
   交易权限: 'TradePermission',
   帮助中心: 'HelpCenter',

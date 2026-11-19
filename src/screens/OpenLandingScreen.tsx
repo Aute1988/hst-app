@@ -11,7 +11,6 @@ import { useNavigation } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { useTheme } from '../theme/ThemeContext';
 import { OpenAccountHero } from '../components/OpenAccountHero';
-import { openCustomerService } from '../utils/customerService';
 import type { RootStackParamList } from '../navigation/routes';
 
 type Nav = NativeStackNavigationProp<RootStackParamList>;
@@ -49,16 +48,16 @@ export function OpenLandingScreen() {
          * ⚠️ 用户需求 2：开户页**占满**屏幕（不留底部空白）。
          *
          * ⚠️⚠️ **2026-11-19 用户需求** —— 点击「一键联系客服」→
-         * **弹出系统浏览器**打开客服官网 `https://www.xsklaa.cn/`。
+         * 进 **App 内嵌 WebView** 打开客服官网 `https://www.xsklaa.cn/`。
          *
-         * （之前是跳 App 内的 `CustomerServiceScreen` 聊天页。）
+         * （初版是跳系统浏览器；现按用户要求改为 App 内打开。）
          */}
         <OpenAccountHero
           fill
           topInset={insets.top}
           onPrimary={() => navigation.navigate('OpenAccount')}
           onLogin={() => navigation.navigate('Auth')}
-          onContactService={() => openCustomerService()}
+          onContactService={() => navigation.navigate('CustomerServiceWeb')}
         />
       </ScrollView>
     </View>

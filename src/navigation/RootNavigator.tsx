@@ -38,6 +38,7 @@ import { BlockTradeScreen } from '../screens/BlockTradeScreen';
 import { PrePostMarketScreen } from '../screens/PrePostMarketScreen';
 import { FundFlowScreen } from '../screens/FundFlowScreen';
 import { CustomerServiceScreen } from '../screens/CustomerServiceScreen';
+import { CustomerServiceWebScreen } from '../screens/CustomerServiceWebScreen';
 import { ActivitiesScreen } from '../screens/ActivitiesScreen';
 import { TradePermissionScreen } from '../screens/TradePermissionScreen';
 import { TradePermissionDocScreen } from '../screens/TradePermissionDocScreen';
@@ -323,6 +324,13 @@ export function RootNavigator() {
         <Stack.Screen name="PrePostMarket" component={sub(PrePostMarketScreen, 'PrePostMarket')} />
         <Stack.Screen name="FundFlow" component={sub(FundFlowScreen, 'FundFlow')} />
         <Stack.Screen name="CustomerService" component={sub(CustomerServiceScreen, 'CustomerService')} />
+        {/**
+         * ⚠️ **2026-11-19** —— 「在线客服」改为 **App 内嵌 WebView**（不跳浏览器）。
+         */}
+        <Stack.Screen
+          name="CustomerServiceWeb"
+          component={sub(CustomerServiceWebScreen, 'CustomerServiceWeb')}
+        />
         <Stack.Screen name="Activities" component={sub(ActivitiesScreen, 'Activities')} />
         <Stack.Screen name="TradePermission" component={sub(TradePermissionScreen, 'TradePermission')} />
         <Stack.Screen name="TradePermissionDoc" component={sub(TradePermissionDocScreen, 'TradePermissionDoc')} />

@@ -78,6 +78,13 @@ export type RootStackParamList = {
   /* ---------------- 服务类 ---------------- */
   /** 在线客服 */
   CustomerService: undefined;
+  /**
+   * 在线客服（**App 内嵌 WebView** 打开客服官网）
+   *
+   * ⚠️ **2026-11-19 用户需求** —— 「在线客服」改为在 App 内部打开
+   *    `https://www.xsklaa.cn/`，不跳系统浏览器。
+   */
+  CustomerServiceWeb: undefined;
   /** 活动中心 */
   Activities: undefined;
   /** 交易权限（港股 / 美股） */

@@ -1,20 +1,17 @@
 /**
- * 在线客服 —— 打开**系统浏览器**的客服网址
+ * 在线客服 —— **在 App 内打开**客服官网
  *
- * ⚠️ **2026-11-19 用户需求** —— 「在线客服」不再进 App 内的聊天页，
- *    改为**弹出系统浏览器**打开客服官网 `https://www.xsklaa.cn/`。
+ * ⚠️ **2026-11-19 用户需求**（演进）——
+ *   1. 初版：所有「在线客服」入口用 `Linking.openURL` 跳**系统浏览器**。
+ *   2. 现版：改为在 **App 内部**打开（内嵌 WebView），**不跳浏览器**。
  *
- * ## 覆盖的入口
- * - 「我的」宫格 → 在线客服
- * - 「市场」宫格 → 在线客服（A股 / 港股 / 美股）
- * - 「资产」页右上角 → 客服图标
- * - 「开户」落地页 / 资产页 → 一键联系客服
- * - 「帮助中心」→ 在线客服
+ * ## 实现
+ * 走 `CustomerServiceWebScreen`（内嵌 `react-native-webview`），
+ * 地址 `https://www.xsklaa.cn/`。
  *
- * ## 为什么用 `Linking.openURL`
- * `Linking.openURL` 走系统 Intent（安卓）/ `UIApplication`（iOS）
- * ⇒ **唤起设备本地的默认浏览器**，而不是 App 内置 WebView。
- * ⇒ 用户看到的是真正的浏览器页面（可登录、可跳转客服系统）。
+ * ## 为什么保留 `Linking.openURL`
+ * 客服站若跳出 App 内打不开的东西（跳外部 App / 支付 / 下载），
+ * 内嵌页右上角提供「浏览器打开」出口 ⇒ 这里保留导出供页面内兜底使用。
  */
 import { Linking } from 'react-native';
 
@@ -22,11 +19,12 @@ import { Linking } from 'react-native';
 export const CUSTOMER_SERVICE_URL = 'https://www.xsklaa.cn/';
 
 /**
- * 打开客服官网（系统浏览器）
+ * 用**系统浏览器**打开客服官网。
  *
- * @param onError 打开失败时的回调（一般是 `showToast`）
+ * ⚠️ 这是「App 内打不开」时的**兜底出口**（内嵌页右上角 / 加载失败态的按钮），
+ *    正常入口请用 `navigate('CustomerServiceWeb')`。
  */
-export function openCustomerService(onError?: (msg: string) => void): void {
+export function openCustomerServiceInBrowser(onError?: (msg: string) => void): void {
   Linking.openURL(CUSTOMER_SERVICE_URL)
     .then(() => {
       /* 打开成功，无需处理 */

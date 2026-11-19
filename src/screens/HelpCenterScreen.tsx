@@ -15,7 +15,6 @@ import { Search } from '../icons/generated';
 import { useCollapseAuto } from '../hooks/useAnimations';
 import { ScalePressable, ShiftPressable } from '../components/press';
 import { isAuditMode } from '../utils/audit';
-import { openCustomerService } from '../utils/customerService';
 import * as api from '../api';
 import type { ApiFaq } from '../api/types';
 import type { RootStackParamList } from '../navigation/routes';
@@ -154,7 +153,7 @@ export function HelpCenterScreen() {
             这是用户明确指定的偏离，故只保留「在线客服」一个按钮，并独占整行。 */}
         <View style={st.actionRow}>
           <ShiftPressable
-            onPress={() => openCustomerService()}
+            onPress={() => navigation.navigate('CustomerServiceWeb')}
             style={[
               st.actionBtn,
               {
