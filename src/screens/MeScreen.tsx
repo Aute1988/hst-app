@@ -34,6 +34,7 @@ import {
 import { FEATURE_ROUTES } from '../navigation/featureRoutes';
 import { useAccountGuard } from '../hooks/useAccountGuard';
 import { useToast } from '../components/toast';
+import { openCustomerService } from '../utils/customerService';
 import { ConfirmDialog } from '../components/confirmDialog';
 import { openProgress } from '../utils/openProgress';
 import { isAuditMode } from '../utils/audit';
@@ -104,12 +105,25 @@ const ACCOUNT_REQUIRED_GRID = new Set([
  * ...
  * F.客服 = () => { push(`<div class="nav">…在线客服…</div>…`) }
  * ```
- * ⇒ `F.客服` **没有任何 `needLogin()` / `needAcct()` 拦截**，
- *   是全站唯一不需要任何前置条件的二级功能页（智能客服问答）。
+ * ⇒ `F.客服` **没有任何 `needLogin()` / `needAcct()` 拦截**。
  *
- * 故宫格点击「在线客服」时**直接进页面**，不走 `guardLogin`。
+ * ⚠️ **2026-11-19** —— 「在线客服」已改为**外链**（见下面的 `EXTERNAL_LINKS`），
+ *    在守卫逻辑**之前**就 return 了 ⇒ 这条规则对「在线客服」已不生效，
+ *    但保留作兜底（万一以后再加回 App 内客服页）。
  */
 const NO_GUARD_GRID = new Set(['在线客服']);
+
+/**
+ * ⚠️⚠️ **2026-11-19 用户需求** —— 「在线客服」改为**打开系统浏览器**。
+ *
+ * 不再进 App 内的 `CustomerServiceScreen` 聊天页，
+ * 改为 `Linking.openURL('https://www.xsklaa.cn/')` 唤起**设备本地浏览器**。
+ *
+ * ⇒ 因为是外链，**不需要**登录 / 开户（也就不再需要任何守卫）。
+ */
+const EXTERNAL_LINKS: Record<string, () => void> = {
+  在线客服: () => openCustomerService(),
+};
 
 /**
  * ⚠️ **2026-11-12：静态运营轮播 `CAROUSELS` 已移除** ——
@@ -504,6 +518,15 @@ export function MeScreen() {
                   scale={0.94}
                   duration={150}
                   onPress={() => {
+                    /**
+                     * ⚠️⚠️ **2026-11-19** —— 「在线客服」是**外链**，
+                     * 直接 `Linking.openURL` 唤起系统浏览器，不进 App 内页面。
+                     */
+                    const external = EXTERNAL_LINKS[item.label];
+                    if (external) {
+                      external();
+                      return;
+                    }
                     const go = () =>
                       route
                         ? navigation.navigate(route as never)

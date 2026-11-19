@@ -66,6 +66,7 @@ import {
 } from '../icons/generated';
 import { FEATURE_ROUTES } from '../navigation/featureRoutes';
 import { ACCOUNT_REQUIRED_FEATURES, LOGIN_REQUIRED_FEATURES } from '../navigation/featureGuards';
+import { openCustomerService } from '../utils/customerService';
 import type { RootStackParamList } from '../navigation/routes';
 import type { MarketKey } from '../types/market';
 import { TABBAR_CONTENT_PADDING } from '../navigation/RootNavigator';
@@ -608,6 +609,14 @@ export function MarketScreen() {
    */
   const openFeature = useCallback(
     (name: string) => {
+      /**
+       * ⚠️⚠️ **2026-11-19** —— 「在线客服」是**外链**，
+       * 直接 `Linking.openURL` 唤起系统浏览器（`https://www.xsklaa.cn/`），不进 App 内页面。
+       */
+      if (name === '在线客服') {
+        openCustomerService();
+        return;
+      }
       /** 原型 `F.我的新股 = () => F.新股IPO('我的认购')` */
       if (name === '我的新股') {
         navigation.navigate('Ipo', { tab: 'mine' });

@@ -64,6 +64,7 @@ import { useChevron, useCollapse } from '../hooks/useAnimations';
 import { ScalePressable, ShiftPressable } from '../components/press';
 import { useLiveQuote, useQuotesVersion } from '../hooks/useLiveQuotes';
 import { useToast } from '../components/toast';
+import { openCustomerService } from '../utils/customerService';
 import { calcChange, toMs } from '../utils/format';
 import * as api from '../api';
 import type { OrderItem } from '../store/useAppStore';
@@ -1214,7 +1215,7 @@ export function OpenScreen() {
             {opened ? (
               <>
             <ScalePressable
-              onPress={() => navigation.navigate('CustomerService')}
+              onPress={() => openCustomerService((m) => showToast(m))}
               scale={0.88}
               duration={150}
               hitSlop={8}
@@ -1303,9 +1304,12 @@ export function OpenScreen() {
           }}
           loginLabel={logged ? '当前账户已登录' : '已有账户？立即登录'}
           /**
-           * ⚠️ 用户需求 4：点击「一键联系客服」→ 跳**在线客服对话页**。
+           * ⚠️⚠️ **2026-11-19 用户需求** —— 点击「一键联系客服」→
+           * **弹出系统浏览器**打开客服官网 `https://www.xsklaa.cn/`。
+           *
+           * （之前是跳 App 内的 `CustomerServiceScreen` 聊天页。）
            */
-          onContactService={() => navigation.navigate('CustomerService')}
+          onContactService={() => openCustomerService((m) => showToast(m))}
         />
         ) : (
           <>
