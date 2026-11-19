@@ -11,13 +11,17 @@
  * ## 关键处理
  * - **安全区**：安卓 edge-to-edge ⇒ 顶部留白加在**带背景色**的包裹层上（与页面头部一致），
  *   否则状态栏那一条会露出 `colors.bg`（灰），在页头下方形成「灰色断层」（见 `AGENTS.md` 4.1）。
- * - **加载失败**：显示错误态 + 「重试」/「用浏览器打开」两个出口。
+ * - **加载失败**：显示错误态 + 「重试」按钮。
  * - **混合内容**：客服站可能有 http 资源 ⇒ 开 `mixedContentMode="always"`。
  * - **返回键**：安卓物理返回 ⇒ 若 WebView 内还有历史则先后退，否则退出页面。
  * - **新窗口**：客服站若用 `window.open` 打开新页 ⇒ `onOpenWindow` 里用系统浏览器兜底。
+ *
+ * ⚠️ **2026-11-19 用户需求（二次）** —— 右上角「浏览器打开」按钮与加载失败态的
+ *    「用浏览器打开」按钮**全部删除**：用户要求**完全在 App 内打开**，
+ *    页面里**不出现任何引导跳出 App 的文案 / 按钮**。
  */
 import React, { useCallback, useRef, useState } from 'react';
-import { View, Text, StyleSheet, BackHandler, Linking, ActivityIndicator, Platform } from 'react-native';
+import { View, Text, StyleSheet, BackHandler, ActivityIndicator, Platform } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useNavigation } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
@@ -71,12 +75,12 @@ export function CustomerServiceWebScreen() {
     return () => sub.remove();
   }, []);
 
-  /** 打开系统浏览器（兜底出口） */
-  const openInBrowser = useCallback(() => {
-    Linking.openURL(CUSTOMER_SERVICE_URL).catch(() => {
-      /* 打不开就静默忽略 —— 用户已经手动点了浏览器 */
-    });
-  }, []);
+  /**
+   * ⚠️ **2026-11-19 用户需求** —— 右上角「浏览器打开」与加载失败态的
+   *    「用浏览器打开」**都已删除**（不再引导用户跳出 App）。
+   *    站点自己 `window.open` 的新窗口也**在当前 WebView 内打开**，
+   *    不跳出 App。
+   */
 
   /**
    * ⚠️ **这些回调必须用 `useCallback` + 显式类型单独声明**，
@@ -85,7 +89,11 @@ export function CustomerServiceWebScreen() {
    *    内联回调的参数类型会与 props 泛型形成**循环推断**（TS7024）。
    */
   const handleOpenWindow = useCallback((e: WebViewOpenWindowEvent) => {
-    Linking.openURL(e.nativeEvent.targetUrl).catch(() => {});
+    /** 新窗口也在当前 WebView 内加载（不跳系统浏览器） */
+    const url = e.nativeEvent.targetUrl;
+    if (url) {
+      webRef.current?.injectJavaScript(`window.location.href = ${JSON.stringify(url)}; true;`);
+    }
   }, []);
 
   const handleNavStateChange = useCallback((nav: WebViewNavigation) => {
@@ -121,26 +129,7 @@ export function CustomerServiceWebScreen() {
        *    否则状态栏那一条会露出 `colors.bg`（灰），在页头下方形成「灰色断层」。
        */}
       <View style={{ paddingTop: insets.top, backgroundColor: colors.card }}>
-        <NavBar
-          title="在线客服"
-          onBack={() => navigation.goBack()}
-          right={
-            /**
-             * 右上角「浏览器打开」—— 万一客服站有 App 内搞不定的东西
-             * （跳外部 App / 支付 / 下载），用户可以手动转到系统浏览器。
-             */
-            <ScalePressable
-              onPress={openInBrowser}
-              scale={0.92}
-              duration={120}
-              hitSlop={8}
-              accessibilityRole="button"
-              accessibilityLabel="在浏览器中打开"
-            >
-              <Text style={{ color: colors.t3, fontSize: 12.5 * fontScale }}>浏览器打开</Text>
-            </ScalePressable>
-          }
-        />
+        <NavBar title="在线客服" onBack={() => navigation.goBack()} />
       </View>
 
       <View style={st.webWrap}>
@@ -157,6 +146,10 @@ export function CustomerServiceWebScreen() {
             <Text style={[st.errText, { color: colors.t3, fontSize: 13.5 * fontScale }]}>
               {error}
             </Text>
+            {/**
+             * ⚠️ **2026-11-19 用户需求** —— 加载失败态**只保留「重试」**，
+             *    删除「用浏览器打开」（不再引导用户跳出 App）。
+             */}
             <View style={st.errBtns}>
               <ScalePressable
                 onPress={reload}
@@ -165,14 +158,6 @@ export function CustomerServiceWebScreen() {
                 style={[st.errBtn, { borderColor: colors.ac }]}
               >
                 <Text style={{ color: colors.ac, fontSize: 13 * fontScale }}>重试</Text>
-              </ScalePressable>
-              <ScalePressable
-                onPress={openInBrowser}
-                scale={0.96}
-                duration={120}
-                style={[st.errBtn, { borderColor: colors.line }]}
-              >
-                <Text style={{ color: colors.t3, fontSize: 13 * fontScale }}>用浏览器打开</Text>
               </ScalePressable>
             </View>
           </View>
