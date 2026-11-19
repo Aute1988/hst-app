@@ -41,6 +41,7 @@ import { toMs } from '../utils/format';
 import * as api from '../api';
 import type { RootStackParamList } from '../navigation/routes';
 import { TABBAR_CONTENT_PADDING } from '../navigation/RootNavigator';
+import { useTabVisible } from '../navigation/tabVisibility';
 
 type Nav = NativeStackNavigationProp<RootStackParamList>;
 
@@ -544,6 +545,11 @@ export function NewsScreen() {
   };
 
   /**
+   * ⚠️ **2026-11-19** —— 本页是否可见（一级 Tab 常驻挂载 ⇒ 需要知道可见性）。
+   */
+  const visible = useTabVisible();
+
+  /**
    * ⚠️ **后端接入** —— 7×24 实时快讯（`GET /news/live`）。
    *
    * 后端结构：`{m, imp, t, rel[], ts}`（`m` 是市场标签）。
@@ -562,6 +568,15 @@ export function NewsScreen() {
    */
   useEffect(() => {
     if (isAuditMode()) return;
+    /**
+     * ⚠️ **2026-11-19** —— **不可见时不轮询**。
+     *
+     * 一级 Tab 页现在**常驻挂载**（不卸载）⇒ 隐藏时如果继续 8 秒轮询，
+     * 用户看「市场」页时后台仍在打 `/news/live` ⇒ 纯浪费。
+     *
+     * ⇒ 不可见时**不启动定时器**；切回可见时 effect 重跑 ⇒ 自动恢复。
+     */
+    if (!visible) return undefined;
     let alive = true;
     const pull = () => {
       api.content
@@ -589,7 +604,7 @@ export function NewsScreen() {
       alive = false;
       clearInterval(id);
     };
-  }, []);
+  }, [visible]);
 
   /**
    * ⚠️ **后端接入** —— 快讯（`GET /news/flash`）。

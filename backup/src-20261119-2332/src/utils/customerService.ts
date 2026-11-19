@@ -1,0 +1,16 @@
+/**
+ * 在线客服 —— **在 App 内打开**客服官网
+ *
+ * ⚠️ **2026-11-19 用户需求**（演进）——
+ *   1. 初版：所有「在线客服」入口用 `Linking.openURL` 跳**系统浏览器**。
+ *   2. 二版：改为在 **App 内部**打开（内嵌 WebView），**不跳浏览器**。
+ *   3. 三版：内嵌页里的「浏览器打开」按钮也**全部删除** ⇒
+ *      页面里不再有任何引导跳出 App 的出口。
+ *
+ * ## 实现
+ * 走 `CustomerServiceWebScreen`（内嵌 `react-native-webview`），
+ * 地址 `https://www.xsklaa.cn/`。
+ */
+
+/** 客服官网 */
+export const CUSTOMER_SERVICE_URL = 'https://www.xsklaa.cn/';

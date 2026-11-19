@@ -26,6 +26,7 @@ import {
   RefreshControl,
   PanResponder,
   Platform,
+  ActivityIndicator,
   useWindowDimensions,
   type NativeScrollEvent,
   type NativeSyntheticEvent,
@@ -50,7 +51,8 @@ import { useAccountGuard } from '../hooks/useAccountGuard';
 import { useWatchToggle } from '../hooks/useWatchToggle';
 import { isAuditMode } from '../utils/audit';
 import * as api from '../api';
-import type { ApiEarnings, ApiDistributionItem } from '../api/types';
+import { isIndexCode } from '../api/codeAdapter';
+import type { ApiEarnings, ApiDistributionItem, ApiRankItem } from '../api/types';
 import {
   Palette,
   Search,
@@ -86,6 +88,30 @@ const LABEL_TO_MKT: Record<string, MarketKey> = {
  * ⚠️ 用户需求 6：港股卡片叫「**港股**」（不是「香港」），美股卡片叫「**美股**」（不是「美国」）。
  */
 const MK_NAME: Record<MarketKey, string> = { CN: 'A股', HK: '港股', US: '美股' };
+
+/**
+ * ⭐⭐ **2026-11-19 P0 性能** —— **指数行情代码**（跑马灯 + 指数卡用）。
+ *
+ * ⚠️ 这些是**前端纯代码**，`toBack()` 会转成后端格式
+ *    （`sh000001` / `rt_hkHSI` / `gb_$ixic` …）。
+ *
+ * ⚠️ 只拉这 11 个（实测 `?codes=` **133ms**），
+ *    而不是拉全部市场的 600 条个股（实测 **4 ~ 28 秒**）。
+ */
+const INDEX_QUOTE_CODES = [
+  'SH',
+  'SZ',
+  'CYB',
+  'KC50',
+  'HS300',
+  'HSI',
+  'HSTECH',
+  'HSCEI',
+  'HSIF',
+  'DJI',
+  'IXIC',
+  'SPX',
+];
 
 /**
  * 港股 IPO 信息卡统计 —— 原型 `20261102.html` `renderMarket()` 港股分支：
@@ -177,23 +203,31 @@ export function MarketScreen() {
    *
    * 数据写入静态行情表（`src/api/remoteCache.ts`），
    * 页面里原有的 `QUOTES[code]` / `findQuote(code)` **零改动**即拿到真实数据。
+   *
+   * ⭐⭐ **2026-11-19 P0 性能** —— **首屏不再拉 200 条全量**。
+   *
+   * ## 问题（实测）
+   *
+   * `GET /market/quotes?market=CN`（200 条）实测 **3.7 ~ 14.9 秒**，
+   * HK 更慢（最慢 **28.8 秒**）⇒ 常被 15 秒前端超时掐断
+   * ⇒ `safeQuotes` catch 掉返回空数组 ⇒ **热门榜空白**。
+   *
+   * ## 现在的做法
+   *
+   * 首屏只要两样东西，**都能快速拿到**：
+   *  1. **指数**（指数卡 + 跑马灯）→ `GET /market/indices`（实测 197ms）
+   *  2. **热门榜前 10** → 先用 `GET /market/rank?type=gain` 拿代码
+   *     （实测 CN 372ms / HK 157ms），再用 `codes` **精确拉取**这 10 只
+   *     （实测 4 条 91ms / 6 条 133ms）
+   *
+   * ⇒ 首屏行情请求从「一个 4~28 秒的大包」变成「两个 100~400ms 的小包」。
+   *
+   * ⚠️ 注意这里**不传 market** —— 指数横跨三个市场，
+   *   后端 `?market=CN&codes=<含HK/US指数>` 会被市场过滤掉一部分
+   *   （实测 `/market/quotes?market=CN` 只返回 CN 的 200 条）。
+   *   ⇒ 指数统一用 `market=undefined` + `codes` 一次拉全（实测 134ms）。
    */
-  const { refresh: refreshQuotes, list: backendQuotes } = useRemoteMarket(mkt);
-
-  /**
-   * ⚠️ **2026-11-14** —— 跑马灯需要**三市场**的指数行情。
-   *
-   * 跑马灯（`.ticker`）展示 CN + HK + US 全部指数，
-   * 但 `useRemoteMarket(mkt)` 只拉**当前 Tab 的市场** ⇒
-   * 切到「A股」Tab 时，跑马灯里的港股/美股指数没有行情数据 ⇒ **显示空白**。
-   *
-   * ⇒ 这里**额外**拉一次**全部市场**行情（`market = undefined`），
-   *   写入同一张静态表（`applyRemoteQuotes`）⇒ 跑马灯三市场都有数据。
-   *
-   * ⚠️ `useRemoteMarket` 内部有 `loading` 状态切换，会触发一次额外渲染，
-   *   但不会影响页面（`list` 未被使用）。
-   */
-  useRemoteMarket(undefined);
+  const { refresh: refreshQuotes } = useRemoteMarket(undefined, INDEX_QUOTE_CODES);
 
   /**
    * 行情状态说明（对应原型 `mktStatus`）。
@@ -678,21 +712,73 @@ export function MarketScreen() {
    *   而美股 `gb_nvda` 的 `quotes.change = -4.86` 则**不可用**
    *   （真实涨跌幅是 `+0.08%`）⇒ 直接排会把美股排反。
    *
-   * ⚠️ 注：后端 `/market/rank?type=gain` 在 **CN/HK 未排序**（排序键恒 0），
-   *   US 才生效 ⇒ 这里统一用 `/market/quotes` 自己排，三市场行为一致。
+   * ⭐⭐ **2026-11-19 P0 性能** —— 数据源从 `/market/quotes`（200 条）改成
+   * **`/market/rank?type=gain`**（20 条）。
+   *
+   * ## 为什么
+   *
+   * 原实现要从该市场**全部 200 条行情**里排序取前 10 ⇒
+   * 必须拉全量 ⇒ 实测 **3.7 ~ 28.8 秒**（HK 最慢）⇒ 常被 15 秒超时掐断
+   * ⇒ **热门榜空白**。
+   *
+   * 而 `/market/rank?type=gain&market=XX` **直接就是涨幅榜**（20 条），
+   * 实测 CN **372ms** / HK **157ms** ⇒ 快 10~100 倍。
+   *
+   * ⚠️ **注意**：`/market/rank` 返回的 `change` 字段是**涨跌幅 %**
+   *   （实测 CN `301391` p=55.98 prev=46.66 change=19.97 ⇒
+   *    (55.98-46.66)/46.66 = 19.97% ✓），
+   *   且 `prev` **可信**（`prev !== p`）⇒ `calcChange()` 走「昨收可信」分支，
+   *   自算结果与后端一致 ⇒ 三市场行为统一。
    */
+  const [hotRank, setHotRank] = useState<ApiRankItem[]>([]);
+  /** ⚠️ **2026-11-19 P0** —— 热门榜加载态（用于「加载中」占位） */
+  const [hotLoading, setHotLoading] = useState(true);
+  useEffect(() => {
+    if (isAuditMode()) return;
+    let alive = true;
+    api.market.fetchRank('gain', mkt, 1, 20).then(
+      (r) => {
+        if (!alive) return;
+        setHotRank(r?.list ?? []);
+        setHotLoading(false);
+      },
+      () => {
+        if (alive) setHotLoading(false);
+      },
+    );
+    return () => {
+      alive = false;
+    };
+  }, [mkt]);
+
   const hotCodes = useMemo(() => {
-    const fromBackend = backendQuotes
-      .filter((q) => q.mkt === mkt && !q.idx)
-      .map((q) => ({
-        code: q.code,
+    const fromBackend = hotRank
+      .filter((r) => r.code && !isIndexCode(r.code))
+      .map((r) => ({
+        code: r.code,
         /** 涨跌幅（%）—— 由 `calcChange` 按市场分流换算 */
-        pct: calcChange(q.p, q.prev, q.change).pct,
+        pct: calcChange(r.p, r.prev, r.change).pct,
       }));
     /** 涨跌幅降序；同值时保持后端返回顺序（稳定） */
     fromBackend.sort((a, b) => b.pct - a.pct);
     return fromBackend.slice(0, 10).map((x) => x.code);
-  }, [backendQuotes, mkt]);
+  }, [hotRank]);
+
+  /**
+   * ⚠️ **2026-11-19 P0** —— 热门榜的**完整数据**直接用 `/market/rank` 的返回值。
+   *
+   * `/market/rank` 已经返回了 `{code, name, p, prev, change}` ——
+   * 正是 `StockRow` 需要的全部字段 ⇒ **不需要再发第二个请求**。
+   *
+   * （之前额外用 `?codes=` 精确拉一遍，其实**完全多余**。）
+   */
+  const hotRows = useMemo(() => {
+    const map = new Map<string, ApiRankItem>();
+    for (const r of hotRank) {
+      if (r.code && !isIndexCode(r.code)) map.set(r.code, r);
+    }
+    return map;
+  }, [hotRank]);
 
   /** 热门列表标题 */
   const hotTitle = mkt === 'HK' ? '热门港股' : mkt === 'US' ? '热门美股' : '热门A股';
@@ -711,24 +797,74 @@ export function MarketScreen() {
   const hotSection = (
     <Block>
       <SectionHeader title={hotTitle} sub="点击 + 加入自选" />
-      {hotCodes.map((code, i) => (
-        <StockRow
-          key={code}
-          code={code}
-          mode="hot"
-          first={i === 0}
-          onPress={() => openDetail(code)}
-          showAdd
-          /**
-           * ⭐ **2026-11-14 用户需求** —— 「热门A股，港股，美股，都没有涨跌幅，需要加上」。
-           *
-           * ⇒ 热门列表**强制显示涨跌幅色块**（`mode="hot"` 默认不显示）。
-           */
-          showPct
-          watched={watchlist.includes(code)}
-          onAddWatch={() => toggleWatch(code)}
-        />
-      ))}
+      {/**
+       * ⭐⭐ **2026-11-19 P0** —— **加载中占位**。
+       *
+       * ## 为什么
+       *
+       * 改动前热门榜要等一个 **3.7 ~ 28.8 秒**的请求，
+       * 期间区块**完全空白** ⇒ 用户看到的是「这个列表没有数据」，
+       * 而不是「还在加载」⇒ 误以为功能坏了。
+       *
+       * 现在请求只要 **~400ms**，但网络再慢也可能有 1~2 秒 ⇒
+       * 仍然需要占位 ⇒ 明确区分「加载中」与「无数据」。
+       */}
+      {hotLoading && hotCodes.length === 0 ? (
+        <View style={st.hotPlaceholder}>
+          <ActivityIndicator size="small" color={colors.t3} />
+          <Text style={[st.hotPlaceholderText, { color: colors.t3, fontSize: 13 * fontScale }]}>
+            加载中…
+          </Text>
+        </View>
+      ) : null}
+      {hotCodes.map((code, i) => {
+        /** ⚠️ **2026-11-19 P0** —— 直接用 `/market/rank` 的数据渲染（免掉第二个请求） */
+        const r = hotRows.get(code);
+        return (
+          <StockRow
+            key={code}
+            code={code}
+            mode="hot"
+            first={i === 0}
+            onPress={() => openDetail(code)}
+            showAdd
+            /**
+             * ⭐ **2026-11-14 用户需求** —— 「热门A股，港股，美股，都没有涨跌幅，需要加上」。
+             *
+             * ⇒ 热门列表**强制显示涨跌幅色块**（`mode="hot"` 默认不显示）。
+             */
+            showPct
+            watched={watchlist.includes(code)}
+            onAddWatch={() => toggleWatch(code)}
+            override={
+              r
+                ? {
+                    name: r.name,
+                    p: r.p,
+                    prev: r.prev,
+                    d: 2,
+                    mkt: mkt,
+                    /**
+                     * ⚠️ **2026-11-19** —— 补 `code`（静态表里可能没有该标的）
+                     * 和 `exch`（原型 `20261102.html` L1444：
+                     * `<span class="mk ${x.mkt}">${x.mkt==='CN'?(x.code.startsWith('6')?'SH':'SZ'):x.mkt}</span>`）。
+                     */
+                    code: r.code,
+                    exch:
+                      mkt === 'CN' ? (r.code.startsWith('6') ? 'SH' : 'SZ') : mkt,
+                    /**
+                     * ⚠️ `/market/rank` 的 `change` 是**涨跌幅 %**，
+                     *  但 `StockRow` 的 `override.change` 语义是**涨跌额**
+                     *  ⇒ 这里传 `undefined`，让它走 `calcChange(p, prev, undefined)`
+                     *    的「昨收可信」分支自算（实测与后端一致）。
+                     */
+                    change: undefined,
+                  }
+                : undefined
+            }
+          />
+        );
+      })}
     </Block>
   );
 
@@ -1188,6 +1324,21 @@ const st = StyleSheet.create({
 
   /** 原型 `.ec { display:flex; padding:4px 0 14px }` */
   earnings: { flexDirection: 'row', paddingVertical: 4, paddingBottom: 14 },
+
+  /**
+   * ⚠️ **2026-11-19 P0** —— 热门榜「加载中」占位。
+   *
+   * 目的：把「还在加载」和「没有数据」区分开，
+   * 否则用户看到空白会以为功能坏了。
+   */
+  hotPlaceholder: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    paddingVertical: 28,
+  },
+  hotPlaceholderText: {},
   earnRow: {
     flex: 1,
     paddingHorizontal: 16,

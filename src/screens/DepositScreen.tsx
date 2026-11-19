@@ -15,6 +15,7 @@ import { ScalePressable } from '../components/press';
 import { Chip, FieldLabel, AmountInput, KeyValueRow, Note, FCard } from '../components/forms';
 import { PrimaryButton } from '../components/hero';
 import { UploadBox } from '../components/uploadBox';
+import { NoticeMarquee } from '../components/NoticeMarquee';
 import { useToast } from '../components/toast';
 import {
   USDT_NETWORKS,
@@ -42,6 +43,19 @@ const CUR_OPTIONS: { label: string; value: DepositCur }[] = [
 ];
 
 const QUICK_AMOUNTS = ['1,000', '5,000', '10,000', '50,000'];
+
+/**
+ * ⚠️ **2026-11-20 用户需求** —— 顶部温馨提示（跑马灯）。
+ *
+ * 文案由用户指定：
+ * > 温馨提示：此公司账户仅支持对公账户存入，对私账户请联系在线客服，切勿私自存入！
+ *
+ * ⚠️ **放在 NavBar 下方**（不在 NavBar 内）——
+ *   二级页的 `paddingTop: insets.top` 包裹层带 `colors.card` 背景，
+ *   跑马灯用**浅色底**，与卡片区分开 ⇒ 视觉上是一条独立的提示条。
+ */
+const DEPOSIT_NOTICE =
+  '温馨提示：此公司账户仅支持对公账户存入，对私账户请联系在线客服，切勿私自存入！';
 
 export function DepositScreen() {
   const navigation = useNavigation<Nav>();
@@ -324,6 +338,11 @@ export function DepositScreen() {
 
   return (
     <View style={[st.root, { backgroundColor: colors.bg }]}>
+      {/**
+       * ⚠️ **安全区（edge-to-edge）** —— 包裹层必须带 `colors.card` 背景，
+       *    否则状态栏那一条会露出 `colors.bg`（灰）形成断层。
+       *    （见 `AGENTS.md` §4.1）
+       */}
       <View style={{ paddingTop: insets.top, backgroundColor: colors.card }}>
         <NavBar
           title="资金存入"
@@ -348,6 +367,13 @@ export function DepositScreen() {
             </ScalePressable>
           }
         />
+        {/**
+         * ⚠️ **2026-11-20 用户需求** —— 顶部温馨提示（跑马灯）。
+         *
+         * ⚠️ 放在 **NavBar 下方、ScrollView 上方** ——
+         *   始终可见（不随内容滚动），是「进入页面第一眼就要看到」的合规提示。
+         */}
+        <NoticeMarquee text={DEPOSIT_NOTICE} />
       </View>
 
       <ScrollView

@@ -266,6 +266,42 @@ export async function safeQuotes(
   }
 }
 
+/**
+ * ⭐ **2026-11-19 P0 性能** —— **按代码精确拉取**（安全版）。
+ *
+ * ## 为什么需要
+ *
+ * 后端 `GET /market/quotes`（不带 `codes`）**极慢**（实测 3.7~28.8 秒），
+ * 而带 `codes` 时**极快**（实测 4 条 91ms / 6 条 133ms）。
+ *
+ * ⇒ 首屏只需要「指数 + 自选 + 持仓」那几十个标的时，
+ *    **绝不能**拉 200 条全量。
+ *
+ * ⚠️ **与 `safeQuotes(market, codes)` 的区别** ——
+ *    这里把 `market` 一起传给 `toBack(code, market)`，
+ *    让 A 股沪/深市推断更准（`6/9` 开头 → 沪，其余 → 深）。
+ *
+ * @param market 市场（帮助推断 A 股沪/深）
+ * @param codes  前端纯代码数组（如 `['600519','00700','AAPL']`）
+ */
+export async function safeQuotesByCodes(
+  market: 'CN' | 'HK' | 'US' | undefined,
+  codes: string[],
+): Promise<Quote[]> {
+  if (!codes?.length) return [];
+  try {
+    const data = await get<{ list: ApiQuote[] }>('/market/quotes', {
+      query: {
+        market,
+        codes: codes.map((c) => toBack(c, market)).join(','),
+      },
+    });
+    return (data?.list ?? []).map(toQuote);
+  } catch {
+    return [];
+  }
+}
+
 /* ------------------------------------------------------------------ *
  * 3.2 指数列表
  * ------------------------------------------------------------------ */

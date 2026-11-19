@@ -63,6 +63,7 @@ import { ArticleScreen } from '../screens/ArticleScreen';
 import { useAppStore } from '../store/useAppStore';
 import { SubScreenProvider } from '../theme/SubScreenContext';
 import { useWebDeepLink, flushDeepLink } from './webDeepLink';
+import { TabVisibleProvider } from './tabVisibility';
 import { useSubSlide } from '../hooks/useAnimations';
 import { ErrorBoundary } from '../components/ErrorBoundary';
 import type { RootStackParamList, MainTabKey } from './routes';
@@ -82,7 +83,61 @@ const Stack = createNativeStackNavigator<RootStackParamList>();
  */
 export const TABBAR_CONTENT_PADDING = 12;
 
-/** 5 个主 Tab 的内容区（自行渲染以控制底部栏） */
+/**
+ * ⚠️ **2026-11-19** —— 一级 Tab 页**常驻挂载**（不再卸载）。
+ *
+ * ## 为什么要改
+ *
+ * 原来用条件渲染：
+ * ```tsx
+ * {tab === 'market' && <MarketScreen />}
+ * ```
+ * ⇒ 切走 Tab ⇒ `MarketScreen` **被卸载** ⇒ 切回来 ⇒ **重新挂载**
+ * ⇒ 所有 `useState` 归零、所有 `useEffect` 重跑
+ * ⇒ **每次切回市场页都要重新加载一遍**（用户反馈的原始问题）。
+ *
+ * ## 现在的做法
+ *
+ * 5 个 Tab 页面**全部常驻**，不可见的用 `display: 'none'` 隐藏
+ * （RN 原生支持，零布局开销）⇒ 切回来时**直接显示已有内容**，不重新请求。
+ *
+ * ⚠️ **但不是「5 个页面同时启动就一起发请求」** ——
+ *    用**懒挂载**：只有**访问过的** Tab 才挂载；
+ *    没访问过的 Tab 首次切到时才挂载（此时才发它的请求）。
+ * ⇒ 启动时只挂载当前 Tab（市场页）⇒ 首屏请求量不变。
+ *
+ * ⚠️ **隐藏时要暂停轮询** —— 否则 5 个页面的定时器一起跑，
+ *    后端压力 ×5。⇒ 用 `TabVisibleProvider` 告诉页面可见性，
+ *    页面自己决定要不要跑定时器。
+ */
+function TabPane({
+  visible,
+  children,
+}: {
+  visible: boolean;
+  children: React.ReactNode;
+}) {
+  return (
+    <TabVisibleProvider visible={visible}>
+      {/**
+       * ⚠️ **`display: 'none'` 而不是 `opacity: 0`** ——
+       *   `opacity` 只是视觉隐藏，页面**仍然参与布局**（占位、滚动、命中测试）
+       *   ⇒ 会有「看不见但能点到」的问题。
+       *   `display: 'none'` 则完全不参与布局，RN 原生支持。
+       */}
+      <View
+        style={[st.pane, !visible && st.paneHidden]}
+        pointerEvents={visible ? 'auto' : 'none'}
+      >
+        {children}
+      </View>
+    </TabVisibleProvider>
+  );
+}
+
+/**
+ * 5 个主 Tab 的内容区（自行渲染以控制底部栏）。
+ */
 function TabsScreen() {
   /**
    * ⚠️ 当前 Tab 的**唯一权威来源是 store**（`useAppStore.tab`）。
@@ -94,6 +149,13 @@ function TabsScreen() {
   const tab = useAppStore((s) => s.tab);
   const opened = useAppStore((s) => s.account.opened);
   const setStoreTab = useAppStore((s) => s.setTab);
+  /**
+   * ⚠️ **2026-11-19** —— **已访问过的 Tab**（懒挂载用）。
+   *
+   * 由 store 的 `setTab` 维护（**不在 effect 里 setState** ⇒ 无级联渲染）。
+   * ⚠️ **不持久化**（不在 `partialize` 里）⇒ 每次冷启动只挂载「市场」页。
+   */
+  const visitedTabs = useAppStore((s) => s.visitedTabs);
 
   const handleChange = useCallback(
     (key: MainTabKey) => {
@@ -121,11 +183,31 @@ function TabsScreen() {
   return (
     <View style={st.root} testID="route-Tabs">
       <View style={st.content}>
-        {tab === 'market' && <MarketScreen />}
-        {tab === 'watch' && <WatchScreen />}
-        {tab === 'open' && <OpenScreen />}
-        {tab === 'news' && <NewsScreen />}
-        {tab === 'me' && <MeScreen />}
+        {visitedTabs.includes('market') ? (
+          <TabPane visible={tab === 'market'}>
+            <MarketScreen />
+          </TabPane>
+        ) : null}
+        {visitedTabs.includes('watch') ? (
+          <TabPane visible={tab === 'watch'}>
+            <WatchScreen />
+          </TabPane>
+        ) : null}
+        {visitedTabs.includes('open') ? (
+          <TabPane visible={tab === 'open'}>
+            <OpenScreen />
+          </TabPane>
+        ) : null}
+        {visitedTabs.includes('news') ? (
+          <TabPane visible={tab === 'news'}>
+            <NewsScreen />
+          </TabPane>
+        ) : null}
+        {visitedTabs.includes('me') ? (
+          <TabPane visible={tab === 'me'}>
+            <MeScreen />
+          </TabPane>
+        ) : null}
       </View>
       <BottomTabBar active={tab} onChange={handleChange} opened={opened} />
     </View>
@@ -368,4 +450,13 @@ export function RootNavigator() {
 const st = StyleSheet.create({
   root: { flex: 1 },
   content: { flex: 1 },
+  /**
+   * ⚠️ **2026-11-19** —— Tab 面板占满内容区。
+   *
+   * ⚠️ **必须 `flex: 1`** —— 否则页面高度塌缩成内容高度，
+   *    `ScrollView` 的滚动区域会算错（原型 `.pages{flex:1}`）。
+   */
+  pane: { flex: 1 },
+  /** 隐藏态 —— `display:none` 让页面完全不参与布局 */
+  paneHidden: { display: 'none' },
 });

@@ -343,6 +343,20 @@ export interface AppState {
   todayFees: Record<'CNY' | 'HKD' | 'USD', number | null>;
   /** 当前主 Tab */
   tab: 'market' | 'watch' | 'open' | 'news' | 'me';
+  /**
+   * ⚠️ **2026-11-19** —— **访问过的主 Tab 集合**（懒挂载用）。
+   *
+   * ## 为什么需要
+   *
+   * 一级 Tab 页改为**常驻挂载**（不卸载）⇒ 切回市场页不再重新加载。
+   * 但若 5 个页面**同时挂载**，启动时就会发 5 套请求 ⇒ 首屏变慢。
+   *
+   * ⇒ 折中：**懒挂载** —— 只有访问过的 Tab 才挂载；
+   *    访问过的**永不卸载** ⇒ 切回来不重新加载。
+   *
+   * ⚠️ 由 `setTab` 维护（**不在 effect 里 setState**，避免级联渲染）。
+   */
+  visitedTabs: ('market' | 'watch' | 'open' | 'news' | 'me')[];
   /** 渠道管理：每个 Tab 隐藏的频道 */
   hiddenChannels: Record<string, string[]>;
   /** 渠道管理：每个 Tab 的频道顺序（对应原型 `chUp` 上移） */
@@ -484,6 +498,8 @@ export const useAppStore = create<AppState>()(
       /** ⚠️ 2026-11-14 P2-1：null = 尚未拉取过（显示 `--`） */
       todayFees: { CNY: null, HKD: null, USD: null },
       tab: 'market',
+      /** ⚠️ **2026-11-19** —— 启动时只挂载「市场」页（首屏请求量不变） */
+      visitedTabs: ['market'],
       hiddenChannels: {},
       channelOrder: {},
 
@@ -795,7 +811,17 @@ export const useAppStore = create<AppState>()(
           unreadCount: 0,
         })),
 
-      setTab: (tab) => set({ tab }),
+      /**
+       * ⚠️ **2026-11-19** —— 切 Tab 时**记录已访问**（懒挂载用）。
+       *
+       * 访问过的 Tab **永不卸载** ⇒ 切回来时直接显示已有内容，不重新加载。
+       */
+      setTab: (tab) =>
+        set((s) =>
+          s.visitedTabs.includes(tab)
+            ? { tab }
+            : { tab, visitedTabs: [...s.visitedTabs, tab] },
+        ),
 
       toggleChannel: (scope, channel) =>
         set((s) => {

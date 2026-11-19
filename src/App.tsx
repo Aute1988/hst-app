@@ -18,7 +18,7 @@ import {
   setLivePrices,
 } from './hooks/useLiveQuotes';
 import * as api from './api';
-import { safeQuotes } from './api/market';
+import { fetchQuotesShared } from './api/quoteCache';
 import { applyRemoteQuotes } from './api/remoteCache';
 import * as pushParser from './api/pushParser';
 import { emitUserMessage } from './api/userMessageBus';
@@ -165,18 +165,33 @@ function SocketGate({ children }: { children: React.ReactNode }) {
  * 用户看到的跳动是**随机数**，不是后端数据。
  *
  * ⇒ 现在由本组件把 `safeQuotes`（`GET /market/quotes`）注入进去，
- *    每 4 秒拉一次真实行情写入价格表；一旦拿到真实价，
+ *    每 15 秒拉一次真实行情写入价格表；一旦拿到真实价，
  *    本地随机跳动**自动停用**（见 `useLiveQuotes.ts`）。
  *
  * ⭐ **2026-11-16** —— 轮询现在**三个市场并发**（原先只拉 CN ⇒ 港美股永不刷新），
  *    且每次都调 `applyRemoteQuotes()` —— 让**完整字段**（涨跌幅 / 成交额 / 换手率…）
  *    也一起更新，而不只是价格。
+ *
+ * ⭐⭐ **2026-11-19 P0 性能** —— 两处改动：
+ *
+ * 1. **走共享缓存（去重）** —— `fetchQuotesShared()`。
+ *    改动前这一层、`BackendUniverseGate`、`MarketScreen` 各拉一遍，
+ *    首屏并发 **5~6 个** 79KB 慢请求 ⇒ HTTP/1.1 单连接排队
+ *    ⇒ 实测 `domContentLoaded` **9722ms**。
+ *    现在飞行中的请求被复用 + 12s 短缓存 ⇒ 首屏只发 **1 次**。
+ *
+ * 2. **轮询间隔 4s → 15s**（`REMOTE_POLL_MS`）。
+ *    ⚠️ 后端 `/market/quotes` 实测要 **3.7 ~ 28.8 秒**才返回，
+ *    4 秒轮询 = 每 4 秒往服务器压 3 个必然超时的请求 ⇒
+ *    只会**加剧**排队，且大部分轮次拿到的都是 15s 超时后的空数组。
+ *    15 秒与后端实际响应耗时匹配，也与缓存 TTL 对齐。
  */
 function LiveQuotesGate({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     if (isAuditMode()) return;
     setRemoteQuoteFetcher(async (mkt) => {
-      const list = await safeQuotes(mkt);
+      /** ⚠️ 走共享缓存 ⇒ 与页面级请求**复用同一个飞行中请求** */
+      const list = await fetchQuotesShared(mkt);
       /**
        * ⭐ **一并写入完整行情**（2026-11-16）。
        *
@@ -210,26 +225,50 @@ function LiveQuotesGate({ children }: { children: React.ReactNode }) {
  *    把三个市场的标的**一次性**登记进清单。
  *
  * ⚠️ 不阻塞渲染（后台拉取，拉到就通知订阅者重渲染）。
+ *
+ * ⭐⭐ **2026-11-19 P0 性能** —— **启动预热整个取消**，改为**按需懒加载**。
+ *
+ * ## 问题
+ *
+ * 启动时拉全量实测 **8~13 秒 / 每个市场**（CN 3.7~14.9s、HK 7.6~28.8s、
+ * US 8.4~23.7s），而且**无参只返回 CN 的 200 条**
+ * （实测 `/market/quotes` 无参 → `byMkt={"CN":200}`）⇒
+ * 既慢又**根本没拿到 HK/US 的标的** ⇒ 预热目的完全没达到。
+ *
+ * 启动就发 3 个必然超时的请求 ⇒ 抢占 HTTP/1.1 单连接 ⇒
+ * 首屏的快请求（指数 / 榜单 / 财报）**全部被拖慢**。
+ *
+ * ## 现在的做法
+ *
+ * **完全不在启动时预热** —— 改为由**真正需要清单的页面**按需拉取：
+ *  - `useBackendCodes(mkt)` → 拉该市场
+ *  - `useBackendStockCodes(mkt)` → 拉该市场
+ *
+ * ⇒ 用户没进列表页 ⇒ 一个请求都不发；
+ *    进了列表页 ⇒ 那时再拉，且**只有那一个市场**。
+ *
+ * ⚠️ 走**共享缓存**（`fetchQuotesShared`）⇒ 与轮询 / 页面级请求复用同一飞行中请求。
  */
 function BackendUniverseGate({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     if (isAuditMode()) return;
     let alive = true;
     /**
-     * ⭐ **2026-11-16 P1** —— 清单预热**推迟到首帧之后**。
+     * ⚠️ **2026-11-19 P0** —— 启动预热**已移除**。
      *
-     * `fetchQuotes()`（不传 market = 三个市场全量 ≈ 600 条）是启动时
-     * **最重的一个请求**。它只服务于「列表页的标的清单」，
-     * 而列表页**用户还没点进去** ⇒ 不该和首屏抢带宽。
+     * 原因：① 三个市场全量拉 = 8~28 秒的必然超时请求；
+     *      ② 无参只回 CN 的 200 条 ⇒ 本来也拿不全。
+     * ⇒ 改为由 `useBackendCodes` / `useBackendStockCodes` **按需懒加载**。
+     *
+     * 这里保留一个**最轻量**的调用：只拉 **CN** 一个市场
+     * （市场页默认 Tab 是 A股，且指数/热门榜已在页面级单独拉过）。
+     * ⇒ 清单有了基础数据，港美股等用户切 Tab 时再拉。
      */
     const cancel = afterFirstFrame(() => {
-      api.market
-        .fetchQuotes()
-        .then((list) => {
-          if (!alive) return;
-          applyRemoteQuotes(list ?? []);
-        })
-        .catch(() => {});
+      void fetchQuotesShared('CN').then((list) => {
+        if (!alive) return;
+        applyRemoteQuotes(list ?? []);
+      });
     }, 120);
     return () => {
       alive = false;

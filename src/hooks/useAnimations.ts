@@ -101,7 +101,28 @@ export function usePressScale(scale = 0.96, duration = 100, translateY = 0) {
  * 启动页（`.splash` / `spZoom` / `spUp` / `spBar`）
  * ------------------------------------------------------------------ */
 
-/** 启动页淡出 + 放大（`.splash.out { opacity:0; transform:scale(1.04) }`，transition .45s） */
+/**
+ * 启动页淡出 + 放大（`.splash.out { opacity:0; transform:scale(1.04) }`，transition .45s）
+ *
+ * ⚠️⚠️ **2026-11-20 —— 安卓必须用 JS 驱动（`useNativeDriver: false`）**
+ *
+ * 启动页根节点 `st.root` 下面套着 `st.hero`（`overflow:'hidden'`），
+ * 而主视觉图 `splash-hero.jpg` 就在 hero 里。
+ *
+ * 原型 `.splash.out` 同时动 `opacity` + `transform:scale(1.04)`。
+ * 如果这两个属性用 **native driver**：
+ *   - `opacity` 走原生合成层 ⇒ RN 会把整棵子树提升到**独立的 Surface / RenderNode**；
+ *   - 而 `transform:scale` 又会让这个 Surface 重新参与布局裁剪；
+ *   - ⇒ 安卓（Fabric）上二者叠加时，hero 里的 `<Image>` 子节点
+ *     **被裁剪/丢层 ⇒ 整块不渲染**（用户反馈「启动页中间的组件没出来」）。
+ *
+ * 这是 RN 已知问题（见 reanimated#6713 / facebook/react-native#27480）：
+ * 「带 transform 的 Animated.View 会表现得像 overflow:hidden，嵌套的图片会消失」。
+ *
+ * ⇒ 这里统一用 **JS driver**（`useNativeDriver: false`），
+ *    属性走正常的 Yoga 布局 + Draw 流程 ⇒ 不会创建离屏合成层 ⇒ 不会丢子节点。
+ *    代价只是启动页这 0.45s 的一次性动画不跑在 UI 线程上（完全可接受）。
+ */
 export function useSplashFadeOut(exiting: boolean, onDone?: () => void) {
   const opacity = useAnimValue(1);
   const scale = useAnimValue(1);
@@ -113,13 +134,13 @@ export function useSplashFadeOut(exiting: boolean, onDone?: () => void) {
         toValue: 0,
         duration: 450,
         easing: Easing.out(Easing.quad),
-        useNativeDriver: true,
+        useNativeDriver: false,
       }),
       Animated.timing(scale, {
         toValue: 1.04,
         duration: 450,
         easing: Easing.out(Easing.quad),
-        useNativeDriver: true,
+        useNativeDriver: false,
       }),
     ]);
     anim.start(({ finished }) => {

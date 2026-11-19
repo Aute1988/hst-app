@@ -239,6 +239,21 @@ export function StockRow({
     mkt: string;
     /** 后端涨跌额（`/market/quotes` 口径） */
     change?: number;
+    /**
+     * ⚠️ **2026-11-19** —— **代码**（兜底用）。
+     *
+     * 场景：热门榜改走 `GET /market/rank`（不经过 `applyRemoteQuotes` 写表）
+     * ⇒ `findQuote(code)` **查不到** ⇒ `q2.code` 为空 ⇒ 行里少显示代码。
+     */
+    code?: string;
+    /**
+     * ⚠️ **2026-11-19** —— **市场标签**（`.mk` 徽标）。
+     *
+     * ⚠️ 原型 `.mk.CN / .mk.HK / .mk.US`（`20261102.html` L117）
+     *    用的是**市场**代码，不是交易所（`SH`/`SZ`）。
+     * ⇒ `override` 场景传 `mkt`（`CN`/`HK`/`US`）⇒ 与原型一致。
+     */
+    exch?: string;
   };
 }) {
   const { colors, up, down, fontScale } = useTheme();
@@ -256,6 +271,15 @@ export function StockRow({
         prev: override.prev,
         d: override.d,
         mkt: override.mkt,
+        /**
+         * ⚠️ **2026-11-19** —— 补齐 `code` / `exch`。
+         *
+         * 之前 `override` 分支**不覆盖**这两个字段 ⇒
+         *  - `code`：静态表里没有该标的时 ⇒ 行里**少显示代码**；
+         *  - `exch`：静态表里的旧值（可能是 `CNY` 这种脏值）会**被照搬显示**。
+         */
+        code: override.code ?? q?.code ?? code,
+        exch: override.exch ?? q?.exch,
       } as NonNullable<ReturnType<typeof findQuote>>)
     : q;
   if (!q2) return null;

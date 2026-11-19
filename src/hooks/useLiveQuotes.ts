@@ -21,6 +21,7 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { QUOTES, findQuote } from '../data/quotes';
 import { direction, calcChange } from '../utils/format';
+import { useTabVisible } from '../navigation/tabVisibility';
 import type { Quote } from '../types/market';
 
 /** 实时价格表（覆盖静态 QUOTES.p） */
@@ -107,8 +108,38 @@ export function setPollMarket(mkt: 'CN' | 'HK' | 'US'): void {
   pollMarkets.add(mkt);
 }
 
-/** 远程轮询间隔（毫秒） */
-export const REMOTE_POLL_MS = 4000;
+/**
+ * 远程轮询间隔（毫秒）
+ *
+ * ⭐⭐ **2026-11-19 P0 性能** —— 从 **4000** 改为 **15000**。
+ *
+ * ## 为什么
+ *
+ * 后端 `GET /market/quotes`（200 条）实测要 **3.7 ~ 28.8 秒**才返回，
+ * 而前端超时是 **15 秒** ⇒
+ *
+ * - 4 秒轮询 = 每 4 秒往服务器压 **3 个必然超时**的请求（CN/HK/US 各一）
+ *   ⇒ 只会**加剧**HTTP/1.1 单连接排队，让其它请求一起变慢；
+ * - 而且大部分轮次拿到的都是 15s 超时后的**空数组**
+ *   ⇒ `safeQuotes` catch 掉 ⇒ **页面看起来"没数据"**。
+ *
+ * ⇒ 15 秒与后端实际响应耗时匹配，也与 `quoteCache.ts` 的
+ *    12 秒缓存 TTL 对齐（保证每轮轮询都能真正刷新到新数据）。
+ *
+ * ⚠️ 对行情实时性的影响可接受 —— 后端本身要 4~29 秒才出数据，
+ *    4 秒轮询拿到的多半是同一份旧快照。
+ */
+export const REMOTE_POLL_MS = 15000;
+
+/**
+ * 是否正在拉取中（防重叠）。
+ *
+ * ⚠️ **2026-11-19 P0** —— 后端一次要 3.7~28.8 秒，
+ * 而轮询间隔 15 秒 ⇒ HK/US 有可能上一轮还没回来就发下一轮
+ * ⇒ 请求堆叠、互相排队，越滚越慢。
+ * ⇒ 正在拉取时**直接跳过这一轮**。
+ */
+let polling = false;
 
 /**
  * 立即拉一次真实行情（**三个市场并发**）。
@@ -118,6 +149,9 @@ export const REMOTE_POLL_MS = 4000;
  */
 export async function refreshRemoteQuotes(): Promise<void> {
   if (!remoteFetcher) return;
+  /** ⚠️ 上一轮还没回来 ⇒ 跳过这一轮（防请求堆叠） */
+  if (polling) return;
+  polling = true;
   try {
     const mkts = Array.from(pollMarkets);
     /**
@@ -142,6 +176,8 @@ export async function refreshRemoteQuotes(): Promise<void> {
     emit();
   } catch {
     /* 网络失败：保留上一次的价格 */
+  } finally {
+    polling = false;
   }
 }
 
@@ -307,13 +343,27 @@ export function formatHm(d: Date): string {
   return `${p(d.getHours())}:${p(d.getMinutes())}`;
 }
 
-/** 订阅行情时钟（每秒刷新） */
+/**
+ * 订阅行情时钟（每秒刷新）。
+ *
+ * ⚠️ **2026-11-19** —— **不可见时暂停**。
+ *
+ * 这个 Hook 的作用是「每秒强制重渲染一次」，让页面的时钟走动。
+ * ⚠️ 一级 Tab 页现在**常驻挂载**（不卸载）⇒ 5 个页面同时挂载时
+ *    会有 5 个每秒定时器同时跑 ⇒ 浪费 CPU + 每秒 5 次重渲染。
+ * ⇒ 不可见时**不启动定时器**（`useTabVisible` 返回 `false`）。
+ *
+ * ⚠️ 二级页（`Stack.Screen`）不在 `TabVisibleProvider` 里 ⇒ 默认 `true` ⇒ 行为不变。
+ */
 export function useMarketClock(): string {
   const [, force] = useState(0);
+  const visible = useTabVisible();
   useEffect(() => {
+    /** ⚠️ 不可见 ⇒ 不跑定时器（切回可见时会自动重启） */
+    if (!visible) return undefined;
     const id = setInterval(() => force((v) => v + 1), 1000);
     return () => clearInterval(id);
-  }, []);
+  }, [visible]);
   return formatClock(new Date());
 }
 

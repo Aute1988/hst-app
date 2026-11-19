@@ -39,6 +39,7 @@ import { subscribeFunds, getFundsVersion } from '../data/funds';
 import { toMs } from '../utils/format';
 import { isAuditMode } from '../utils/audit';
 import { waitForToken } from '../api/tokenReady';
+import { fetchQuotesShared } from '../api/quoteCache';
 import { afterFirstFrame } from '../utils/afterFirstFrame';
 import { applyRemoteTradeTime } from '../api/tradeTimeCache';
 import { onOrderChanged } from '../api/orderEventBus';
@@ -101,24 +102,48 @@ export interface RemoteMarketState {
  * 拉取某个市场的行情并写入静态表。
  *
  * @param market 市场；`undefined` = 全部
+ * @param codes  指定代码（**前端纯代码**）；传了则**只拉这几只**
+ *               （⚠️ 实测带 `codes` 时后端 4 条只要 91ms，不带要 3.7~28.8 秒）
+ *
+ * ⚠️ **2026-11-19 P0 性能** —— 走**共享缓存 + 单飞去重**（`api/quoteCache.ts`）。
+ *
+ * ## 为什么
+ *
+ * 改动前，同一份行情会被请求 **3~4 次**：
+ *   1. `App.tsx` `BackendUniverseGate` → `fetchQuotes()`
+ *   2. `App.tsx` `LiveQuotesGate` 轮询 → CN / HK / US 各一次
+ *   3. `MarketScreen` → `useRemoteMarket(mkt)` + `useRemoteMarket(undefined)`
+ *
+ * ⇒ 首屏并发 5~6 个 79KB 慢请求，HTTP/1.1 单连接排队
+ * ⇒ 实测 `domContentLoaded` **9722ms**，且 HK/US 常被 15s 超时掐断
+ * ⇒ `safeQuotes` catch 掉返回空数组 ⇒ **页面空白**。
+ *
+ * ⇒ 现在：飞行中的请求被复用 + 12s 短缓存 ⇒ 首屏只发 **1 次**。
  */
-export function useRemoteMarket(market?: MarketKey): RemoteMarketState {
+export function useRemoteMarket(
+  market?: MarketKey,
+  codes?: string[],
+): RemoteMarketState {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [count, setCount] = useState(0);
   const [list, setList] = useState<Quote[]>([]);
   const alive = useRef(true);
 
+  /** ⚠️ **代码集合要排序**才能作为稳定的依赖 / 缓存 key */
+  const codesKey = codes?.length ? [...codes].sort().join(',') : '';
+
   /** 只负责请求，不 setState */
   const load = useCallback(
     () =>
       AUDIT
         ? Promise.resolve({ count: 0, list: [] as Quote[] })
-        : api.market.fetchQuotes(market).then((l) => ({
+        : fetchQuotesShared(market, codes?.length ? codes : undefined).then((l) => ({
             count: applyRemoteQuotes(l ?? []),
             list: l ?? [],
           })),
-    [market],
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [market, codesKey],
   );
 
   useEffect(() => {
@@ -141,12 +166,15 @@ export function useRemoteMarket(market?: MarketKey): RemoteMarketState {
     };
   }, [load]);
 
-  /** 手动刷新（下拉刷新） */
+  /** 手动刷新（下拉刷新）—— **强制绕过缓存** */
   const refresh = useCallback(async () => {
     setLoading(true);
     setError(null);
     try {
-      const r = await load();
+      const l = AUDIT
+        ? []
+        : await fetchQuotesShared(market, codes?.length ? codes : undefined, true);
+      const r = { count: applyRemoteQuotes(l ?? []), list: l ?? [] };
       setCount(r.count);
       setList(r.list);
     } catch (e) {
@@ -154,7 +182,8 @@ export function useRemoteMarket(market?: MarketKey): RemoteMarketState {
     } finally {
       setLoading(false);
     }
-  }, [load]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [market, codesKey]);
 
   return { loading, error, count, list, refresh };
 }
@@ -372,6 +401,12 @@ export function useRemoteIndices(): {
  * @param mkt 市场；不传取全部
  */
 export function useBackendCodes(mkt?: MarketKey): string[] {
+  /**
+   * ⚠️ **2026-11-19 P0** —— **按需懒加载**。
+   *
+   * 之前启动时会预热全市场（8~28 秒的必然超时请求），
+   * 现在改为**调用这个 Hook 的页面**才拉该市场的清单。
+   */
   const { list } = useRemoteMarket(mkt);
   return useMemo(
     () => (list ? getBackendCodes(mkt) : []),
@@ -400,6 +435,16 @@ export function useBackendStockCodes(mkt?: MarketKey): string[] {
     getUniverseVersion,
     getUniverseVersion,
   );
+  /**
+   * ⚠️ **2026-11-19 P0** —— **按需懒加载**。
+   *
+   * 这个清单是「个股列表」类页面的**唯一标的来源**，
+   * 而那些页面（选股器 / 搜索 / CCASS）**用户不点就不会看**。
+   *
+   * ⇒ 现在由**调用方所在页面**触发该市场的行情拉取，
+   *    不再在 App 启动时预热全市场（8~28 秒的必然超时请求）。
+   */
+  useRemoteMarket(mkt);
   return useMemo(() => getBackendStockCodes(mkt), [mkt, version]);
 }
 
