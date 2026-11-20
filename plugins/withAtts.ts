@@ -34,8 +34,13 @@ import {
   withInfoPlist,
 } from '@expo/config-plugins';
 
-/** 允许明文访问的主机（后端测试环境） */
-const PLAINTEXT_HOSTS = ['159.75.129.77', '195.75.129.77', 'localhost'];
+/**
+ * ⚠️ **允许明文访问的主机**（2026-11-21 随 API_BASE 一起切换）。
+ *
+ * 新后端是 `http://119.28.140.102:81`（**明文 HTTP** + IP + 非标准端口）
+ * ⇒ iOS 的 ATS 必须放行这个 IP，否则系统直接拦掉 ⇒ 全部请求「网络异常」。
+ */
+const PLAINTEXT_HOSTS = ['119.28.140.102', 'localhost'];
 
 const withAtts: ConfigPlugin = (config) =>
   withInfoPlist(config, (cfg) => {

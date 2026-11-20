@@ -3,14 +3,22 @@
  *
  * ## 后端地址
  *
- * 后端正式地址：`https://api.oqmpgz.cn`（HTTPS 域名）
+ * 后端正式地址：`http://119.28.140.102:81`（**明文 HTTP** + IP + 非标准端口）
  *
- * - **Web / 浏览器调试**（`npx expo start --web`）→ 直连后端域名（跨域由后端 CORS 处理）。
- * - **真机 / 模拟器** → 同一域名直连。
+ * ⚠️ **2026-11-21 切换** —— 从 `https://api.oqmpgz.cn` 改为 `http://119.28.140.102:81`。
+ *
+ * 实测（`Invoke-WebRequest`）：
+ *   - `GET /app/info`     → 200，`{"code":0,...}` ✅
+ *   - `GET /market/quotes` → 200，79 KB JSON ✅
+ *   - `GET /app/hstapp.apk` → 200，29,494,841 字节 ✅
+ *   - CORS：`Access-Control-Allow-Origin: *` ✅（H5 跨域直连没问题）
+ *
+ * - **Web / 浏览器调试**（`npx expo start --web`）→ 直连（后端 CORS 已放开）。
+ * - **真机 / 模拟器** → 同一地址直连。
  */
 
 /** 后端根地址（不含 `/v1`，后端路由直接挂在根上） */
-export const API_BASE = 'https://api.oqmpgz.cn';
+export const API_BASE = 'http://119.28.140.102:81';
 
 /**
  * ⚠️ **备用地址 —— 已停用（2026-11-13）**
@@ -32,25 +40,35 @@ export const API_BASE = 'https://api.oqmpgz.cn';
 export const API_BASE_FALLBACK = '';
 
 /**
- * ⚠️ **Socket 网关地址**（2026-11-17）。
+ * ⚠️ **Socket 网关地址**（2026-11-21 随 API_BASE 一起切换）。
  *
- * 新域名 `api.oqmpgz.cn` 上暴露了 Socket 网关：`wss://api.oqmpgz.cn:2348/api`。
- * ⇒ API_BASE 已是 https ⇒ Socket 必须走 `wss://`（否则浏览器按混合内容拦截）。
+ * 新地址 `119.28.140.102` 上**没有**暴露 Socket 网关：
+ * 实测 2348 / 2340 / 8080 端口全部返回 `502`（网关层拦截），
+ * 只有 81 端口（HTTP API）正常。
+ *
+ * ⇒ `SOCKET_HOST` 留空 ⇒ `socket.ts` 会**从 `API_BASE` 推导** host，
+ *   仍然尝试 `ws://119.28.140.102:2348/api`；
+ *   而 `socket.ts` 里有**端口预检**（HTTP GET 探端口）——
+ *   端口不通 ⇒ 直接判定 `closed` ⇒ **不构造 WebSocket** ⇒ 控制台零报错。
+ *
+ * ⚠️ 若后端之后在 `119.28.140.102` 上开了 Socket 网关，这里填 `119.28.140.102` 即可。
  */
-export const SOCKET_HOST = 'api.oqmpgz.cn';
+export const SOCKET_HOST = '';
 
 /**
- * ⚠️ **APK 下载地址兜底**（2026-11-16）。
+ * ⚠️ **APK 下载地址兜底**（2026-11-21 随 API_BASE 一起切换）。
  *
- * 背景：后端 `GET /app/info` 的 `updateUrl` 是**假域名**
+ * 后端 `GET /app/info` 的 `updateUrl` 仍是**假域名**
  *   `https://cdn.hst.com/app/hst-7.8.0.apk`
- *   （DNS 解析到 `211.162.78.10`，但连接**超时** ⇒ 下载必然失败）。
- *   而 APK 实体文件实际在服务器 `public/app/hstapp.apk`（端口 88 = 站点，89 = API 同源）。
+ *   （DNS 解析到 `211.162.78.10`，连接**超时** ⇒ 下载必然失败）。
+ *
+ * 实测新服务器上真实 APK 存在：
+ *   `GET http://119.28.140.102:81/app/hstapp.apk` → 200，29,494,841 字节 ✅
  *
  * ⇒ 后端不改 `updateUrl` 时，前端用这个真实地址兜底。
  *   （后端改成真实地址后，本常量不会被用到，自动失效。）
  */
-export const APK_DOWNLOAD_URL = 'https://api.oqmpgz.cn/app/hstapp.apk';
+export const APK_DOWNLOAD_URL = 'http://119.28.140.102:81/app/hstapp.apk';
 
 /** 超时（毫秒） */
 export const API_TIMEOUT = 15000;
