@@ -68,10 +68,47 @@ import type { RootStackParamList } from '../navigation/routes';
 type Nav = NativeStackNavigationProp<RootStackParamList, 'CustomerServiceWeb'>;
 
 /**
+ * ⚠️ **2026-11-20** —— 屏蔽**无害的** JS 报错。
+ *
+ * ## 现象
+ * 打开在线客服后，顶部诊断条出现：
+ *     页面错误：Uncaught SyntaxError: Unexpected token '<'
+ *
+ * ## 根因（已实测客服站 `https://www.xsklaa.cn/`）
+ * 站点首页 HTML 里有一行 `<script src="/wasm_exec.js"></script>`，
+ * 但服务器上**没有这个文件** —— 路由把它 fallback 回了 `index.html`（SPA history fallback），
+ * 于是浏览器把 **HTML 当成 JS 解析**，报 `Unexpected token '<'`。
+ * （已用 `Invoke-WebRequest` 验证：`/wasm_exec.js` 返回 `Content-Type: text/html`，
+ *   内容正是首页 HTML。）
+ *
+ * ## 结论
+ * 这是**站点自身**的问题，与 App 无关，且**不影响**客服功能（该脚本是可选的 WASM 运行时）。
+ * ⇒ 在探针里**过滤**掉「HTML 被当 JS 解析」这一类错误，诊断条不再弹出。
+ */
+
+/**
+ * ⚠️ **可忽略的 JS 错误过滤器**
+ *
+ * 命中以下特征的错误**不计入**诊断：
+ *  - `Unexpected token '<'` / `Unexpected token "<"` —— **HTML 被当成 JS 解析**
+ *    （客服站 `/wasm_exec.js` 被 SPA fallback 回 index.html 引起）
+ *  - 来自 `wasm_exec.js` 的任何错误（该文件在客服站上并不存在）
+ */
+function isIgnorableJsError(message: string): boolean {
+  if (!message) return false;
+  // 「HTML 当 JS 解析」这一类
+  if (/Unexpected token\s*['"]?<['"]?/i.test(message)) return true;
+  // 客服站不存在的 wasm_exec.js
+  if (/wasm_exec\.js/i.test(message)) return true;
+  return false;
+}
+
+/**
  * ⚠️ **注入到站点里的探针脚本**
  *
  * 上报三类信息（用 `window.ReactNativeWebView.postMessage`）：
  *  1. **JS 异常** —— WebView 控制台在 App 内看不到，只能靠这个。
+ *     （⚠️ 无害的「HTML 当 JS 解析」类错误已被过滤，见 `isIgnorableJsError`）
  *  2. **站点状态文字** —— 站点是 Vue SPA，状态文字（"正在接入客服…"/"在线"/"连接失败"）
  *     在 DOM 里，透出来就知道是站点没接上，而不是 App 卡住。
  *  3. **环境体检** ——
@@ -85,21 +122,41 @@ const PROBE_SCRIPT = `
   window.__hstProbe = true;
   window.__hstErrors = window.__hstErrors || [];
 
+  /**
+   * ⚠️ **可忽略的 JS 错误过滤器**（2026-11-20）
+   * 命中「HTML 被当成 JS 解析」（客服站的 /wasm_exec.js 被 SPA fallback 回 index.html）
+   * 或来自 wasm_exec.js 的错误 ⇒ 不上报，不打扰用户。
+   */
+  window.__hstIgnorable = function (msg) {
+    if (!msg) { return false; }
+    try {
+      if (/Unexpected token\\s*['"]?<['"]?/i.test(msg)) { return true; }
+      if (/wasm_exec\\.js/i.test(msg)) { return true; }
+    } catch (e) {}
+    return false;
+  };
+
   function onError(e) {
     try {
-      window.__hstErrors.push(
+      var msg =
         (e && e.message ? e.message : 'Error') +
-          (e && e.filename ? ' @ ' + String(e.filename).split('/').pop() + ':' + (e.lineno || 0) : '')
-      );
+          (e && e.filename ? ' @ ' + String(e.filename).split('/').pop() + ':' + (e.lineno || 0) : '');
+      /**
+       * ⚠️ **过滤无害错误**（2026-11-20）——
+       * 「HTML 被当成 JS 解析」（客服站的 /wasm_exec.js 被 SPA fallback 回 index.html）
+       * 不影响客服功能，不该弹到用户面前。
+       */
+      if (window.__hstIgnorable(msg)) { return; }
+      window.__hstErrors.push(msg);
     } catch (_) {}
   }
   window.addEventListener('error', onError, true);
   window.addEventListener('unhandledrejection', function (e) {
     try {
       var r = e && e.reason;
-      window.__hstErrors.push(
-        'Promise: ' + ((r && (r.errMsg || r.message)) ? (r.errMsg || r.message) : String(r))
-      );
+      var msg = 'Promise: ' + ((r && (r.errMsg || r.message)) ? (r.errMsg || r.message) : String(r));
+      if (window.__hstIgnorable(msg)) { return; }
+      window.__hstErrors.push(msg);
     } catch (_) {}
   });
 
@@ -271,7 +328,16 @@ export function CustomerServiceWebScreen() {
       const payload = JSON.parse(e.nativeEvent.data);
       if (payload && payload.kind === 'status') {
         if (typeof payload.text === 'string') setSiteStatus(payload.text);
-        if (Array.isArray(payload.errors)) setSiteErrors(payload.errors);
+        if (Array.isArray(payload.errors)) {
+          /**
+           * ⚠️ **再过滤一次**（2026-11-20）——
+           * 探针侧已经过滤过一次，这里做**兜底**（例如旧版探针 / 其它来源）。
+           */
+          const real = payload.errors.filter(
+            (e: unknown): e is string => typeof e === 'string' && !isIgnorableJsError(e),
+          );
+          setSiteErrors(real);
+        }
         if (payload.env) {
           const env = payload.env as {
             ls?: string;
