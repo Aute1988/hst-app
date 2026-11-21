@@ -373,10 +373,11 @@ async function main() {
   if (zip.status < 200 || zip.status >= 300) {
     throw new Error(`下载 artifact 失败 → HTTP ${zip.status}`);
   }
+  const zipBytes = zip.body;
   const zipPath = path.join(OUT_DIR, 'artifact.zip');
   fs.mkdirSync(OUT_DIR, { recursive: true });
-  fs.writeFileSync(zipPath, zip);
-  console.log(`   已保存 ${zipPath}（${(zip.length / 1048576).toFixed(1)} MB）`);
+  fs.writeFileSync(zipPath, zipBytes);
+  console.log(`   已保存 ${zipPath}（${(zipBytes.length / 1048576).toFixed(1)} MB）`);
 
   // 解压（Windows 用 tar，macOS/Linux 用 unzip）
   const r = spawnSync('tar', ['-xf', zipPath, '-C', OUT_DIR], { encoding: 'utf8' });
