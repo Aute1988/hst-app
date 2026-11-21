@@ -57,6 +57,12 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
  * Node 24 + undici 在 Windows 上退出时会回收 keep-alive socket，
  * 触发 libuv 断言崩溃（Assertion failed: !(handle->flags & UV_HANDLE_CLOSING)）。
  * `node:https` + `Connection: close` 无此问题。
+ *
+ * ⚠️ **2026-11-22** —— 强制 **TLS 1.2**。
+ * 本机（Windows + 杀软/防火墙）会拦截 TLS 1.3 握手：
+ *   node 默认协商 → `Client network socket disconnected before secure TLS connection was established`
+ *   强制 TLSv1.2 → 握手成功（`ECDHE-ECDSA-AES128-GCM-SHA256`）
+ * 而 PowerShell 的 `Invoke-WebRequest`（走 .NET TLS1.2/1.3 混合栈）不受影响。
  */
 function request(url, { method = 'GET', headers = {}, body, redirect = 0 } = {}) {
   return new Promise((resolve, reject) => {
@@ -67,6 +73,8 @@ function request(url, { method = 'GET', headers = {}, body, redirect = 0 } = {})
         hostname: u.hostname,
         path: u.pathname + u.search,
         method,
+        minVersion: 'TLSv1.2',
+        maxVersion: 'TLSv1.2',
         headers: {
           ...headers,
           Connection: 'close',
@@ -94,13 +102,41 @@ function request(url, { method = 'GET', headers = {}, body, redirect = 0 } = {})
       }
     );
     req.on('error', reject);
+    req.setTimeout(30000, () => req.destroy(new Error('请求超时（30s）')));
     if (payload) req.write(payload);
     req.end();
   });
 }
 
+/**
+ * 带重试的 HTTP 请求。
+ *
+ * ⚠️ **2026-11-22** —— 本机到 `api.github.com`（20.205.243.168:443）**连接不稳定**：
+ *   间歇性 `connect ETIMEDOUT`。
+ * 而 PowerShell 的 `Invoke-WebRequest` 同一时刻稳定 200
+ * ⇒ 说明是 node 的 socket 建连问题（不是网络完全不通）。
+ *
+ * ⇒ 这里加**指数退避重试**（默认 4 次：1s / 2s / 4s / 8s）。
+ */
+async function requestRetry(url, opts = {}, { retries = 4 } = {}) {
+  let lastErr;
+  for (let i = 0; i < retries; i++) {
+    try {
+      return await request(url, opts);
+    } catch (e) {
+      lastErr = e;
+      if (i < retries - 1) {
+        const wait = 1000 * 2 ** i;
+        console.log(`   （网络抖动，${wait / 1000}s 后重试 ${i + 1}/${retries}：${e.message}）`);
+        await new Promise((r) => setTimeout(r, wait));
+      }
+    }
+  }
+  throw lastErr;
+}
+
 async function api(endpoint, { method = 'GET', body, raw = false } = {}) {
-  const res = await request(`${API}${endpoint}`, {
+  const res = await requestRetry(`${API}${endpoint}`, {
     method,
     headers: {
       Authorization: `Bearer ${TOKEN}`,
@@ -321,7 +357,22 @@ async function main() {
   const artifact = arts.artifacts?.find((a) => a.name.includes('ios-unsigned-ipa'));
   if (!artifact) throw new Error('找不到 artifact（构建可能没上传成功）');
 
-  const zip = await api(`/repos/${owner}/${REPO}/actions/artifacts/${artifact.id}/zip`, { raw: true });
+  const zip = await requestRetry(
+    `${API}/repos/${owner}/${REPO}/actions/artifacts/${artifact.id}/zip`,
+    {
+      method: 'GET',
+      headers: {
+        Authorization: `Bearer ${TOKEN}`,
+        Accept: 'application/vnd.github+json',
+        'X-GitHub-Api-Version': '2022-11-28',
+        'User-Agent': 'hst-ios-builder',
+      },
+    },
+    { retries: 5 }
+  );
+  if (zip.status < 200 || zip.status >= 300) {
+    throw new Error(`下载 artifact 失败 → HTTP ${zip.status}`);
+  }
   const zipPath = path.join(OUT_DIR, 'artifact.zip');
   fs.mkdirSync(OUT_DIR, { recursive: true });
   fs.writeFileSync(zipPath, zip);

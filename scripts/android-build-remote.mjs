@@ -67,6 +67,9 @@ function request(url, { method = 'GET', headers = {}, body, redirect = 0 } = {})
         hostname: u.hostname,
         path: u.pathname + u.search,
         method,
+        // ⚠️ 2026-11-22：强制 TLS 1.2（本机杀软拦截 TLS1.3 握手）
+        minVersion: 'TLSv1.2',
+        maxVersion: 'TLSv1.2',
         headers: {
           ...headers,
           Connection: 'close',
@@ -94,13 +97,35 @@ function request(url, { method = 'GET', headers = {}, body, redirect = 0 } = {})
       }
     );
     req.on('error', reject);
+    req.setTimeout(30000, () => req.destroy(new Error('请求超时（30s）')));
     if (payload) req.write(payload);
     req.end();
   });
 }
 
+/**
+ * 带重试的 HTTP 请求（指数退避 1s / 2s / 4s / 8s）。
+ * ⚠️ 2026-11-22：本机到 api.github.com 连接不稳定，间歇 ETIMEDOUT。
+ */
+async function requestRetry(url, opts = {}, { retries = 4 } = {}) {
+  let lastErr;
+  for (let i = 0; i < retries; i++) {
+    try {
+      return await request(url, opts);
+    } catch (e) {
+      lastErr = e;
+      if (i < retries - 1) {
+        const wait = 1000 * 2 ** i;
+        console.log(`   （网络抖动，${wait / 1000}s 后重试 ${i + 1}/${retries}：${e.message}）`);
+        await new Promise((r) => setTimeout(r, wait));
+      }
+    }
+  }
+  throw lastErr;
+}
+
 async function api(endpoint, { method = 'GET', body, raw = false } = {}) {
-  const res = await request(`${API}${endpoint}`, {
+  const res = await requestRetry(`${API}${endpoint}`, {
     method,
     headers: {
       Authorization: `Bearer ${TOKEN}`,
@@ -320,7 +345,22 @@ async function main() {
   const artifact = arts.artifacts?.find((a) => a.name.includes('android-apk'));
   if (!artifact) throw new Error('找不到 artifact（构建可能没上传成功）');
 
-  const zip = await api(`/repos/${owner}/${REPO}/actions/artifacts/${artifact.id}/zip`, { raw: true });
+  const zip = await requestRetry(
+    `${API}/repos/${owner}/${REPO}/actions/artifacts/${artifact.id}/zip`,
+    {
+      method: 'GET',
+      headers: {
+        Authorization: `Bearer ${TOKEN}`,
+        Accept: 'application/vnd.github+json',
+        'X-GitHub-Api-Version': '2022-11-28',
+        'User-Agent': 'hst-android-builder',
+      },
+    },
+    { retries: 5 }
+  );
+  if (zip.status < 200 || zip.status >= 300) {
+    throw new Error(`下载 artifact 失败 → HTTP ${zip.status}`);
+  }
   const zipPath = path.join(OUT_DIR, 'artifact.zip');
   fs.mkdirSync(OUT_DIR, { recursive: true });
   fs.writeFileSync(zipPath, zip);
