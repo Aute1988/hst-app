@@ -64,7 +64,7 @@ export function AboutScreen() {
    *   （DNS 能解析，但连接超时 ⇒ 下载必然失败）。
    *
    * ⇒ 判断域名是否是 `cdn.hst.com` ⇒ 换成服务器上的**真实** APK 地址
-   *    `http://119.28.140.102:81/app/hstapp.apk`（实测 200 / 29,494,841 字节）。
+   *    `https://api.hoor8.cn/app/hstapp.apk`（实测 200 / 29,494,841 字节）。
    *
    * 后端哪天改成真实地址，本兜底自动失效（走后端给的 `updateUrl`）。
    */

@@ -1304,7 +1304,7 @@ export function OpenScreen() {
           loginLabel={logged ? '当前账户已登录' : '已有账户？立即登录'}
           /**
            * ⚠️⚠️ **2026-11-19 用户需求** —— 点击「一键联系客服」→
-           * 进 **App 内嵌 WebView** 打开客服官网 `https://www.xsklaa.cn/`。
+           * 进 **App 内嵌 WebView** 打开客服官网 `https://kf.threekefu.cn/?merchant=xiaobai`。
            *
            * （初版是跳系统浏览器；现按用户要求改为 App 内打开。）
            */

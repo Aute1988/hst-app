@@ -35,12 +35,19 @@ import {
 } from '@expo/config-plugins';
 
 /**
- * ⚠️ **允许明文访问的主机**（2026-11-21 随 API_BASE 一起切换）。
+ * ⚠️ **允许明文访问的主机**（2026-11-22 更新）。
  *
- * 新后端是 `http://119.28.140.102:81`（**明文 HTTP** + IP + 非标准端口）
- * ⇒ iOS 的 ATS 必须放行这个 IP，否则系统直接拦掉 ⇒ 全部请求「网络异常」。
+ * ⚠️ **2026-11-22**：后端已切回 **HTTPS**（`https://api.hoor8.cn`），
+ * 客服站也是 HTTPS（`https://kf.threekefu.cn/`）⇒ 业务请求**不再需要**明文放行。
+ *
+ * 但这里**保留** `NSAllowsArbitraryLoads = true`（主开关）与名单，
+ * 原因：
+ *  ① 客服站 / 行情图等第三方资源可能引用 http 资源；
+ *  ② 后端哪天改回 http，不必再改插件重新出包。
+ *
+ * `localhost` 保留用于本地联调。
  */
-const PLAINTEXT_HOSTS = ['119.28.140.102', 'localhost'];
+const PLAINTEXT_HOSTS = ['localhost'];
 
 const withAtts: ConfigPlugin = (config) =>
   withInfoPlist(config, (cfg) => {
