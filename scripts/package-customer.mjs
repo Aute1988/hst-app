@@ -3,12 +3,19 @@
  * 客户交付包 —— 生成「混淆后的源码 + 完整依赖 + AES 加密 zip」
  *
  * 用法：
- *   node scripts/package-customer.mjs                 # 打包（密码取环境变量 HST_CUSTOMER_PWD）
- *   node scripts/package-customer.mjs --pwd "xxx"     # 指定密码
- *   node scripts/package-customer.mjs --no-encrypt    # 只混淆不加密（便于自检）
+ *   node scripts/package-customer.mjs                       # 打包（**无密码**）
+ *   node scripts/package-customer.mjs --pwd "xxx"           # 打包并加密
+ *   node scripts/package-customer.mjs --out hst-src         # 自定义文件名
  *
  * 产物：
- *   release/hst-app-customer-<日期>-encrypted.zip   （AES-256 加密）
+ *   release/hst-app-customer-<日期>.zip            （无密码，普通 zip）
+ *   release/hst-app-customer-<日期>-encrypted.zip  （AES-256 加密）
+ *
+ * ⚠️ **2026-11-22 用户需求**
+ *   ① **压缩包不要加任何密码** ⇒ 默认走普通 zip（双击即解压）。
+ *   ② **只混淆 20% 源码** ⇒ 核心目录（api/store/utils/hooks/types）全混淆，
+ *      「我的」Tab（MeScreen）与「交易」页（TradeScreen）全混淆，
+ *      其余页面保持可读原样。详见下方 `OBFUSCATE_DIRS` / `OBFUSCATE_FILES`。
  *
  * ⚠️ **为什么要混淆而不是只加密**
  * 加密只是「防止随手转发」，客户拿到密码就能解开；
@@ -48,6 +55,36 @@ const argOf = (n) => {
 };
 const PASSWORD = argOf('--pwd') || process.env.HST_CUSTOMER_PWD || '';
 const NO_ENCRYPT = args.includes('--no-encrypt');
+
+/* ------------------------------------------------------------------ */
+/* 混淆范围 —— 参数化                                                   */
+/* ------------------------------------------------------------------ */
+/**
+ * ⚠️ **2026-11-22 用户需求** —— 「只混淆 20% 源码，我的这个页面要全部混淆」
+ *
+ * ## 方案（已与用户确认）
+ *
+ * | 范围 | 处理 |
+ * |---|---|
+ * | `src/api/` `src/store/` `src/utils/` `src/hooks/` `src/types/` | **全部混淆**（核心业务逻辑：接口、状态、工具、Hooks、类型） |
+ * | `src/screens/MeScreen.tsx` | **全部混淆**（「我的」Tab —— 用户明确要求） |
+ * | `src/screens/TradeScreen.tsx` | **全部混淆**（「交易」页 —— 用户明确要求） |
+ * | 其余（screens 其他页 / components / theme / navigation / data / icons） | **保持可读原样**（.ts/.tsx 原文件，不编译不混淆） |
+ *
+ * ## 实测占比
+ * 核心目录合计 497.5 KB / 全部源文件 2228.5 KB = **22.3%**
+ * 加上两个指定页面（89.3 KB）⇒ 约 **26%**，满足「20% 左右 + 指定页面全混淆」。
+ *
+ * ## 为什么可以混合存在
+ * 混淆产物是 `.js`，未混淆的是 `.tsx` ⇒ Metro 两者都能处理，
+ * 页面之间互相 `import` 不受影响（`MeScreen` 被 `navigation` 引用时，
+ * 解析到 `.js` 优先，未混淆页面引用 `api/` 时解析到混淆后的 `.js`）。
+ */
+const OBFUSCATE_DIRS = ['api', 'store', 'utils', 'hooks', 'types'];
+const OBFUSCATE_FILES = [
+  path.join('screens', 'MeScreen.tsx'),
+  path.join('screens', 'TradeScreen.tsx'),
+];
 
 /* ------------------------------------------------------------------ */
 /* 打包内容清单 —— 采用「白名单」                                       */
@@ -140,11 +177,45 @@ async function buildObfuscatedSrc(stageDir) {
   fs.mkdirSync(path.dirname(genOut), { recursive: true });
   fs.cpSync(genSrc, genOut, { recursive: true });
 
-  // ② 逐文件 babel 编译 + 混淆
-  const files = collectTs(srcRoot);
+  // ② 决定哪些文件要混淆 / 哪些原样复制
+  const allFiles = collectTs(srcRoot);
+  const obfSet = new Set();
+  for (const f of allFiles) {
+    const rel = path.relative(srcRoot, f);
+    const top = rel.split(path.sep)[0];
+    if (OBFUSCATE_DIRS.includes(top)) {
+      obfSet.add(f);
+      continue;
+    }
+    if (OBFUSCATE_FILES.includes(rel)) {
+      obfSet.add(f);
+    }
+  }
+
+  const obfFiles = allFiles.filter((f) => obfSet.has(f));
+  const plainFiles = allFiles.filter((f) => !obfSet.has(f));
+
+  // 总代码量（用于算混淆占比）
+  const totalBytes = allFiles.reduce((s, f) => s + fs.statSync(f).size, 0);
+  const obfBytes = obfFiles.reduce((s, f) => s + fs.statSync(f).size, 0);
+  console.log(
+    `  混淆 ${obfFiles.length}/${allFiles.length} 个文件` +
+      `（${(obfBytes / 1024).toFixed(0)} KB / ${(totalBytes / 1024).toFixed(0)} KB` +
+      ` = ${((obfBytes / totalBytes) * 100).toFixed(1)}%）`,
+  );
+
+  // ③ 原样复制（未混淆）—— 保持 .ts/.tsx 扩展名，Metro 可直接编译
+  for (const f of plainFiles) {
+    const rel = path.relative(srcRoot, f);
+    const dest = path.join(outRoot, rel);
+    fs.mkdirSync(path.dirname(dest), { recursive: true });
+    fs.copyFileSync(f, dest);
+  }
+
+  // ④ 逐文件 babel 编译 + 混淆（输出 .js）
   let ok = 0;
   const failed = [];
-  for (const f of files) {
+  for (const f of obfFiles) {
     const rel = path.relative(srcRoot, f).replace(/\.tsx?$/, '.js');
     const dest = path.join(outRoot, rel);
     fs.mkdirSync(path.dirname(dest), { recursive: true });
@@ -164,7 +235,7 @@ async function buildObfuscatedSrc(stageDir) {
       failed.push({ f: path.relative(ROOT, f), err: String(e.message).split('\n')[0].slice(0, 140) });
     }
   }
-  console.log(`  混淆：${ok}/${files.length} 个文件`);
+  console.log(`  混淆完成：${ok}/${obfFiles.length} 个文件`);
   if (failed.length) {
     for (const x of failed.slice(0, 10)) console.log(`    [失败] ${x.f} -> ${x.err}`);
     throw new Error(`有 ${failed.length} 个文件混淆失败，中止`);
@@ -187,10 +258,12 @@ function copyInto(stageDir, name) {
 }
 
 async function main() {
-  if (!NO_ENCRYPT && !PASSWORD) {
-    console.error('缺少密码：请用 --pwd "xxx" 或设置环境变量 HST_CUSTOMER_PWD');
-    process.exit(1);
-  }
+  /**
+   * ⚠️ **2026-11-22** —— 允许「完全不带密码」。
+   * 之前 `--no-encrypt` 只是「不加密」，但仍走 `tar` 打包；
+   * 现在：**无密码时**用普通 zip（`tar -a -c -f`），可直接双击解压。
+   */
+  const needPwd = !NO_ENCRYPT && !!PASSWORD;
 
   const stage = path.join(os.tmpdir(), `hst-customer-${Date.now()}`);
   fs.mkdirSync(stage, { recursive: true });
@@ -232,12 +305,13 @@ async function main() {
   });
 
   console.log('[4/4] 打包...');
-  const baseName = `hst-app-customer-${STAMP}`;
-  const zipPath = path.join(OUT_DIR, NO_ENCRYPT ? `${baseName}.zip` : `${baseName}-encrypted.zip`);
+  const baseName = argOf('--out') || `hst-app-customer-${STAMP}`;
+  const zipPath = path.join(OUT_DIR, `${baseName}${needPwd ? '-encrypted' : ''}.zip`);
   fs.mkdirSync(OUT_DIR, { recursive: true });
   if (fs.existsSync(zipPath)) fs.rmSync(zipPath);
 
-  if (NO_ENCRYPT) {
+  if (!needPwd) {
+    // ⚠️ 普通 zip（**无密码**）—— tar -a 会按扩展名选 zip 格式
     execFileSync('tar', ['-a', '-c', '-f', zipPath, '--options', 'hdrcharset=UTF-8', '-C', stage, '.']);
   } else {
     // 用 python + pyzipper 做 AES-256 加密（Windows 自带 tar 不支持加密 zip）
@@ -263,7 +337,7 @@ async function main() {
   console.log('');
   console.log('交付包：');
   console.log(`   ${zipPath}  (${mb} MB)`);
-  if (!NO_ENCRYPT) console.log(`   密码：${PASSWORD}`);
+  console.log(`   密码：${needPwd ? PASSWORD : '（无密码）'}`);
 
   // 暂存目录清理（放 node_modules 副本很占空间）
   fs.rmSync(stage, { recursive: true, force: true });
