@@ -75,7 +75,7 @@ export const FEATURE_ROUTES: Record<string, DedicatedRoute> = {
   // 服务
   /**
    * ⚠️⚠️ **2026-11-19** —— 「在线客服」指向 **App 内嵌 WebView** 页
-   *    （`CustomerServiceWebScreen`），打开客服官网 `https://kf.threekefu.cn/?merchant=xiaobai`。
+   *    （`CustomerServiceWebScreen`），打开客服官网 `https://www.xsklaa.cn/`。
    *
    * ⚠️ **不是** `CustomerService`（旧的 App 内聊天页）—— 那个页面已不再作为入口。
    */

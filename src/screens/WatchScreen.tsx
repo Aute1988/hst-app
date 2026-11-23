@@ -37,10 +37,13 @@ import { StockRow, Ticker, IndexCard } from '../components/market';
 import { findQuote } from '../data/quotes';
 import { useAppStore } from '../store/useAppStore';
 import { useToast } from '../components/toast';
-import { useMarketClock } from '../hooks/useLiveQuotes';
+import { useMarketClock, useQuotesVersion } from '../hooks/useLiveQuotes';
 import { marketStatusText, marketClockText, useTradeTimeVersion } from '../utils/marketSession';
 import { calcChange } from '../utils/format';
 import { useRemoteWatchlist, useRemoteIndices, useRemoteTrends } from '../hooks/useRemoteData';
+import { isAuditMode } from '../utils/audit';
+import { applyRemoteQuotes } from '../api/remoteCache';
+import * as api from '../api';
 import { Palette, Search, Trend, Phone, Gear, 自选空状态 } from '../icons/generated';
 import type { RootStackParamList } from '../navigation/routes';
 import type { MarketKey } from '../types/market';
@@ -307,6 +310,37 @@ export function WatchScreen() {
     return g;
   }, [backendIdx]);
 
+  /**
+   * ⭐⭐ **2026-11-23 修复** —— **自选股的行情必须能拉到**。
+   *
+   * ## 背景（用户反馈「首页自选点击 + 号不会添加自选」）
+   *
+   * `visible` 的过滤条件是 `findQuote(c)` —— **行情表里没有的代码会被直接丢弃**。
+   * 而热门榜（`/market/rank`）、搜索结果（`/market/search`）的标的
+   * **不一定在** `ALL_QUOTES` 里 ⇒ 加了自选却**看不见**。
+   *
+   * ⇒ 现在：自选列表里**缺行情的代码**会被**精确补拉**（`?codes=` 实测 ~90ms）
+   *    ⇒ 加了自选就一定能显示。
+   */
+  const quotesVersion = useQuotesVersion();
+  useEffect(() => {
+    if (isAuditMode()) return;
+    const missing = watchlist.filter((c) => !findQuote(c));
+    if (!missing.length) return undefined;
+    let alive = true;
+    api.market
+      .fetchQuotes(undefined, missing)
+      .then((list) => {
+        if (!alive) return;
+        if (list?.length) applyRemoteQuotes(list);
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [watchlist.join(','), quotesVersion]);
+
   /** 过滤自选股 */
   const visible = useMemo(() => {
     const mkt = LABEL_TO_MKT[tab];
@@ -314,7 +348,7 @@ export function WatchScreen() {
       ? watchlist.filter((c) => findQuote(c)?.mkt === mkt)
       : watchlist.filter((c) => findQuote(c));
     return list;
-  }, [watchlist, tab]);
+  }, [watchlist, tab, quotesVersion]);
 
   /**
    * 列表排序 —— 对应原型 `index.html:1204-1207`

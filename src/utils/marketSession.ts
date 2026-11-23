@@ -69,12 +69,42 @@ import type { ApiTradeTimeMarket, ApiTradeTimeWindow } from '../api/types';
 export type MarketKey = 'CN' | 'HK' | 'US';
 
 export interface MarketSessionState {
-  /** 是否处于交易时段（可下单） */
+  /**
+   * 是否处于**可下单**时段。
+   *
+   * ⚠️ **2026-11-23** —— **集合竞价也算「可下单」**。
+   *
+   * ## 背景（用户反馈）
+   *
+   * 「集合竞价期间无法卖出上一个交易日买入的涨停板」。
+   *
+   * ## 根因
+   *
+   * 之前开盘集合竞价（`09:15-09:25`）被判为 `open: false`
+   * ⇒ `TradeScreen.submit` 弹出「非交易时间内，无法卖出」⇒ **完全无法下单**。
+   *
+   * ## 事实
+   *
+   * A 股**开盘集合竞价（09:15-09:25）本来就可以申报委托**
+   * （09:15-09:20 可撤单，09:20-09:25 不可撤单）；
+   * 收盘集合竞价（14:57-15:00）同样可以申报。
+   *
+   * ⇒ `open` 的语义 = 「**能否提交委托**」⇒ 集合竞价期间必须是 `true`。
+   */
   open: boolean;
-  /** 状态文案（不含时间），如「交易中」「已收盘」「午间休市」 */
+  /**
+   * 状态文案（不含时间），如「交易中」「已收盘」「午间休市」「集合竞价」
+   */
   label: string;
   /** 是否是「休市但很快会开市」（如盘前） */
   preOpen?: boolean;
+  /**
+   * ⚠️ **2026-11-23** —— 当前是否处于**集合竞价**时段。
+   *
+   * 与 `open` **正交**：`open === true` 且 `auction === true`
+   * ⇒ 可以下单，但界面文案显示「集合竞价」而不是「交易中」。
+   */
+  auction?: boolean;
 }
 
 const MIN = 60 * 1000;
@@ -173,11 +203,23 @@ export function getCnSession(d: Date, market: 'CN' | 'HK'): MarketSessionState {
 
   const t = p.minutes;
   if (market === 'CN') {
-    // 09:30-11:30 / 13:00-15:00
-    if (t >= 9 * 60 + 30 && t < 11 * 60 + 30) return { open: true, label: '交易中' };
+    /**
+     * ⚠️ **2026-11-23** —— 集合竞价**可以下单**。
+     *
+     * - 开盘集合竞价 `09:15-09:25`（09:15-09:20 可撤单，09:20-09:25 不可撤单）
+     * - 收盘集合竞价 `14:57-15:00`
+     */
+    if (t >= 9 * 60 + 15 && t < 9 * 60 + 25) {
+      return { open: true, label: '集合竞价', auction: true };
+    }
+    if (t >= 14 * 60 + 57 && t < 15 * 60) {
+      return { open: true, label: '集合竞价', auction: true };
+    }
+    // 09:25-11:30 / 13:00-15:00
+    if (t >= 9 * 60 + 25 && t < 11 * 60 + 30) return { open: true, label: '交易中' };
     if (t >= 11 * 60 + 30 && t < 13 * 60) return { open: false, label: '午间休市' };
-    if (t >= 13 * 60 && t < 15 * 60) return { open: true, label: '交易中' };
-    if (t >= 9 * 60 && t < 9 * 60 + 30) return { open: false, label: '未开盘', preOpen: true };
+    if (t >= 13 * 60 && t < 14 * 60 + 57) return { open: true, label: '交易中' };
+    if (t >= 9 * 60 && t < 9 * 60 + 15) return { open: false, label: '未开盘', preOpen: true };
     if (t >= 15 * 60) return { open: false, label: '已收盘' };
     return { open: false, label: '未开盘', preOpen: true };
   }
@@ -327,16 +369,29 @@ function getBackendSession(
   const inWindow = (w: { startTs: number; endTs: number } | null) =>
     !!w && nowMs >= w.startTs && nowMs < w.endTs;
 
-  /** ① 连续交易时段 ⇒ 交易中 */
+  /**
+   * ① 集合竞价（开盘 / 收盘）—— **优先于**连续交易时段判定。
+   *
+   * ⚠️ **2026-11-23** —— 收盘集合竞价（14:57-15:00）与后端 `trading[1]`
+   *   （13:00-15:00）**有重叠** ⇒ 若先判连续交易，收盘竞价会被显示成「交易中」。
+   *
+   * ⇒ 集合竞价优先 ⇒ 文案如实显示「集合竞价」。
+   */
+  if (inWindow(openAuction) || inWindow(closeAuction)) {
+    /**
+     * ⚠️ **2026-11-23** —— 集合竞价**可以下单**（`open: true`）。
+     *
+     * A 股开盘集合竞价（09:15-09:25）与收盘集合竞价（14:57-15:00）
+     * 本来就接受委托申报 ⇒ 不能拦。
+     */
+    return { open: true, label: '集合竞价', auction: true };
+  }
+
+  /** ② 连续交易时段 ⇒ 交易中 */
   for (const w of trading) {
     if (nowMs >= w.startTs && nowMs < w.endTs) {
       return { open: true, label: '交易中' };
     }
-  }
-
-  /** ② 集合竞价（开盘 / 收盘） */
-  if (inWindow(openAuction) || inWindow(closeAuction)) {
-    return { open: false, label: '集合竞价' };
   }
 
   /**
@@ -439,6 +494,12 @@ export function marketStatusText(
 ): string {
   const st =
     d === undefined ? getMarketSessionByServerTime(market) : getMarketSession(market, d);
+  /**
+   * ⚠️ **2026-11-23** —— 集合竞价时**不能显示「交易中」**。
+   *
+   * 集合竞价虽然可下单，但性质与连续竞价不同 ⇒ 文案必须如实区分。
+   */
+  if (st.auction) return `集合竞价 ${clock ?? marketClockText(market, d?.getTime())}`;
   if (st.open) return `交易中 ${clock ?? marketClockText(market, d?.getTime())}`;
   return st.label;
 }

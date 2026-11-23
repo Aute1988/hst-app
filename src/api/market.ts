@@ -564,6 +564,55 @@ export async function fetchSearch(
   });
 }
 
+/**
+ * ⭐⭐ **2026-11-23** —— **搜索结果 → 完整 `Quote`**。
+ *
+ * ## 为什么需要
+ *
+ * 交易大厅（`TradingHallScreen`）原来只在**本地**过滤：
+ * ```ts
+ * backendCodes.filter((code) => ALL_QUOTES[code]?.name.includes(kw) || ...)
+ * ```
+ * 而 `backendCodes` 来自 `GET /market/quotes`（**只返回前 200 条**，按代码排序）
+ * ⇒ 排在 200 名之后的股票（如 `000589` / `000001` / `688xxx` 之外的大量标的）
+ *    **根本不在 `backendCodes` 里** ⇒ 永远搜不出来
+ *    ⇒ 用户反馈「交易大厅的搜索框无法搜索个股」。
+ *
+ * ## 现在的做法
+ *
+ * 走**后端搜索** `GET /market/search?keyword=`（实测 25ms 返回全字段），
+ * 并把结果转成 `Quote` ⇒ 页面直接渲染（名字 / 价格 / 涨跌幅都有）。
+ *
+ * ⚠️ 后端搜索结果的 `code` 已是**纯代码**（`600519` / `00700` / `AAPL`），
+ *    `toFront()` 已做过一次归一化。
+ */
+export async function fetchSearchQuotes(
+  keyword: string,
+  market?: 'CN' | 'HK' | 'US',
+  limit = 30,
+): Promise<Quote[]> {
+  const items = await fetchSearch(keyword, market, limit);
+  return items.map((s): Quote => {
+    const front = toFront(s.code);
+    rememberCode(s.code, front);
+    return {
+      code: front,
+      name: s.name,
+      mkt: s.mkt,
+      exch: guessExch(s.code, s.mkt),
+      p: s.p,
+      prev: s.prev,
+      d: s.d ?? 2,
+      idx: isIndexCode(front),
+      /**
+       * ⚠️ 后端 `/market/search` **不返回 `change`** ⇒ 留 `undefined`
+       *   ⇒ `calcChange()` 走「昨收可信」分支自算涨跌幅（`prev !== p` 时正确）。
+       */
+      change: undefined,
+    };
+  });
+}
+
 /* ------------------------------------------------------------------ *
  * 3.7 涨跌分布
  * ------------------------------------------------------------------ */

@@ -309,11 +309,20 @@ export function TradeScreen() {
   const [calc, setCalc] = useState<ApiOrderCalc | null>(null);
   /** 后端**成功应答**过（即使是全 0） */
   const [calcLoaded, setCalcLoaded] = useState(false);
+  /**
+   * ⚠️ **2026-11-23 修复** —— 拉取可买/可卖数量时**必须传 `side`**。
+   *
+   * 后端 `GET /trade/orders/calc` 不传 `side` 时**按买入处理**
+   * ⇒ 卖出时 `availableQty` / `maxSellQty` 恒为 0
+   * ⇒ **「上一交易日买入的涨停板卖不出去」**（用户反馈）。
+   *
+   * ⇒ 现在依赖 `side`，切换「买入 / 卖出」时**重新拉取**。
+   */
   useEffect(() => {
     if (isAuditMode()) return;
     let alive = true;
     api.trade
-      .fetchOrderCalc(code, mk)
+      .fetchOrderCalc(code, mk, side)
       .then(
         (r) => {
           if (!alive) return;
@@ -327,7 +336,7 @@ export function TradeScreen() {
     return () => {
       alive = false;
     };
-  }, [code, mk]);
+  }, [code, mk, side]);
 
   /**
    * 可用资金 —— **优先用后端 `availableCash`**。
@@ -453,6 +462,19 @@ export function TradeScreen() {
      *    不该被开户状态挡住。
      */
     const sess = getMarketSessionByServerTime(mk);
+    /**
+     * ⚠️ **2026-11-23 修复** —— **集合竞价期间允许下单**。
+     *
+     * 之前 `sess.open` 在 `09:15-09:25`（开盘集合竞价）恒为 `false`
+     * ⇒ 弹出「非交易时间内，无法卖出」⇒ **完全无法下单**
+     * ⇒ 用户反馈「集合竞价期间无法卖出上一个交易日买入的涨停板」。
+     *
+     * 事实：A 股开盘集合竞价（09:15-09:25）与收盘集合竞价（14:57-15:00）
+     * **本来就接受委托申报**（09:20 后不可撤单）⇒ 前端不应拦。
+     *
+     * ⇒ 现在 `sess.open === true` 时**放行**（`marketSession.ts` 已把
+     *    集合竞价判为 `open: true`）。
+     */
     if (!sess.open) {
       showToast(
         side === 'buy' ? '非交易时间内，无法买入' : '非交易时间内，无法卖出',

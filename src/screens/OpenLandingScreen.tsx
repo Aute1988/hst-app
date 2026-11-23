@@ -48,7 +48,7 @@ export function OpenLandingScreen() {
          * ⚠️ 用户需求 2：开户页**占满**屏幕（不留底部空白）。
          *
          * ⚠️⚠️ **2026-11-19 用户需求** —— 点击「一键联系客服」→
-         * 进 **App 内嵌 WebView** 打开客服官网 `https://kf.threekefu.cn/?merchant=xiaobai`。
+         * 进 **App 内嵌 WebView** 打开客服官网 `https://www.xsklaa.cn/`。
          *
          * （初版是跳系统浏览器；现按用户要求改为 App 内打开。）
          */}

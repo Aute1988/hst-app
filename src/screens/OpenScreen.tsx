@@ -4,7 +4,8 @@
  *
  * 结构：
  *   1. 导航栏：资产 + 在线客服 / 站内信
- *   2. 资产卡（渐变 Hero）：总资产、币种切换、持仓市值/总盈亏/当日盈亏、可用/可取/费用明细
+ *   2. 资产卡（渐变 Hero）：总资产、币种切换、持仓市值/总盈亏/当日盈亏、可用/可取
+ *      （⚠️ **2026-11-23**：费用明细只在费用明细页显示，资产卡不再展示）
  *   3. 快捷按钮卡：资金存入 / 资金提取 / 交易大厅 / 资金转换 / 我的订单
  *   4. 持仓分布 / 当日订单 双 Tab
  */
@@ -55,7 +56,6 @@ import {
   useRemoteFunds,
   useFundsVersion,
   useRemoteOrders,
-  useRemoteTodayFees,
 } from '../hooks/useRemoteData';
 import { FEATURE_ROUTES } from '../navigation/featureRoutes';
 import { useAccountGuard } from '../hooks/useAccountGuard';
@@ -140,12 +140,6 @@ interface Balance {
   today: number;
   available: number;
   withdrawable: number;
-  /**
-   * ⚠️ **2026-11-14 P2-1** —— 当日成交费用。
-   *
-   * ⚠️ `null` = **尚未拉取过** ⇒ 显示 `--`（不是假的 `0.00`）。
-   */
-  fee: number | null;
   /** ⚠️ 该币种**没有任何后端数据**（未登录 / 接口 401 / 空） */
   empty: boolean;
   /**
@@ -605,10 +599,6 @@ export function OpenScreen() {
   const orders = useAppStore((s) => s.orders);
   /** 撤单（走真实后端） */
   const cancelOrder = useAppStore((s) => s.cancelOrder);
-  /**
-   * ⚠️ **2026-11-14 P2-1** —— 各币种的当日成交费用（`null` = 尚未拉取过）。
-   */
-  const todayFees = useAppStore((s) => s.todayFees);
 
   /** 受限功能守卫（对应原型 `needAcct()` / `needLogin()`） */
   const guardAccount = useAccountGuard('account');
@@ -626,10 +616,14 @@ export function OpenScreen() {
   const { refresh: refreshOrders } = useRemoteOrders();
 
   /**
-   * ⚠️ **2026-11-14 P2-1** —— 拉取各币种的当日成交费用
-   *   （资产卡「费用明细 ›」入口数字）。
+   * ⚠️ **2026-11-23 用户需求** —— 「费用明细」**只在费用明细页显示**。
+   *
+   * 之前这里拉当日费用（`useRemoteTodayFees()`）并显示在资产卡右下角
+   * ⇒ 在**其它页面也能看到费用数字** ⇒ 用户要求隐藏。
+   *
+   * ⇒ 资产页**不再拉**当日费用，也不再显示费用入口；
+   *    费用只在 `FeeDetailScreen`（费用明细页）里查看。
    */
-  useRemoteTodayFees();
 
   /**
    * ⚠️ **2026-11-14 P1-1 修复** —— 当日订单补「撤单」按钮。
@@ -1010,13 +1004,6 @@ export function OpenScreen() {
          * ⇒ 现在用后端 `wallets[].frozen`（`walletWithdrawable()`）。
          */
         withdrawable: walletWithdrawable(c),
-        /**
-         * ⚠️ **2026-11-14 P2-1 修复** —— 费用明细不再是写死的 0。
-         *
-         * ⇒ 用 `GET /fund/fees` 算出的**当日**成交费用；
-         *   `null` = 尚未拉取过 ⇒ 显示 `--`（诚实空状态），不是假的 `0.00`。
-         */
-        fee: todayFees[c],
         /** ⭐ v2.8：T+1 在途交收 */
         pendingSettle: walletPendingSettle(c),
         settleAt: WALLET_SETTLE_AT[c] ?? 0,
@@ -1025,7 +1012,7 @@ export function OpenScreen() {
       };
     }
     return out;
-  }, [holdings, fundsVersion, todayFees, singleMarket]);
+  }, [holdings, fundsVersion, singleMarket]);
 
   const bal = balances[cur];
 
@@ -1262,7 +1249,7 @@ export function OpenScreen() {
          * `RefreshControl` 正是挂在 ScrollView 上的子视图 ⇒ 被裁掉 ⇒ 下拉手势失效。
          */
         /**
-         * ⭐ **2026-11-16 P0** —— 下拉刷新（钱包 / 持仓 / 订单 / 费用）。
+         * ⭐ **2026-11-16 P0** —— 下拉刷新（钱包 / 持仓 / 订单）。
          */
         refreshControl={
           <RefreshControl
@@ -1304,7 +1291,7 @@ export function OpenScreen() {
           loginLabel={logged ? '当前账户已登录' : '已有账户？立即登录'}
           /**
            * ⚠️⚠️ **2026-11-19 用户需求** —— 点击「一键联系客服」→
-           * 进 **App 内嵌 WebView** 打开客服官网 `https://kf.threekefu.cn/?merchant=xiaobai`。
+           * 进 **App 内嵌 WebView** 打开客服官网 `https://www.xsklaa.cn/`。
            *
            * （初版是跳系统浏览器；现按用户要求改为 App 内打开。）
            */
@@ -1595,39 +1582,14 @@ export function OpenScreen() {
                   {dashIf(bal.withdrawable, bal.empty)}
                 </Text>
               </View>
-              <ScalePressable
-                onPress={() => navigation.navigate('FeeDetail')}
-                scale={0.94}
-                duration={120}
-                style={[st.heroRow3Item, { alignItems: 'flex-end' }]}
-              >
-                <Text
-                  style={[
-                    st.heroRow3Label,
-                    {
-                      color: colors.heroIsLight ? colors.t3 : 'rgba(255,255,255,0.7)',
-                      fontSize: 11 * fontScale,
-                    },
-                  ]}
-                >
-                  费用明细
-                </Text>
-                <Text
-                  style={[
-                    st.heroRow3Value,
-                    {
-                      color: colors.heroIsLight ? colors.t1 : '#FFFFFF',
-                      fontSize: 13.5 * fontScale,
-                    },
-                  ]}
-                >
-                  {/**
-                   * ⚠️ **2026-11-14 P2-1** —— `fee === null`（尚未拉取过）
-                   *   ⇒ 显示 `--`（诚实空状态），不是假的 `0.00`。
-                   */}
-                  {bal.fee === null ? '--' : num(bal.fee)} ›
-                </Text>
-              </ScalePressable>
+              {/**
+               * ⚠️ **2026-11-23 用户需求** —— 「费用明细」**只在费用明细页显示**。
+               *
+               * 之前资产卡右下角有「费用明细 ›」入口 + 当日费用金额
+               * ⇒ 在**其它页面也能看到费用数字** ⇒ 用户要求隐藏。
+               *
+               * ⇒ 删掉整个入口（入口 + 金额），费用只在 `FeeDetailScreen` 里看。
+               */}
             </View>
 
             {/**

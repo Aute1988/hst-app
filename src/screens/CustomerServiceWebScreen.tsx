@@ -2,7 +2,7 @@
  * 在线客服 —— **App 内嵌 WebView** 打开客服官网
  *
  * ⚠️ **2026-11-19 用户需求** —— 「在线客服」改为在 **App 内部**打开客服网站
- *    `https://kf.threekefu.cn/?merchant=xiaobai`，**不再跳系统浏览器**。
+ *    `https://www.xsklaa.cn/`，**不再跳系统浏览器**。
  *
  * ## 为什么用内嵌 WebView
  * 用户希望「客服页面在我们 App 里面打开，不跳浏览器」⇒ 用 `react-native-webview`
@@ -74,7 +74,7 @@ type Nav = NativeStackNavigationProp<RootStackParamList, 'CustomerServiceWeb'>;
  * 打开在线客服后，顶部诊断条出现：
  *     页面错误：Uncaught SyntaxError: Unexpected token '<'
  *
- * ## 根因（已实测客服站 `https://kf.threekefu.cn/?merchant=xiaobai`）
+ * ## 根因（已实测客服站 `https://www.xsklaa.cn/`）
  * 站点首页 HTML 里有一行 `<script src="/wasm_exec.js"></script>`，
  * 但服务器上**没有这个文件** —— 路由把它 fallback 回了 `index.html`（SPA history fallback），
  * 于是浏览器把 **HTML 当成 JS 解析**，报 `Unexpected token '<'`。

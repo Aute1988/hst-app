@@ -64,12 +64,33 @@ export async function fetchOrders(
  * 5.4 可买 / 可卖数量
  * ------------------------------------------------------------------ */
 
+/**
+ * 可买 / 可卖数量。
+ *
+ * ⚠️ **2026-11-23 修复** —— **必须传 `side`**。
+ *
+ * ## 背景（用户反馈）
+ *
+ * 「集合竞价期间无法卖出上一个交易日买入的涨停板」。
+ *
+ * ## 根因（实测）
+ *
+ * 后端 `GET /trade/orders/calc` 的 `side` 参数**不传时按「买入」处理**
+ * ⇒ 卖出场景下 `availableQty` / `maxSellQty` 恒为 `0`
+ * ⇒ 前端 `maxSellQty` 算出 0 ⇒ **「无可用持仓，无法卖出」**
+ *    ⇒ 上一交易日买入的涨停板根本卖不出去。
+ *
+ * 后端文档（`docs/后端接口需求文档.md` 4.4）明确要求传 `side`。
+ *
+ * @param side 买 / 卖（**必传** —— 不传后端会按买入算，返回 0 可卖数量）
+ */
 export async function fetchOrderCalc(
   code: string,
   market: 'CN' | 'HK' | 'US',
+  side: 'buy' | 'sell' = 'buy',
 ): Promise<ApiOrderCalc> {
   return get<ApiOrderCalc>('/trade/orders/calc', {
-    query: { code: toBack(code, market), market },
+    query: { code: toBack(code, market), market, side },
   });
 }
 

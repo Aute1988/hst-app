@@ -52,6 +52,7 @@ import { useWatchToggle } from '../hooks/useWatchToggle';
 import { isAuditMode } from '../utils/audit';
 import * as api from '../api';
 import { isIndexCode } from '../api/codeAdapter';
+import { applyRemoteQuotes } from '../api/remoteCache';
 import type { ApiEarnings, ApiDistributionItem, ApiRankItem } from '../api/types';
 import {
   Palette,
@@ -69,7 +70,7 @@ import {
 import { FEATURE_ROUTES } from '../navigation/featureRoutes';
 import { ACCOUNT_REQUIRED_FEATURES, LOGIN_REQUIRED_FEATURES } from '../navigation/featureGuards';
 import type { RootStackParamList } from '../navigation/routes';
-import type { MarketKey } from '../types/market';
+import type { MarketKey, Quote } from '../types/market';
 import { TABBAR_CONTENT_PADDING } from '../navigation/RootNavigator';
 
 type Nav = NativeStackNavigationProp<RootStackParamList>;
@@ -739,8 +740,53 @@ export function MarketScreen() {
     api.market.fetchRank('gain', mkt, 1, 20).then(
       (r) => {
         if (!alive) return;
-        setHotRank(r?.list ?? []);
+        const list = r?.list ?? [];
+        setHotRank(list);
         setHotLoading(false);
+        /**
+         * ⭐⭐ **2026-11-23 修复** —— **把热门榜写进静态行情表**。
+         *
+         * ## 根因（用户反馈「首页自选点击 + 号不会添加自选」）
+         *
+         * `/market/rank` **不经过** `applyRemoteQuotes()` ⇒ 热门榜的代码
+         * **不在** `ALL_QUOTES` 里 ⇒
+         *
+         * 1. `WatchScreen` 的 `visible` 过滤：
+         *    `watchlist.filter((c) => findQuote(c))`
+         *    ⇒ `findQuote(code)` 返回 `undefined` ⇒ **该股被丢弃**
+         *    ⇒ 用户点了「+」，切到自选页却**看不到** ⇒ 以为没添加成功；
+         * 2. `StockRow` 里 `findQuote(code)` 也是 `undefined`
+         *    ⇒ 行里**缺代码**、缺交易所徽标。
+         *
+         * ## 修复
+         *
+         * 榜单数据转成 `Quote` 写入静态表 ⇒ 自选页 / 详情页立刻能取到。
+         */
+        if (list.length) {
+          applyRemoteQuotes(
+            list
+              .filter((x) => x.code && !isIndexCode(x.code))
+              .map(
+                (x): Quote => ({
+                  code: x.code,
+                  name: x.name,
+                  mkt,
+                  p: x.p,
+                  prev: x.prev,
+                  d: 2,
+                  idx: false,
+                  /**
+                   * ⚠️ `/market/rank` 的 `change` 是**涨跌幅 %**，
+                   *   而 `Quote.change` 语义是**涨跌额**
+                   *   ⇒ 传 `undefined`，让 `calcChange()` 走「昨收可信」分支自算
+                   *     （实测与后端 `change` 一致）。
+                   */
+                  change: undefined,
+                  exch: mkt === 'CN' ? (x.code.startsWith('6') ? 'SH' : 'SZ') : mkt,
+                }),
+              ),
+          );
+        }
       },
       () => {
         if (alive) setHotLoading(false);

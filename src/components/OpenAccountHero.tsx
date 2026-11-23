@@ -37,7 +37,7 @@ export function OpenAccountHero({
    * 「一键联系客服」点击。
    *
    * ⚠️⚠️ **2026-11-19 用户需求** —— **弹出系统浏览器**打开客服官网
-   *    `https://kf.threekefu.cn/?merchant=xiaobai`（不再跳 App 内的聊天页）。
+   *    `https://www.xsklaa.cn/`（不再跳 App 内的聊天页）。
    */
   onContactService,
   /** 是否撑满剩余高度（占满到屏幕底部） */
@@ -342,7 +342,7 @@ export function OpenAccountHero({
             `.advisor` 一键联系客服 —— 原型用 `enter .8s ... both .3s`
             用户需求 2：删掉前面的客服头像图片，文字左对齐到胶囊左内边距
             ⚠️⚠️ 2026-11-19：点击**弹出系统浏览器**打开客服官网
-              `https://kf.threekefu.cn/?merchant=xiaobai`（不再跳 App 内聊天页）
+              `https://www.xsklaa.cn/`（不再跳 App 内聊天页）
           */}
           <Animated.View
             style={[

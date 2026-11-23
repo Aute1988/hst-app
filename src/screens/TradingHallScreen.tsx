@@ -21,7 +21,7 @@
  *   - `.tdh-b i:active { transform: scale(.92) }`  买卖按钮按压
  *   - `.flash` fl .6s                                价格刷新闪烁
  */
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { View, Text, ScrollView, TextInput, StyleSheet, Animated, Platform } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useNavigation } from '@react-navigation/native';
@@ -41,8 +41,10 @@ import { useAccountGuard } from '../hooks/useAccountGuard';
 import { useTradePermGuard } from '../hooks/useTradePermGuard';
 import { useRemoteMarket, useRemoteFunds, useFundsVersion } from '../hooks/useRemoteData';
 import { Search } from '../icons/generated';
+import { applyRemoteQuotes } from '../api/remoteCache';
+import * as api from '../api';
 import type { RootStackParamList } from '../navigation/routes';
-import type { MarketKey } from '../types/market';
+import type { MarketKey, Quote } from '../types/market';
 
 type Nav = NativeStackNavigationProp<RootStackParamList>;
 
@@ -81,19 +83,37 @@ function tradeModeText(mkt: MarketKey): string {
 
 function TradeRow({
   code,
+  quote,
   held,
   onPress,
   onBuy,
   onSell,
 }: {
   code: string;
+  /**
+   * ⚠️ **2026-11-23** —— 行情覆盖（搜索结果用）。
+   *
+   * 搜索结果来自后端 `/market/search`，可能**不在**静态行情表里
+   * ⇒ 直接用传入的 `quote` 渲染，不再依赖 `ALL_QUOTES[code]`。
+   */
+  quote?: Quote;
   held: number;
   onPress: () => void;
   onBuy: () => void;
   onSell: () => void;
 }) {
   const { colors, fontScale, up, down } = useTheme();
-  const q = ALL_QUOTES[code];
+  /**
+   * ⚠️ **2026-11-23** —— 行情**优先取本行传入的 `quote`**。
+   *
+   * 之前只读静态表 `ALL_QUOTES[code]`
+   * ⇒ 搜索结果（后端 `/market/search` 返回的标的）**可能不在静态表里**
+   *    ⇒ `if (!q) return null` ⇒ **整行不渲染**（用户反馈「搜索不到个股」）。
+   *
+   * ⇒ 现在：搜索结果通过 `applyRemoteQuotes()` **写进静态表**，
+   *    同时把 `quote` 直接传进来作为**兜底**（双重保险）。
+   */
+  const q = quote ?? ALL_QUOTES[code];
   const live = useLiveQuote(code);
   /** 原型 `.flash` —— 价格变化闪烁 */
   const flash = useFlash(live.p);
@@ -264,25 +284,97 @@ export function TradingHallScreen() {
   /** ⚠️ **行情版本号** —— 后端真实价原地覆盖静态表 ⇒ memo 需依赖它 */
   const quotesVersion = useQuotesVersion();
 
+  /* ------------------------------------------------------------------ *
+   * ⭐⭐ **2026-11-23** —— **搜索改走后端**（修复「搜索框无法搜索个股」）
+   * ------------------------------------------------------------------ */
+
+  /**
+   * ## 原问题（用户反馈）
+   *
+   * 「交易大厅的搜索框无法搜索个股」。
+   *
+   * ## 根因
+   *
+   * 原实现只在**本地**过滤 `backendCodes`：
+   * ```ts
+   * backendCodes.filter((code) => ALL_QUOTES[code]?.name.includes(kw) || ...)
+   * ```
+   * 而 `backendCodes` 来自 `GET /market/quotes` —— 该接口**只返回前 200 条**
+   * （按代码排序，如 `600017` 开头）⇒ 排在 200 名之后的股票
+   * （`000001` / `000589` / `601398` 之后的大量标的）**根本不在清单里**
+   * ⇒ **永远搜不出来**。
+   *
+   * ## 现在的做法
+   *
+   * 走**后端搜索** `GET /market/search?keyword=`（实测 ~25ms），
+   * 结果转成 `Quote` 并**写进静态行情表**（`applyRemoteQuotes`）
+   * ⇒ 交易大厅 / 自选页 / 详情页都能拿到这只票。
+   *
+   * ⚠️ **300ms 防抖** —— 避免每敲一个字打一次接口。
+   */
+  const [searchList, setSearchList] = useState<Quote[]>([]);
+  /** 搜索请求的序号 —— 用来丢弃「过期」的响应 */
+  const searchSeq = useRef(0);
+
+  useEffect(() => {
+    const kw = keyword.trim();
+    if (!kw) {
+      /**
+       * ⚠️ `react-hooks/set-state-in-effect` —— 空关键词时不要在 effect body 里同步 setState。
+       * 改法：把「清空」放进微任务。
+       */
+      queueMicrotask(() => {
+        searchSeq.current += 1;
+        setSearchList([]);
+      });
+      return undefined;
+    }
+    let alive = true;
+    const seq = ++searchSeq.current;
+    const timer = setTimeout(() => {
+      api.market
+        .fetchSearchQuotes(kw, mk, 30)
+        .then((list) => {
+          if (!alive || seq !== searchSeq.current) return;
+          /**
+           * ⭐ **写入静态行情表** —— 这样自选页 / 详情页 / 持仓页
+           *   也能通过 `findQuote(code)` 拿到这只票。
+           */
+          if (list.length) applyRemoteQuotes(list);
+          setSearchList(list);
+        })
+        .catch(() => {
+          if (!alive || seq !== searchSeq.current) return;
+          setSearchList([]);
+        });
+    }, 300);
+    return () => {
+      alive = false;
+      clearTimeout(timer);
+    };
+  }, [keyword, mk]);
+
   /** 列表：过滤 + 排序（基于静态行情；行内实时价格由 TradeRow 订阅） */
   const list = useMemo(() => {
     const kw = keyword.trim().toLowerCase();
-    const arr = backendCodes
-      .filter((code) => {
-        if (!kw) return true;
-        const q = ALL_QUOTES[code];
-        if (!q) return false;
-        return q.name.toLowerCase().includes(kw) || code.toLowerCase().includes(kw);
-      })
-      .map((code) => {
-        const q = ALL_QUOTES[code];
-        /**
-         * ⚠️ **2026-11-13** —— 涨跌幅优先用**后端 `change`**。
-         *   （后端 `prev` 对 CN/HK 不可信，自算会恒为 0）
-         */
-        const { change, pct } = calcChange(q.p, q.prev, q.change);
-        return { code, q, change, pct };
-      });
+    /**
+     * ⚠️ **2026-11-23** —— 有搜索词 ⇒ **用后端搜索结果**。
+     *
+     * 后端结果**已按当前市场过滤**（`fetchSearchQuotes(kw, mk)` 传了 `mk`）
+     * ⇒ 只需再剔除指数。
+     */
+    const source: Quote[] = kw
+      ? searchList.filter((q) => !q.idx && q.mkt === mk)
+      : backendCodes.map((code) => ALL_QUOTES[code]).filter((q): q is Quote => !!q);
+
+    const arr = source.map((q) => {
+      /**
+       * ⚠️ **2026-11-13** —— 涨跌幅优先用**后端 `change`**。
+       *   （后端 `prev` 对 CN/HK 不可信，自算会恒为 0）
+       */
+      const { change, pct } = calcChange(q.p, q.prev, q.change);
+      return { code: q.code, q, change, pct };
+    });
 
     arr.sort((a, b) => {
       const v =
@@ -294,7 +386,7 @@ export function TradingHallScreen() {
       return asc ? v : -v;
     });
     return arr;
-  }, [backendCodes, keyword, sortKey, asc, heldMap, quotesVersion]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [backendCodes, keyword, searchList, sortKey, asc, heldMap, quotesVersion, mk]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const toggleSort = (key: SortKey) => {
     if (sortKey === key) {
@@ -442,6 +534,10 @@ export function TradingHallScreen() {
             <TradeRow
               key={it.code}
               code={it.code}
+              /**
+               * ⚠️ **2026-11-23** —— 传入行情（搜索结果可能不在静态表里）。
+               */
+              quote={it.q}
               held={heldMap[it.code] ?? 0}
               onPress={() => navigation.navigate('Detail', { code: it.code })}
               onBuy={() =>
@@ -463,7 +559,13 @@ export function TradingHallScreen() {
 
           {list.length === 0 && (
             <Text style={[st.emptyText, { color: colors.t3, fontSize: 14 * fontScale }]}>
-              未找到匹配的股票
+              {/**
+               * ⚠️ **2026-11-23** —— 区分「搜索中」与「确实没找到」。
+               *
+               * 之前只有「未找到匹配的股票」⇒ 后端搜索还在路上时也显示这句
+               * ⇒ 用户以为搜不到（其实只是慢）。
+               */}
+              {keyword.trim() ? '搜索中…' : '暂无行情数据'}
             </Text>
           )}
         </View>
