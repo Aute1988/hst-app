@@ -2,7 +2,24 @@
  * 在线客服 —— **App 内嵌 WebView** 打开客服官网
  *
  * ⚠️ **2026-11-19 用户需求** —— 「在线客服」改为在 **App 内部**打开客服网站
- *    `https://www.xsklaa.cn/`，**不再跳系统浏览器**。
+ *    （地址从后台 `GET /index/config` 的 `kfserver` 取），**不再跳系统浏览器**。
+ *
+ * ⭐⭐ **2026-11-24** —— 客服链接**不再写死**。
+ *
+ * ## 客服链接来源
+ *
+ * 后端 `GET /index/config` → `data.kfserver`。
+ * ⚠️ 后端当前值是 `aaabbbccc`（**测试值，不是合法 URL**）
+ *
+ * ## ⭐⭐ **不兜底**（用户明确要求）
+ *
+ * 前端**不保留任何写死的客服链接** ⇒
+ * - 后台给了合法 `http(s)://` 地址 ⇒ 就用它；
+ * - 没给 / 给的不是合法 URL / 接口挂了 ⇒ **显示错误提示**，
+ *   **不**偷偷用一个写死的旧地址顶上去。
+ *
+ * ⇒ **好处**：后台改客服域名，App **下次启动自动生效**，不用重新打包；
+ *   后台配错时用户**看得见**，而不是被一个「看起来能用但其实是旧地址」的页面掩盖。
  *
  * ## 为什么用内嵌 WebView
  * 用户希望「客服页面在我们 App 里面打开，不跳浏览器」⇒ 用 `react-native-webview`
@@ -62,7 +79,8 @@ import type {
 import { useTheme } from '../theme/ThemeContext';
 import { NavBar } from '../components/ui';
 import { ScalePressable } from '../components/press';
-import { CUSTOMER_SERVICE_URL } from '../utils/customerService';
+import { useCustomerServiceUrl } from '../hooks/useAppConfig';
+import { fetchIndexConfig } from '../api/appConfig';
 import type { RootStackParamList } from '../navigation/routes';
 
 type Nav = NativeStackNavigationProp<RootStackParamList, 'CustomerServiceWeb'>;
@@ -235,6 +253,27 @@ export function CustomerServiceWebScreen() {
   const insets = useSafeAreaInsets();
   const { colors, fontScale } = useTheme();
 
+  /**
+   * ⭐⭐ **2026-11-24** —— 客服链接**从后台取**（`GET /index/config` 的 `kfserver`）。
+   *
+   * ## ⭐⭐ **不兜底**（用户明确要求）
+   *
+   * 后端给合法 `http(s)://` 地址 ⇒ 用后端的；
+   * 没拉到 / 值非法（后端当前是 `aaabbbccc`）⇒ **`null`**
+   * ⇒ 页面显示「客服链接未配置」错误态，**不**偷偷用写死的旧地址。
+   *
+   * ⚠️ 用 hook（不是常量）⇒ 后台配置拉回来后**自动**换 URL 并重渲染。
+   */
+  const customerServiceUrl = useCustomerServiceUrl();
+
+  /**
+   * ⭐⭐ **客服链接不可用** —— 后台没配 / 配的不是合法 URL。
+   *
+   * ⇒ 此时**不渲染** WebView（`source={{uri: null}}` 会让 WebView 崩 / 白屏）
+   *    改为显示明确的错误态 + 「重试」。
+   */
+  const urlMissing = !customerServiceUrl;
+
   const webRef = useRef<WebView>(null);
   /**
    * 文档是否还在加载。
@@ -263,6 +302,14 @@ export function CustomerServiceWebScreen() {
     setSiteStatus('');
     setSiteErrors([]);
     setSiteEnv('');
+    /**
+     * ⚠️ **2026-11-24** —— 客服链接**不可用**时（后台没配 / 接口失败），
+     *    「重试」应该**重新拉一次站点配置**，而不是 reload 一个空页面。
+     */
+    if (urlMissing) {
+      void fetchIndexConfig(true);
+      return;
+    }
     if (Platform.OS === 'web') {
       /**
        * Web 端是 `<iframe>`，没有 ref ⇒ 通过改 `key` 强制重建 iframe。
@@ -273,7 +320,7 @@ export function CustomerServiceWebScreen() {
     } else {
       webRef.current?.reload();
     }
-  }, []);
+  }, [urlMissing]);
 
   /**
    * 安卓物理返回键 —— WebView 内有历史时**先后退**，否则退出页面。
@@ -364,13 +411,16 @@ export function CustomerServiceWebScreen() {
     console.warn('[CustomerServiceWeb] load error:', e.nativeEvent.description);
   }, []);
 
-  const handleHttpError = useCallback((e: WebViewHttpErrorEvent) => {
-    // 只在主文档失败时才算错误，静态资源 404 不阻断
-    if (e.nativeEvent.statusCode >= 400 && e.nativeEvent.url === CUSTOMER_SERVICE_URL) {
-      setLoading(false);
-      setError('客服页面加载失败，请稍后重试');
-    }
-  }, []);
+  const handleHttpError = useCallback(
+    (e: WebViewHttpErrorEvent) => {
+      // 只在主文档失败时才算错误，静态资源 404 不阻断
+      if (e.nativeEvent.statusCode >= 400 && e.nativeEvent.url === customerServiceUrl) {
+        setLoading(false);
+        setError('客服页面加载失败，请稍后重试');
+      }
+    },
+    [customerServiceUrl],
+  );
 
   /** 当前是否该显示加载指示器（原生端） */
   const showSpinner = Platform.OS !== 'web' && loading && !error;
@@ -421,6 +471,34 @@ export function CustomerServiceWebScreen() {
 
       <View style={st.webWrap}>
         {/**
+         * ⭐⭐ **2026-11-24** —— **客服链接不可用**（后台没配 / 配的不是合法 URL）。
+         *
+         * ## ⭐⭐ **不兜底**（用户明确要求）
+         *
+         * 前端**不再保留任何写死的客服链接** ⇒ 这里显示明确的错误态，
+         * 而不是偷偷打开一个「看起来能用但其实是旧地址」的页面。
+         *
+         * ⚠️ 此时**不渲染** WebView / iframe（`uri` 为空会白屏 / 报错）。
+         */}
+        {urlMissing ? (
+          <View style={st.errWrap}>
+            <Text style={[st.errText, { color: colors.t3, fontSize: 13.5 * fontScale }]}>
+              客服链接未配置或暂不可用，请稍后重试
+            </Text>
+            <View style={st.errBtns}>
+              <ScalePressable
+                onPress={reload}
+                scale={0.96}
+                duration={120}
+                style={[st.errBtn, { borderColor: colors.ac }]}
+              >
+                <Text style={{ color: colors.ac, fontSize: 13 * fontScale }}>重试</Text>
+              </ScalePressable>
+            </View>
+          </View>
+        ) : null}
+
+        {/**
          * ⚠️ **加载指示器 —— 必须「非阻塞」**
          *
          * 之前用全屏 `absoluteFill` 的 `ActivityIndicator`，把站点自己的状态文字
@@ -466,12 +544,14 @@ export function CustomerServiceWebScreen() {
          *
          * ⚠️ `<iframe>` **没有** `onLoadStart`/`onLoadEnd` ⇒ 用 React 的 `onLoad` 属性。
          *    且**不能**用 `loading` state（永远为 true ⇒ 无限转圈）。
+         *
+         * ⚠️ **2026-11-24** —— `customerServiceUrl` 为 `null` 时**不渲染**（否则白屏）。
          */}
-        {Platform.OS === 'web' ? (
+        {urlMissing ? null : Platform.OS === 'web' ? (
           <iframe
-            key={iframeKey}
+            key={`${iframeKey}-${customerServiceUrl}`}
             title="在线客服"
-            src={CUSTOMER_SERVICE_URL}
+            src={customerServiceUrl as string}
             onLoad={() => setIframeLoaded(true)}
             style={{
               flex: 1,
@@ -484,7 +564,7 @@ export function CustomerServiceWebScreen() {
         ) : (
           <WebView
             ref={webRef as any}
-            source={{ uri: CUSTOMER_SERVICE_URL }}
+            source={{ uri: customerServiceUrl as string }}
             style={st.web}
             originWhitelist={['*']}
             /**

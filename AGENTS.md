@@ -5,6 +5,65 @@
 
 ---
 
+## 零、两套后端环境（「第一套」/「第二套」）
+
+> 用户原话（2026-11-24）：「现在分2套，第一套接口地址是 `https://api.oqmpgz.cn`，
+> 第二套接口地址是 `https://api.hoor8.cn`，写进去备忘录，以后我说第一套就是改第一套的，
+> 第二套就是第二套的，**他们的区别只有接口地址的区别**。」
+
+### 0.1 环境对照表
+
+| 叫法 | 接口地址 | 当前是否生效 |
+|---|---|---|
+| **第一套** | `https://api.oqmpgz.cn` | ✅ **当前生效** |
+| **第二套** | `https://api.hoor8.cn` | 备用（两套都要能用） |
+
+### 0.2 关键约定
+
+- 两套**只有接口地址不同**，**业务逻辑、页面、接口路径、参数完全一致**。
+- 用户说「**切第一套**」/「**用第一套**」⇒ 把 `src/api/config.ts` 里的
+  `API_BASE` / `SOCKET_HOST` / `APK_DOWNLOAD_URL` 改成 `api.oqmpgz.cn`。
+- 用户说「**切第二套**」/「**用第二套**」⇒ 改成 `api.hoor8.cn`。
+- ⭐ **切换只需改 `src/api/config.ts` 这一个文件**（3 个常量）——
+  **不要**去动其它文件里的域名（其它地方没有硬编码域名）。
+- 切换后要重新打包（IPA / APK）才能生效。
+
+### 0.3 涉及改动的常量（`src/api/config.ts`）
+
+```ts
+export const API_ENVIRONMENTS = {
+  primary:   { API_BASE: 'https://api.oqmpgz.cn', SOCKET_HOST: 'api.oqmpgz.cn', APK_DOWNLOAD_URL: 'https://api.oqmpgz.cn/app/hstapp.apk' },
+  secondary: { API_BASE: 'https://api.hoor8.cn',  SOCKET_HOST: 'api.hoor8.cn',  APK_DOWNLOAD_URL: 'https://api.hoor8.cn/app/hstapp.apk'  },
+} as const;
+export const ACTIVE_ENV: ApiEnvKey = 'primary';   // ⭐ 切环境改这一行
+```
+
+⚠️ `SOCKET_HOST` 只写**域名不带协议**（`socket.ts` 按 scheme 推导 `wss://`）。
+
+### 0.4 两套的实测差异（2026-11-24）
+
+| 项 | 第一套 `api.oqmpgz.cn` | 第二套 `api.hoor8.cn` |
+|---|---|---|
+| `GET /index/config` | ✅ 200，`kfserver = "aaabbbccc"` | ✅ 200，**`kfserver` 为空** |
+| `GET /app/info` | ✅ 200，`version 7.8.0` | ✅ 200，`version 7.8.0` |
+| `GET /app/hstapp.apk` | ✅ 200，29,494,841 字节 | ❌ **404**（APK 还没传到第二套） |
+| Socket 网关 `:2348` | ✅ 在线 | ✅ 在线 |
+
+⚠️ **两套的 `updateUrl` 都是假域名** `https://cdn.hst.com/app/hst-7.8.0.apk`
+   （DNS 能解析但连接超时）⇒ 前端用 `APK_DOWNLOAD_URL` 兜底。
+   ⇒ **切到第二套时，打包好的 APK 要手动上传到第二套服务器**，否则 App 内「检查更新」下载会 404。
+
+### 0.5 客服链接 —— **不在这两套的差异里**
+
+客服链接（`kfserver`）走的是 `GET /index/config`，**从后台取**，前端**不写死**
+（见 `src/api/appConfig.ts` / `src/utils/customerService.ts`）。
+⇒ **切第一套 / 第二套时，客服链接不用改**（跟着各自后端返回的 `kfserver` 走）。
+
+⚠️ 第二套目前 `kfserver` 是**空串** ⇒ 按「不兜底」规则，第二套的客服页会显示
+   「客服链接未配置或暂不可用」⇒ **后端需要在第二套也配上 `kfserver`**。
+
+---
+
 ## 一、打包 / 交付
 
 ### 1.1 压缩完成后不要解压验证

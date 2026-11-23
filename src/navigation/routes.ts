@@ -82,7 +82,7 @@ export type RootStackParamList = {
    * 在线客服（**App 内嵌 WebView** 打开客服官网）
    *
    * ⚠️ **2026-11-19 用户需求** —— 「在线客服」改为在 App 内部打开
-   *    `https://www.xsklaa.cn/`，不跳系统浏览器。
+   *    （客服官网地址从后台 `GET /index/config` 的 `kfserver` 取），不跳系统浏览器。
    */
   CustomerServiceWeb: undefined;
   /** 活动中心 */

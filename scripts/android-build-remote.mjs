@@ -3,7 +3,7 @@
  * Android APK 远程构建助手（一键：推送 → 云端编译 → 下载 APK → 删仓库）
  *
  * 用法：
- *   node scripts/android-build-remote.mjs --repo hst-app [--keep] [--public]
+ *   node scripts/android-build-remote.mjs --repo hst-app [--keep] [--public] [--env primary|secondary]
  *
  * 环境变量：
  *   GITHUB_TOKEN   必需。Fine-grained PAT 需要这些权限：
@@ -16,10 +16,15 @@
  *   2. git push 当前代码
  *   3. 触发 workflow_dispatch
  *   4. 轮询构建状态
- *   5. 下载 artifact，解出 .apk 到 release/android-apk/
+ *   5. 下载 artifact，解出 .apk 到 release/android-apk/<env>/
  *   6. **删除 GitHub 仓库**（--keep 可跳过）
  *
  * ⚠️ 第 6 步必须在第 5 步之后：删仓库会连同 artifact 一起删掉。
+ *
+ * ⭐⭐ **两套后端环境**（2026-11-24）：
+ *   `--env primary`   → 第一套 `https://api.oqmpgz.cn`
+ *   `--env secondary` → 第二套 `https://api.hoor8.cn`
+ *   产物分别落到 `release/android-apk/primary/` 与 `release/android-apk/secondary/`。
  */
 import fs from 'node:fs';
 import path from 'node:path';
@@ -43,13 +48,30 @@ const IS_PUBLIC = hasFlag('--public');
 const WORKFLOW = 'build-android-apk.yml';
 const TOKEN = process.env.GITHUB_TOKEN;
 
+/**
+ * ⭐⭐ **后端环境**（2026-11-24 两套环境）。
+ *
+ * - `primary`   → 第一套 `https://api.oqmpgz.cn`
+ * - `secondary` → 第二套 `https://api.hoor8.cn`
+ *
+ * ⇒ 决定两件事：① `src/api/config.ts` 的 `ACTIVE_ENV`；② 产物输出子目录。
+ */
+const ENV_KEY = arg('--env') || 'primary';
+if (!['primary', 'secondary'].includes(ENV_KEY)) {
+  console.error(`❌ --env 只能是 primary 或 secondary（收到：${ENV_KEY}）`);
+  process.exit(1);
+}
+/** 环境中文名（用于日志） */
+const ENV_LABEL = ENV_KEY === 'primary' ? '第一套' : '第二套';
+
 if (!TOKEN) {
   console.error('❌ 缺少环境变量 GITHUB_TOKEN');
   console.error('   PowerShell: $env:GITHUB_TOKEN = "github_pat_xxx"');
   process.exit(1);
 }
 
-const OUT_DIR = path.join(ROOT, 'release', 'android-apk');
+/** ⭐ 产物按环境分目录：`release/android-apk/<env>/` */
+const OUT_DIR = path.join(ROOT, 'release', 'android-apk', ENV_KEY);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 /**
@@ -190,6 +212,33 @@ function gitRemoteUrl(name = 'origin') {
 async function main() {
   const owner = await getUser();
   console.log(`👤 GitHub 账号：${owner}`);
+  console.log(`🌐 后端环境：${ENV_LABEL}（${ENV_KEY}）`);
+
+  // ---------- 0. 切换后端环境 ----------
+  /**
+   * ⭐⭐ **2026-11-24 两套环境** —— 打包前把 `src/api/config.ts` 的
+   *   `ACTIVE_ENV` 改成目标环境（`primary` / `secondary`）。
+   *
+   * ⚠️ 只改 `ACTIVE_ENV` 一行 ⇒ `API_BASE` / `SOCKET_HOST` / `APK_DOWNLOAD_URL`
+   *   三个常量自动跟着变。
+   */
+  const configPath = path.join(ROOT, 'src', 'api', 'config.ts');
+  const configSrc = fs.readFileSync(configPath, 'utf8');
+  const envRe = /export const ACTIVE_ENV: ApiEnvKey = '(primary|secondary)'/;
+  if (!envRe.test(configSrc)) {
+    throw new Error('src/api/config.ts 里找不到 `export const ACTIVE_ENV: ApiEnvKey = ...`');
+  }
+  const currentEnv = configSrc.match(envRe)[1];
+  if (currentEnv !== ENV_KEY) {
+    const patched = configSrc.replace(
+      envRe,
+      `export const ACTIVE_ENV: ApiEnvKey = '${ENV_KEY}'`,
+    );
+    fs.writeFileSync(configPath, patched, 'utf8');
+    console.log(`   🔀 已切换 ACTIVE_ENV：${currentEnv} → ${ENV_KEY}`);
+  } else {
+    console.log(`   ✔ ACTIVE_ENV 已是 ${ENV_KEY}，无需改动`);
+  }
 
   // ---------- 1. 仓库 ----------
   const exists = await repoExists(owner, REPO);
@@ -375,11 +424,25 @@ async function main() {
   fs.rmSync(zipPath, { force: true });
 
   const apk = fs.readdirSync(OUT_DIR).filter((f) => f.endsWith('.apk'));
-  console.log('');
-  console.log('✅ APK 产物：');
+  /**
+   * ⭐⭐ **文件名也带环境标识**（除了目录，文件名再区分一次 —— 防止发给别人时搞混）。
+   *   `hst-app.apk` → `hst-app-primary.apk` / `hst-app-secondary.apk`
+   */
+  const renamed = [];
   for (const f of apk) {
+    const base = f.replace(/\.apk$/i, '');
+    const tagged = `${base}-${ENV_KEY}.apk`;
+    const from = path.join(OUT_DIR, f);
+    const to = path.join(OUT_DIR, tagged);
+    if (fs.existsSync(to)) fs.rmSync(to, { force: true });
+    fs.renameSync(from, to);
+    renamed.push(tagged);
+  }
+  console.log('');
+  console.log(`✅ APK 产物（${ENV_LABEL} / ${ENV_KEY}）：`);
+  for (const f of renamed) {
     const mb = (fs.statSync(path.join(OUT_DIR, f)).size / 1048576).toFixed(1);
-    console.log(`   ${path.join('release', 'android-apk', f)}  (${mb} MB)`);
+    console.log(`   ${path.join('release', 'android-apk', ENV_KEY, f)}  (${mb} MB)`);
   }
 
   // ---------- 6. 删除仓库 ----------

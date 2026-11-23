@@ -1,11 +1,28 @@
 /**
  * API 基础配置
  *
+ * ## ⭐⭐ **两套后端环境**（2026-11-24 用户明确要求）
+ *
+ * | 叫法 | 接口地址 | 当前 |
+ * |---|---|---|
+ * | **第一套** | `https://api.oqmpgz.cn` | ✅ 生效中 |
+ * | **第二套** | `https://api.hoor8.cn` | 备用 |
+ *
+ * > 用户原话：「现在分2套，第一套接口地址是 `https://api.oqmpgz.cn`，
+ * > 第二套接口地址是 `https://api.hoor8.cn`……**他们的区别只有接口地址的区别**。」
+ *
+ * ⇒ **切环境只改本文件的 3 个常量**（`API_BASE` / `SOCKET_HOST` / `APK_DOWNLOAD_URL`），
+ *   其它文件**没有硬编码域名**，不用动。
+ *
+ * ⚠️ 客服链接（`kfserver`）走 `GET /index/config` **从后台取**，前端不写死
+ *   ⇒ **切环境时客服链接不用改**。
+ *
  * ## 后端地址
  *
- * 后端正式地址：`https://api.oqmpgz.cn`（HTTPS 域名）
+ * 后端正式地址：`https://api.oqmpgz.cn`（HTTPS 域名，第一套）
  *
- * ⚠️ **2026-11-23 切换** —— 从 `https://api.oqmpgz.cn` 改回 `https://api.oqmpgz.cn`。
+ * ⚠️ **2026-11-23 切换** —— 从 `https://api.hoor8.cn`（第二套）改为
+ *   `https://api.oqmpgz.cn`（第一套）。
  *
  * 接口文档 / 在线测试页：`https://api.oqmpgz.cn/1114.html`（后端提供的
  *   交互式 API 调试页，含全部路由、参数说明与 Socket 调试面板）。
@@ -19,8 +36,38 @@
  * - **真机 / 模拟器** → 同一域名直连。
  */
 
+/**
+ * ⭐⭐ **两套环境的地址常量**（2026-11-24）。
+ *
+ * 切换环境 = 换掉下面 `ACTIVE_ENV` 指向的那一套即可。
+ */
+export const API_ENVIRONMENTS = {
+  /** 第一套 */
+  primary: {
+    API_BASE: 'https://api.oqmpgz.cn',
+    SOCKET_HOST: 'api.oqmpgz.cn',
+    APK_DOWNLOAD_URL: 'https://api.oqmpgz.cn/app/hstapp.apk',
+  },
+  /** 第二套 */
+  secondary: {
+    API_BASE: 'https://api.hoor8.cn',
+    SOCKET_HOST: 'api.hoor8.cn',
+    APK_DOWNLOAD_URL: 'https://api.hoor8.cn/app/hstapp.apk',
+  },
+} as const;
+
+/** 当前使用哪一套（`'primary'` = 第一套 / `'secondary'` = 第二套） */
+export type ApiEnvKey = keyof typeof API_ENVIRONMENTS;
+
+/**
+ * ⭐⭐ **当前生效的环境**。
+ *
+ * ⚠️ 改这里就能整套切环境（用户说「切第一套」/「切第二套」时改这一行）。
+ */
+export const ACTIVE_ENV: ApiEnvKey = 'primary';
+
 /** 后端根地址（不含 `/v1`，后端路由直接挂在根上） */
-export const API_BASE = 'https://api.oqmpgz.cn';
+export const API_BASE = API_ENVIRONMENTS[ACTIVE_ENV].API_BASE;
 
 /**
  * ⚠️ **备用地址 —— 已停用（2026-11-13）**
@@ -42,7 +89,7 @@ export const API_BASE = 'https://api.oqmpgz.cn';
 export const API_BASE_FALLBACK = '';
 
 /**
- * ⚠️ **Socket 网关地址**（2026-11-23 随 API_BASE 一起切换）。
+ * ⚠️ **Socket 网关地址**（随 API_BASE 一起切换）。
  *
  * `api.oqmpgz.cn:2348` 是 Socket 网关（见 `docs/后端环境变更-旧后端已关闭-2026-11-18.md`）。
  * ⇒ `SOCKET_HOST` 填域名，端口用默认 2348。
@@ -50,10 +97,10 @@ export const API_BASE_FALLBACK = '';
  * ⚠️ API_BASE 是 https ⇒ Socket 自动走 `wss://`（`socket.ts` 里按 scheme 推导，
  *   避免浏览器按混合内容拦截）。
  */
-export const SOCKET_HOST = 'api.oqmpgz.cn';
+export const SOCKET_HOST = API_ENVIRONMENTS[ACTIVE_ENV].SOCKET_HOST;
 
 /**
- * ⚠️ **APK 下载地址兜底**（2026-11-23 随 API_BASE 一起切换）。
+ * ⚠️ **APK 下载地址兜底**（随 API_BASE 一起切换）。
  *
  * 后端 `GET /app/info` 的 `updateUrl` 仍是**假域名**
  *   `https://cdn.hst.com/app/hst-7.8.0.apk`
@@ -62,7 +109,7 @@ export const SOCKET_HOST = 'api.oqmpgz.cn';
  * ⇒ 后端不改 `updateUrl` 时，前端用真实地址兜底。
  *   （后端改成真实地址后，本常量不会被用到，自动失效。）
  */
-export const APK_DOWNLOAD_URL = 'https://api.oqmpgz.cn/app/hstapp.apk';
+export const APK_DOWNLOAD_URL = API_ENVIRONMENTS[ACTIVE_ENV].APK_DOWNLOAD_URL;
 
 /** 超时（毫秒） */
 export const API_TIMEOUT = 15000;

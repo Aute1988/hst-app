@@ -11,6 +11,7 @@ import { RootNavigator } from './navigation/RootNavigator';
 import { SplashScreen } from './screens/SplashScreen';
 import { useSessionBootstrap } from './hooks/useSession';
 import { useRemoteTradeTime } from './hooks/useRemoteData';
+import { useFetchIndexConfig } from './hooks/useAppConfig';
 import {
   setRemoteQuoteFetcher,
   startRemotePolling,
@@ -314,6 +315,28 @@ function TradeTimeGate({ children }: { children: React.ReactNode }) {
 }
 
 /**
+ * ⭐⭐ **2026-11-24** —— **站点配置预热**（`GET /index/config`）。
+ *
+ * ## 为什么需要
+ *
+ * 客服链接（`kfserver`）之前**写死**在 `src/utils/customerService.ts`
+ * ⇒ 换客服域名必须**重新打包 App**才能生效。
+ *
+ * ⇒ 现在改成**从后台取** ⇒ 后台改一下，App **下次启动自动生效**。
+ *
+ * ## 做法
+ *
+ * 启动时后台拉一次（**不阻塞首屏**），结果写进 `src/api/appConfig.ts` 的模块级缓存
+ * ⇒ 全站 `useCustomerServiceUrl()` 订阅到版本号后自动重渲染。
+ *
+ * ⚠️ **失败静默降级** —— 拉不到就用前端兜底链接（客服页仍可用）。
+ */
+function AppConfigGate({ children }: { children: React.ReactNode }) {
+  useFetchIndexConfig();
+  return <>{children}</>;
+}
+
+/**
  * ⚠️ **Android 冷启动白屏修复（2026-11-16）**
  *
  * `index.ts` 已在全局作用域调用 `SplashScreen.preventAutoHideAsync()`，
@@ -428,7 +451,15 @@ export default function App() {
                          * 放在最内层：后台拉取，不阻塞首屏。
                          */}
                         <TradeTimeGate>
-                          <RootNavigator />
+                          {/**
+                           * ⭐⭐ **2026-11-24** —— 站点配置（`GET /index/config`）。
+                           *
+                           * 客服链接从后台取 ⇒ 换客服域名不用重新打包。
+                           * 放在最内层：后台拉取，不阻塞首屏。
+                           */}
+                          <AppConfigGate>
+                            <RootNavigator />
+                          </AppConfigGate>
                         </TradeTimeGate>
                       </SocketGate>
                     </LiveQuotesGate>

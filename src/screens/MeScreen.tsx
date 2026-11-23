@@ -115,8 +115,8 @@ const NO_GUARD_GRID = new Set(['在线客服']);
 /**
  * ⚠️⚠️ **2026-11-19 用户需求** —— 「在线客服」改为**在 App 内打开**。
  *
- * 进 `CustomerServiceWebScreen`（内嵌 `react-native-webview` 打开
- * `https://www.xsklaa.cn/`），**不跳系统浏览器**。
+ * 进 `CustomerServiceWebScreen`（内嵌 `react-native-webview` 打开客服官网
+ * —— 地址从后台 `GET /index/config` 的 `kfserver` 取），**不跳系统浏览器**。
  *
  * ⇒ 因为是 App 内页面，**不需要**登录 / 开户（也就不再需要任何守卫）。
  */

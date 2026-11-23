@@ -46,8 +46,11 @@ export {
   CODE_UNAUTHORIZED,
   ApiErr,
   EXCH_NAME,
+  /** ⭐⭐ 两套后端环境（第一套 / 第二套） */
+  API_ENVIRONMENTS,
+  ACTIVE_ENV,
 } from './config';
-export type { ApiEnvelope } from './config';
+export type { ApiEnvelope, ApiEnvKey } from './config';
 
 // —— 代码适配 ——
 export {
@@ -72,6 +75,7 @@ export * as files from './files';
 export * as margin from './margin';
 export * as limitUp from './limitUp';
 export * as socket from './socket';
+export * as appConfig from './appConfig';
 
 // —— 类型 ——
 export type * from './types';
