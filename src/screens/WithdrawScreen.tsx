@@ -30,7 +30,7 @@ import { Chip, FieldLabel, AmountInput, KeyValueRow, FCard } from '../components
 import { ScalePressable } from '../components/press';
 import { PrimaryButton } from '../components/hero';
 import {
-  walletAvailable,
+  walletWithdrawable,
   USDT_NETWORKS,
   type UsdtNetwork,
 } from '../data/funds';
@@ -119,8 +119,16 @@ export function WithdrawScreen() {
 
   const isUsdt = cur === 'USDT';
 
-  /** ⚠️ 后端给的是**独立的 USDT 钱包** ⇒ 不能读 `WALLET.USD` */
-  const available = walletAvailable(cur);
+  /**
+   * ⭐⭐⭐ **2026-11-26** —— 提现额度 = **可取资金**（`withdrawable` = 余额）。
+   *
+   * ⚠️ 之前用 `walletAvailable(cur)`（= 后端 `available` = **余额 + 在途**）
+   *   ⇒ 用户看到「可提 127,163.68」，实际只能提 126,043.29
+   *   （在途要等交收）⇒ 提现会被后端拒 ⇒ 数字不可信。
+   *
+   * ⇒ 现在用后端权威的 `withdrawable`（`walletWithdrawable()`）。
+   */
+  const available = walletWithdrawable(cur);
 
   /**
    * 原型 `defCard()` —— 默认银行卡（无卡时为空对象）

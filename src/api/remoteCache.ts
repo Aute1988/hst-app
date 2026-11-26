@@ -33,6 +33,7 @@ import {
   WALLET,
   WALLET_USDT,
   WALLET_FROZEN,
+  WALLET_WITHDRAWABLE,
   WALLET_PENDING_SETTLE,
   WALLET_SETTLE_AT,
   SETTLE_RULES,
@@ -51,7 +52,13 @@ import {
   getBackendStockCodes,
   getBackendIndexCodes,
 } from '../data/backendUniverse';
-import { setLivePrices, markRemotePricesReady } from '../hooks/useLiveQuotes';
+import {
+  setLivePrices,
+  markRemotePricesReady,
+  isPushAuthoritative,
+  getLivePrice,
+  getLivePrev,
+} from '../hooks/useLiveQuotes';
 import type { Quote } from '../types/market';
 import type { ApiWalletPnl } from './types';
 
@@ -150,6 +157,31 @@ function quoteUnchanged(base: Quote, next: Quote): boolean {
 }
 
 /**
+ * ⭐⭐ **2026-11-26** —— 判断「除价格外，其余字段是否都没变」。
+ *
+ * ## 为什么
+ *
+ * 推送优先窗口内，`base.p`（推送价）**必然**与快照的 `q.p` 不同
+ * ⇒ `quoteUnchanged()` 永远返回 `false` ⇒
+ * 每轮轮询都**重建** `Quote` 对象 ⇒ `React.memo` 全部失效 ⇒ **整页重渲染**。
+ *
+ * ⇒ 这里**排除价格字段**（`p` / `prev`）再比一次：
+ *    其余字段都没变 ⇒ 只需同步价格，不重建对象（省掉无谓渲染）。
+ */
+function quoteUnchangedExceptPrice(base: Quote, next: Quote): boolean {
+  for (const k of WATCHED_KEYS) {
+    /** ⚠️ 价格字段由推送负责，不参与比较 */
+    if (k === 'p' || k === 'prev') continue;
+    const a = (base as unknown as Record<string, unknown>)[k];
+    const b = (next as unknown as Record<string, unknown>)[k];
+    if (a === b) continue;
+    if (typeof a === 'number' && typeof b === 'number' && a === b) continue;
+    return false;
+  }
+  return true;
+}
+
+/**
  * 把后端行情写入静态表。
  *
  * ⚠️ **只覆盖「后端确实返回了值」的字段** —— 后端未提供的字段
@@ -165,6 +197,23 @@ export function applyRemoteQuotes(list: Quote[]): number {
    * ⇒ 这里一并写入 `prices`，并标记「已拿到后端真实价」⇒ 本地随机跳动停用。
    */
   const priceMap: Record<string, number> = {};
+  /**
+   * ⭐⭐ **2026-11-26** —— **推送优先**：最近收到过推送的标的，
+   *    不用 HTTP 快照覆盖价格。
+   *
+   * ## 为什么
+   *
+   * 后端 HTTP 快照有 **~30 秒缓存**（实测 2.5 分钟只变一次），
+   * 而 Socket 推送是**秒级**的 ⇒
+   * 若无条件覆盖 ⇒ 推送写进的新价**立刻被旧快照冲掉**
+   * ⇒ 用户看到的还是「半天不动」，
+   *    甚至**在两个值之间来回跳**（实测沪深300 在 3896.05 / 3883.24 之间反复切）。
+   *
+   * ⇒ 推送优先窗口内（90 秒 > 后端缓存周期）⇒ 价格以推送为准。
+   *
+   * ⚠️ **只跳过「价格」**，其余字段（成交额 / 换手率 / 名称 …）照常写入
+   *    ⇒ 后端快照在**非价格维度**上仍能补全数据。
+   */
   for (const q of list) {
     if (!q?.code) continue;
     /**
@@ -175,13 +224,27 @@ export function applyRemoteQuotes(list: Quote[]): number {
      *    这里直接用 `q.idx` 即可。
      */
     registerBackendQuote(q, !!q.idx);
+    /** ⚠️ 推送优先 ⇒ 该标的的**价格**不从快照取 */
+    const pushWins = isPushAuthoritative(q.code);
     const base = ALL_QUOTES[q.code];
     if (!base) {
       // 新标的（后端有、静态表没有）⇒ 直接写入
-      QUOTES[q.code] = q;
-      ALL_QUOTES[q.code] = q;
+      /**
+       * ⭐⭐ **2026-11-26** —— 推送优先：新标的也要用**推送价**（若已有）。
+       *
+       * 否则会出现「静态表里是旧快照价、实时表里是推送新价」
+       * ⇒ 两个页面显示**不一样的价**（用户反馈「对不上价格」）。
+       */
+      const liveP = pushWins ? getLivePrice(q.code) : undefined;
+      const livePrev = pushWins ? getLivePrev(q.code) : undefined;
+      const merged0: Quote =
+        liveP !== undefined
+          ? { ...q, p: liveP, prev: livePrev ?? q.prev }
+          : q;
+      QUOTES[q.code] = merged0;
+      ALL_QUOTES[q.code] = merged0;
       overridden.add(q.code);
-      if (Number.isFinite(q.p)) priceMap[q.code] = q.p;
+      if (Number.isFinite(merged0.p) && !pushWins) priceMap[q.code] = merged0.p;
       n++;
       continue;
     }
@@ -200,9 +263,9 @@ export function applyRemoteQuotes(list: Quote[]): number {
      *   4 秒一轮的轮询里，**绝大部分轮次其实什么都没变** ⇒
      *   跳过重建 = 直接省掉 95% 的无谓渲染。
      */
-    if (quoteUnchanged(base, q)) {
+    if (quoteUnchanged(base, q) || (pushWins && quoteUnchangedExceptPrice(base, q))) {
       /** 没变 ⇒ 只同步价格（写进 `prices` 表），不重建对象 */
-      if (Number.isFinite(q.p)) priceMap[q.code] = q.p;
+      if (Number.isFinite(q.p) && !pushWins) priceMap[q.code] = q.p;
       continue;
     }
     /**
@@ -222,8 +285,14 @@ export function applyRemoteQuotes(list: Quote[]): number {
       name: q.name,
       mkt: q.mkt ?? base.mkt,
       exch: q.exch ?? base.exch,
-      p: q.p,
-      prev: q.prev,
+      /**
+       * ⭐⭐ **2026-11-26** —— **推送优先**：`p` / `prev` 保留推送的值。
+       *
+       * `base` 已被 `setLiveQuotes()` 写入推送的**最新价 + 准确昨收**
+       * ⇒ 快照的 `p`（可能是 30 秒前的旧价）**不能**覆盖它。
+       */
+      p: pushWins ? (getLivePrice(q.code) ?? base.p) : q.p,
+      prev: pushWins ? (getLivePrev(q.code) ?? base.prev) : q.prev,
       /**
        * ⚠️ **2026-11-13** —— **必须透传后端 `change`**。
        *
@@ -241,6 +310,13 @@ export function applyRemoteQuotes(list: Quote[]): number {
     };
     for (const [k, v] of Object.entries(q)) {
       if (v === undefined || v === null || v === '') continue;
+      /**
+       * ⭐⭐ **2026-11-26** —— **推送优先**：快照的价格**不覆盖**推送的价。
+       *
+       * `merged.p` / `merged.prev` 已经取的是推送值（见上）⇒
+       * 这里必须**跳过**快照的 `p` / `prev`，否则又把它们盖回去了。
+       */
+      if (pushWins && (k === 'p' || k === 'prev')) continue;
       /**
        * ⚠️ **价格类字段（`p` / `prev`）不做「0 保护」**（2026-11-12）。
        *
@@ -266,11 +342,21 @@ export function applyRemoteQuotes(list: Quote[]): number {
     QUOTES[q.code] = merged;
     ALL_QUOTES[q.code] = merged;
     overridden.add(q.code);
-    if (Number.isFinite(merged.p)) priceMap[q.code] = merged.p;
+    if (Number.isFinite(merged.p) && !pushWins) priceMap[q.code] = merged.p;
     n++;
   }
   // 同步到实时价格表（让页面立刻显示后端真实价）
   if (Object.keys(priceMap).length) {
+    /**
+     * ⚠️ **2026-11-26** —— 这里**必须**用 `setLivePrices`（只写价格），
+     *    **不能**用 `setLiveQuotes`（会写 `prev`）。
+     *
+     * 原因：HTTP 快照的 `prev` 对 CN/HK **不可信**（`p == prev`）⇒
+     * 写进去会把推送带来的**准确昨收**覆盖成错的 ⇒ 涨跌幅反而变错。
+     *
+     * ⚠️ 推送优先窗口内的标的**不会**进 `priceMap`
+     *    ⇒ 它们的推送价不会被这里覆盖。
+     */
     setLivePrices(priceMap);
     markRemotePricesReady();
   }
@@ -317,6 +403,17 @@ export function applyRemoteWallet(
     frozen: number;
     /** ⭐ v2.8：T+1 在途资金（已卖出未交收） */
     pendingSettle?: number;
+    /**
+     * ⭐⭐⭐ **2026-11-26** —— 后端**权威可取资金**（= 余额，**不含在途**）。
+     *
+     * 后端口径（用户 2026-11-26 定义，实测 `api.hoor8.cn` CNY）：
+     * ```
+     * total        = 在途 + 可取 + 冻结
+     * available    = 余额 + 在途      ← 买入用
+     * withdrawable = 余额             ← 提现用
+     * ```
+     */
+    withdrawable?: number;
     /** ⭐ v2.8：在途交收时间（毫秒时间戳） */
     settleAt?: number | null;
     /** ⭐ v2.8：在途笔数 */
@@ -337,6 +434,16 @@ export function applyRemoteWallet(
   WALLET_FROZEN.CNY = 0;
   WALLET_FROZEN.HKD = 0;
   WALLET_FROZEN.USD = 0;
+  /**
+   * ⭐⭐ **2026-11-26** —— 后端权威「可取资金」也要归零并回填。
+   *
+   * ⚠️ 旧口径是前端自己算 `available − frozen`，但后端 `available`
+   *   现在**已含在途** ⇒ 那样算会**多算在途** ⇒ 可取金额偏大。
+   * ⇒ 现在直接用后端 `wallets[].withdrawable`（= 余额）。
+   */
+  WALLET_WITHDRAWABLE.CNY = 0;
+  WALLET_WITHDRAWABLE.HKD = 0;
+  WALLET_WITHDRAWABLE.USD = 0;
   /** ⭐ v2.8：在途交收金额 / 时间也要归零 */
   WALLET_PENDING_SETTLE.CNY = 0;
   WALLET_PENDING_SETTLE.HKD = 0;
@@ -356,6 +463,12 @@ export function applyRemoteWallet(
     WALLET[cur] = avail;
     /** ⚠️ 后端 `frozen` = 挂单冻结的资金 */
     WALLET_FROZEN[cur] = Number.isFinite(w.frozen) ? w.frozen : 0;
+    /**
+     * ⭐⭐ **2026-11-26** —— 后端权威可取资金（= 余额，**不含在途**）。
+     *
+     * ⚠️ 不再由前端算 `available − frozen`（那样会把在途算进去）。
+     */
+    WALLET_WITHDRAWABLE[cur] = Number.isFinite(w.withdrawable) ? (w.withdrawable as number) : 0;
     /** ⭐ v2.8：T+1 在途资金 */
     WALLET_PENDING_SETTLE[cur] = Number.isFinite(w.pendingSettle)
       ? (w.pendingSettle as number)

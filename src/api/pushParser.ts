@@ -1,50 +1,78 @@
 /**
- * ⭐ **行情推送解析** —— 把后端 Socket 推送翻译成「代码 → 价格」映射。
+ * ⭐ **行情推送解析** —— 把后端 Socket 推送翻译成「代码 → 行情」映射。
  *
- * ## 后端实际推送格式（2026-11-15 实测）
+ * ## 后端实际推送格式（⭐ 2026-11-26 全量实测复核）
  *
- * 后端一共会推 3 种 `actions`，前端都要能认：
+ * 后端一共会推 3 种 `actions`，前端都要能认。
  *
- * ### ① `klineZfb` —— 涨跌幅榜（**全组广播** `Gateway::sendToGroup('api', ...)`）
+ * ### ① `globevent` —— 单标的 K 线（**主力通道**，按 symbol 分组推送）
  *
- * ```json
- * { "actions": "klineZfb",
- *   "data": [ { "symbol": "sz000568",
- *               "change": 3.73,
- *               "type": "sina",
- *               "latest_kline": { "t":1794553200, "o":79.6, "c":79.6, "h":79.6,
- *                                 "l":79.6, "v":105300, "symbol":"sz000568",
- *                                 "p":79.6, "name":"", "prev":0,
- *                                 "change_amount":0, "change_percent":0, "x":false },
- *               "cury": { "title":"泸州老窖", "name":"000568", "icon":"" } } ] }
- * ```
- *
- * ⇒ 价格在 `data[i].latest_kline.p`（`c` 是收盘价，`p` 是最新价）。
- *
- * ### ② `globevent` —— 单标的 K 线（**按 symbol 分组** `sendToGroup($symbol, ...)`）
+ * ⭐⭐ **2026-11-26 实测**：真正的**实时价格**在这里，且**秒级推送**
+ *    （实测 30 秒内 144 条，个股每 3~5 秒一条，指数同频）。
  *
  * ```json
  * { "actions": "globevent",
  *   "data": { "type": "newKline",
- *             "data": { "s": "sz000568",
- *                        "k": { "symbol":"sz000568", "p":79.6, "c":79.6, ... } } } }
+ *             "data": { "s": "sh600017",
+ *                       "k": { "type": "kline",
+ *                              "data": { "name": "日照港",
+ *                                        "price": 2.63,
+ *                                        "pre_close": 2.61,
+ *                                        "change": 0.02,
+ *                                        "change_percent": 0.77,
+ *                                        "ktime": "14:38:34" } } } } }
  * ```
  *
- * ⇒ 代码在 `data.data.s`，价格在 `data.data.k.p`。
+ * ⚠️⚠️ **价格路径是 `data.data.k.data.price`** —— 不是 `data.data.k.p`！
+ *    （`k` 下面还有一层 `type: 'kline' | 'depth'` + `data`。）
  *
- * ### ③ `sendUserMessage` —— 用户定向消息（`Gateway::sendToUid`）
+ * ⚠️ **`k.type === 'depth'`（五档盘口）没有价格** ⇒ 必须跳过。
+ *
+ * ⚠️ **`pre_close`（昨收）可靠**（实测与 `/market/quotes` 的 `prev` 完全一致）
+ *    ⇒ 用它算涨跌幅最准（`(price - pre_close) / pre_close`）。
+ *
+ * ⚠️⚠️ **`t`（unix 秒）是「数据时刻」** —— **必须用它判断推送是否过期**！
+ *    实测（2026-11-26 15:22）：后端推的 `sh000300` 是 `p=3883.24, t=14:12`，
+ *    而 `/market/indices` 同刻返回 `p=3896.05`（`t=14:53`）⇒
+ *    **后端指数推送带的是自己的旧缓存** ⇒ 不看 `t` 就会用旧价盖掉新价
+ *    ⇒ 页面在两个值之间来回跳。
+ *
+ * ### ② `klineZfb` —— 涨跌幅榜（**全组广播**）
+ *
+ * ```json
+ * { "actions": "klineZfb",
+ *   "data": [ { "symbol": "sh000300",
+ *               "change": 3882.76,
+ *               "type": "sina",
+ *               "latest_kline": null,
+ *               "cury": { "title": "沪深300", "name": "000300.SH" } } ] }
+ * ```
+ *
+ * ⚠️⚠️ **2026-11-26 实测 —— `latest_kline` 恒为 `null`** ⇒ 拿不到价格。
+ *    ⚠️ **绝不能把 `raw.change` 当价格用** —— 实测它等于
+ *    `/market/indices` 里那个**坏掉的 `change` 字段**
+ *    （CN 指数 `SH change=3469.65`，而真实价是 `3471.42`）
+ *    ⇒ 拿来当价格会让指数显示成错误的点位。
+ *    ⇒ 这里**跳过没有 `latest_kline` 的条目**（指数改由 ① 的 `globevent` 提供）。
+ *
+ * ### ③ `sendUserMessage` —— 用户定向消息（**不是行情**）
  *
  * ```json
  * { "actions": "sendUserMessage", "data": { "data": {...}, "type": "xxx" } }
  * ```
  *
- * ⇒ **不是行情**，交给消息中心处理（见 `src/screens/MessagesScreen.tsx`）。
+ * ⇒ 交给消息中心处理（见 `src/screens/MessagesScreen.tsx`）。
  *
- * ## ⚠️ 为什么之前推送「通了但价格不动」
+ * ## ⚠️ 为什么之前推送「通了但价格不动」（2026-11-26 定位）
  *
- * 旧实现只认「单条 `data.code` + `data.p`」⇒
- * 与 ①② 的真实结构**完全不匹配** ⇒ 一条都写不进价格表，
- * 页面只能靠 8 秒 HTTP 轮询更新（看起来「推送没生效」）。
+ * 旧实现取 `data.data.k.p` / `data.data.k.c` ⇒
+ * 后端真实结构是 `data.data.k.data.price` ⇒ **取到 `undefined`**
+ * ⇒ **一条都写不进价格表** ⇒
+ * 页面只能靠 HTTP 轮询更新 ⇒
+ * 而 HTTP 快照**后端有 ~30 秒缓存**（实测 2.5 分钟只变一次）⇒
+ * ⇒ 用户看到「指数和涨跌幅半天不动」。
+ *
+ * ⇒ 现在：① 解析路径修正；② HTTP 轮询**保留**（兜底），两条通道并存。
  */
 import { toFront } from '../api/codeAdapter';
 
@@ -59,20 +87,71 @@ export interface RawPushMessage {
   type?: string;
 }
 
+/** 单个标的的推送行情 */
+export interface PushQuote {
+  /** 最新价 */
+  p: number;
+  /** 昨收（可靠 ⇒ 用来算涨跌幅） */
+  prev?: number;
+  /**
+   * ⭐⭐ **2026-11-26** —— **数据时刻**（unix 秒，来自推送的 `t` 字段）。
+   *
+   * ⚠️ 后端**指数推送带的是自己的旧缓存**（实测 `sh000300` 推 `t=14:12`，
+   *    而 `/market/indices` 同刻是 `t=14:53`）⇒
+   * 必须用它判断「这条推送是不是已经过期」⇒ 过期的**直接丢弃**。
+   */
+  t?: number;
+}
+
 /** `klineZfb` 单条 */
 interface KlineZfbItem {
   symbol?: string;
   type?: string;
-  latest_kline?: { p?: number; c?: number; close?: number; v?: number; t?: number };
+  latest_kline?: { p?: number; c?: number; close?: number; v?: number; t?: number } | null;
   p?: number;
+  /**
+   * ⚠️⚠️ **2026-11-26 实测 —— CN 指数场景下这是后端那个「坏掉的 `change`」**
+   *   （实测 `SH change = 3469.65`，而真实价是 `3471.42`）
+   *   ⇒ **不能当价格用**（否则指数点位显示错误）。
+   */
+  change?: number;
   /** 备用：有些推送把代码放在 cury.name */
   cury?: { name?: string; title?: string };
+}
+
+/** `globevent` 的 `k` 层 */
+interface GlobEventK {
+  type?: 'kline' | 'depth' | string;
+  symbol?: string;
+  p?: number;
+  c?: number;
+  data?: {
+    price?: number;
+    p?: number;
+    c?: number;
+    last?: number;
+    pre_close?: number;
+    prev?: number;
+    change?: number;
+    change_percent?: number;
+    change_amount?: number;
+    symbol?: string;
+    code?: string;
+    /**
+     * ⭐⭐ **2026-11-26** —— **数据时刻**（unix 秒）。
+     *
+     * ⚠️ 这是判断「推送是否过期」的**唯一可靠依据**
+     *    （后端指数推送会带旧缓存值）。
+     */
+    t?: number;
+    ktime?: string;
+  };
 }
 
 /** `globevent` 结构 */
 interface GlobEventData {
   type?: string;
-  data?: { s?: string; k?: { p?: number; c?: number; symbol?: string } };
+  data?: { s?: string; k?: GlobEventK };
 }
 
 /** 从候选值里挑一个合法价格 */
@@ -83,38 +162,60 @@ function pickPrice(...vals: (number | undefined)[]): number | null {
   return null;
 }
 
+/** 从候选值里挑一个合法昨收 */
+function pickPrev(...vals: (number | undefined)[]): number | undefined {
+  for (const v of vals) {
+    if (typeof v === 'number' && Number.isFinite(v) && v > 0) return v;
+  }
+  return undefined;
+}
+
 /**
- * 解析一条推送消息 → 价格映射。
+ * ⭐ **解析一条推送 → 行情映射**（价格 + 昨收）。
  *
  * @param m 原始推送消息
- * @returns `前端纯代码 → 最新价`；没有行情时返回 `null`
+ * @returns `前端纯代码 → { p, prev? }`；没有行情时返回 `null`
  */
-export function parsePushPrices(m: RawPushMessage): Record<string, number> | null {
-  /* ---------- ① `klineZfb`（数组） ---------- */
-  if (Array.isArray(m.data)) {
-    const map: Record<string, number> = {};
-    for (const raw of m.data as KlineZfbItem[]) {
-      const code = raw?.symbol ?? raw?.cury?.name;
-      if (!code) continue;
-      const p = pickPrice(
-        raw?.latest_kline?.p,
-        raw?.latest_kline?.c,
-        raw?.latest_kline?.close,
-        raw?.p,
-      );
-      if (p == null) continue;
-      map[toFront(code)] = p;
-    }
-    return Object.keys(map).length ? map : null;
-  }
-
-  /* ---------- ② `globevent`（单标的） ---------- */
+export function parsePushQuotes(m: RawPushMessage): Record<string, PushQuote> | null {
+  /* ---------- ① `globevent`（单标的，**主力通道**） ---------- */
   const d = m.data as GlobEventData | undefined;
   if (m.actions === 'globevent' && d?.type === 'newKline') {
     const code = d.data?.s ?? d.data?.k?.symbol;
-    const p = pickPrice(d.data?.k?.p, d.data?.k?.c);
-    if (code && p != null) return { [toFront(code)]: p };
-    return null;
+    const kd = d.data?.k?.data;
+    /**
+     * ⚠️⚠️ **2026-11-26** —— 价格在 `k.data.price`（不是 `k.p`）。
+     *
+     * ⚠️ **`k.type === 'depth'`（五档盘口）没有价格** ⇒ 会被 `pickPrice` 挡掉。
+     */
+    const p = pickPrice(kd?.price, kd?.p, kd?.c, kd?.last, d.data?.k?.p, d.data?.k?.c);
+    if (!code || p == null) return null;
+    const prev = pickPrev(kd?.pre_close, kd?.prev);
+    const t = typeof kd?.t === 'number' && Number.isFinite(kd.t) ? kd.t : undefined;
+    return { [toFront(code)]: { p, prev, t } };
+  }
+
+  /* ---------- ② `klineZfb`（数组） ---------- */
+  if (Array.isArray(m.data)) {
+    const map: Record<string, PushQuote> = {};
+    for (const raw of m.data as KlineZfbItem[]) {
+      const code = raw?.symbol ?? raw?.cury?.name;
+      if (!code) continue;
+      /**
+       * ⚠️ **2026-11-26** —— `latest_kline` 实测恒为 `null`（指数场景）
+       *    ⇒ 拿不到可靠价格 ⇒ **跳过**。
+       *
+       * ⚠️ `raw.change` **不是价格**（CN 指数下它是后端的坏字段）
+       *    ⇒ 绝不能拿来当价格。
+       *
+       * ⇒ 只有 `latest_kline` 有值（个股场景）时才取价。
+       */
+      const lk = raw?.latest_kline;
+      if (!lk) continue;
+      const p = pickPrice(lk.p, lk.c, lk.close);
+      if (p == null) continue;
+      map[toFront(code)] = { p };
+    }
+    return Object.keys(map).length ? map : null;
   }
 
   /* ---------- ③ 单条老格式（兜底） ---------- */
@@ -123,10 +224,23 @@ export function parsePushPrices(m: RawPushMessage): Record<string, number> | nul
     | undefined;
   if (single?.code) {
     const p = pickPrice(single.p, single.price, single.last, single.c);
-    if (p != null) return { [toFront(single.code)]: p };
+    if (p != null) return { [toFront(single.code)]: { p } };
   }
 
   return null;
+}
+
+/**
+ * 解析一条推送消息 → 价格映射（只含价格）。
+ *
+ * @deprecated 建议用 `parsePushQuotes()`（能同时拿到昨收，涨跌幅更准）。
+ */
+export function parsePushPrices(m: RawPushMessage): Record<string, number> | null {
+  const q = parsePushQuotes(m);
+  if (!q) return null;
+  const out: Record<string, number> = {};
+  for (const [code, v] of Object.entries(q)) out[code] = v.p;
+  return Object.keys(out).length ? out : null;
 }
 
 /**

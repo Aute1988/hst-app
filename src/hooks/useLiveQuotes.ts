@@ -26,6 +26,31 @@ import type { Quote } from '../types/market';
 
 /** 实时价格表（覆盖静态 QUOTES.p） */
 const prices: Record<string, number> = {};
+/**
+ * ⭐⭐ **2026-11-26** —— **推送到达时刻**（每个代码）。
+ *
+ * ## 为什么需要
+ *
+ * 后端 **HTTP 快照有 ~30 秒缓存**（实测：2.5 分钟内 `600519` 的
+ * `p` 只从 1466.33 变到 1465.39 一次），而 **Socket 推送是秒级的**
+ * （实测个股每 3~5 秒一条）。
+ *
+ * ⚠️ **关键**：HTTP 的「请求时刻」**不等于**「数据时刻」——
+ *    请求发生在 T，返回的可能是 T-30s 的缓存快照 ⇒
+ *    **没法用时间戳比较来判断快照是否过期** ⇒
+ *    ⇒ 只能按「**推送优先窗口**」处理（见 `PUSH_PRIORITY_MS`）。
+ *
+ * ⇒ 现在：记录每个代码**最近一次推送到达的时间**，
+ *    只要该代码在窗口内收到过推送，HTTP 快照就**不覆盖**它的价格。
+ */
+const pushAt: Record<string, number> = {};
+/**
+ * ⭐⭐ **2026-11-26** —— **推送带来的昨收**（`pre_close`）。
+ *
+ * ⚠️ HTTP 快照的 `prev` 对 CN/HK **不可信**（`p == prev`）⇒
+ *    推送的 `pre_close` 才是准确的 ⇒ 单独存一份，供行情表覆盖时取用。
+ */
+const pushPrev: Record<string, number> = {};
 /** 订阅者集合 */
 const listeners = new Set<() => void>();
 /** 全局版本号（递增触发重渲染） */
@@ -51,7 +76,14 @@ let refreshEnabled = true;
  *    保持原型 1:1 比对基线。
  */
 
-/** 注入的真实行情拉取函数（由 App 启动时设置） */
+/**
+ * 注入的真实行情拉取函数（由 App 启动时设置）。
+ *
+ * ⚠️ **2026-11-26** —— 不再需要返回 `at`（快照时刻）：
+ *    后端 HTTP 快照有 ~30 秒缓存 ⇒「请求时刻 ≠ 数据时刻」
+ *    ⇒ 无法用时间戳比较判断新旧 ⇒ 改用「**推送优先窗口**」
+ *    （见 `useLiveQuotes.ts` 的 `isPushAuthoritative`）。
+ */
 type RemoteFetcher = (mkt: 'CN' | 'HK' | 'US') => Promise<
   { code: string; p: number }[]
 >;
@@ -111,31 +143,45 @@ export function setPollMarket(mkt: 'CN' | 'HK' | 'US'): void {
 /**
  * 远程轮询间隔（毫秒）
  *
- * ⭐⭐ **2026-11-19 P0 性能** —— 从 **4000** 改为 **15000**。
+ * ⭐⭐⭐ **2026-11-26** —— 从 **15000** 改为 **5000**（5 秒）。
  *
- * ## 为什么
+ * ## 为什么可以改回来
  *
- * 后端 `GET /market/quotes`（200 条）实测要 **3.7 ~ 28.8 秒**才返回，
- * 而前端超时是 **15 秒** ⇒
+ * 2026-11-19 当初改成 15 秒的理由是：
+ * > 后端 `GET /market/quotes`（200 条）实测要 **3.7 ~ 28.8 秒**才返回
+ * > ⇒ 4 秒轮询 = 每 4 秒往服务器压 3 个必然超时的请求
  *
- * - 4 秒轮询 = 每 4 秒往服务器压 **3 个必然超时**的请求（CN/HK/US 各一）
- *   ⇒ 只会**加剧**HTTP/1.1 单连接排队，让其它请求一起变慢；
- * - 而且大部分轮次拿到的都是 15s 超时后的**空数组**
- *   ⇒ `safeQuotes` catch 掉 ⇒ **页面看起来"没数据"**。
+ * ⚠️ **这个前提已经不成立了** —— 2026-11-26 重新实测（两套后端）：
  *
- * ⇒ 15 秒与后端实际响应耗时匹配，也与 `quoteCache.ts` 的
- *    12 秒缓存 TTL 对齐（保证每轮轮询都能真正刷新到新数据）。
+ * | 请求 | 实测耗时 |
+ * |---|---|
+ * | `GET /market/quotes`（全量 300 条） | **174 ~ 280ms** |
+ * | `GET /market/quotes?market=CN` | **172 ~ 415ms** |
+ * | `GET /market/quotes?codes=<12 个指数>` | **94 ~ 133ms** |
+ * | `GET /market/indices`（11 个指数） | **78 ~ 96ms** |
+ * | **3 个市场并发** | **396 ~ 642ms** |
  *
- * ⚠️ 对行情实时性的影响可接受 —— 后端本身要 4~29 秒才出数据，
- *    4 秒轮询拿到的多半是同一份旧快照。
+ * ⇒ 后端**已经优化过**，不再是 4~29 秒。
+ * ⇒ 5 秒轮询完全扛得住（每轮负载 ~600ms，占空比 12%）。
+ *
+ * ## 为什么是 5 秒
+ *
+ * - 用户要求「起码几秒一次」⇒ 5 秒是**肉眼可辨**的下限
+ *   （再快没有意义 —— 后端快照本身就是 5 秒级更新）
+ * - 与 `quoteCache.ts` 的 TTL（12s → 5s）**保持一致**，
+ *   保证每轮轮询都能真正拿到新数据，而不是命中缓存
+ * - 15 秒确实太久：用户看着 15 秒不动的价格会以为**App 卡死**
+ *
+ * ⚠️ **防重叠保护仍然保留**（`polling` 标志）——
+ *   万一某轮后端变慢（网络抖动），不会请求堆叠。
  */
-export const REMOTE_POLL_MS = 15000;
+export const REMOTE_POLL_MS = 5000;
 
 /**
  * 是否正在拉取中（防重叠）。
  *
- * ⚠️ **2026-11-19 P0** —— 后端一次要 3.7~28.8 秒，
- * 而轮询间隔 15 秒 ⇒ HK/US 有可能上一轮还没回来就发下一轮
+ * ⚠️ **2026-11-19 P0 / 2026-11-26 保留** —— 防请求堆叠。
+ * 后端若因网络抖动变慢（偶发 3~10 秒），上一轮还没回来就发下一轮
  * ⇒ 请求堆叠、互相排队，越滚越慢。
  * ⇒ 正在拉取时**直接跳过这一轮**。
  */
@@ -166,6 +212,23 @@ export async function refreshRemoteQuotes(): Promise<void> {
       if (!list?.length) continue;
       for (const q of list) {
         if (!q?.code || !Number.isFinite(q.p)) continue;
+        /**
+         * ⭐⭐ **2026-11-26** —— **推送优先**：最近收到过推送的标的，
+         *    不允许被 HTTP 快照覆盖。
+         *
+         * ## 为什么
+         *
+         * 后端 HTTP 快照有 **~30 秒缓存**（实测 2.5 分钟只变一次），
+         * 而 Socket 推送是**秒级**的 ⇒
+         * 若 HTTP 无条件覆盖 ⇒ 推送写进的新价**立刻被旧快照冲掉**
+         * ⇒ 用户看到的还是「半天不动」，
+         *    甚至**在两个值之间来回跳**（实测沪深300 在 3896.05 / 3883.24 之间反复切）。
+         *
+         * ⇒ 推送优先窗口内（90 秒 > 后端缓存周期）⇒ 价格以推送为准。
+         *
+         * ⚠️ 窗口过期后自动由 HTTP 接管 ⇒ 推送断了也能刷新（兜底不失效）。
+         */
+        if (isPushAuthoritative(q.code)) continue;
         if (prices[q.code] === q.p) continue;
         prices[q.code] = q.p;
         changed = true;
@@ -280,6 +343,139 @@ export function setLivePrices(map: Record<string, number>): void {
      */
     const q = QUOTES[code];
     if (q) q.p = p;
+    changed = true;
+  }
+  if (changed) emit();
+}
+
+/**
+ * ⭐⭐ **2026-11-26** —— **推送优先窗口**（毫秒）。
+ *
+ * ## 为什么是「窗口」而不是「时间戳比较」
+ *
+ * 后端 HTTP 快照有 **~30 秒缓存** ⇒
+ * 「HTTP 请求发生的时刻」**不等于**「快照里数据的时刻」
+ * ⇒ **无法**用时间戳大小判断「这份快照是否比推送旧」
+ * ⇒ 实测正是因此出现了**数值来回跳**（沪深300 在 3896.05 / 3883.24 之间反复切换）。
+ *
+ * ## 规则
+ *
+ * 只要某个标的**在最近 `PUSH_PRIORITY_MS` 内收到过推送** ⇒
+ * 该标的的**价格与昨收以推送为准**，HTTP 快照**不覆盖**。
+ *
+ * - 窗口取 **90 秒** ⇒ 大于后端 ~30 秒缓存周期 ⇒ 覆盖整个缓存窗口，
+ *   推送不会刚到就被旧快照冲掉；
+ * - 推送中断时，窗口自然过期 ⇒ HTTP 轮询**自动接管**（兜底不失效）。
+ */
+const PUSH_PRIORITY_MS = 90_000;
+
+/**
+ * ⭐⭐ **2026-11-26** —— 判断「某标的当前是否以推送为准」。
+ *
+ * @param code 标的代码
+ * @returns `true` ⇒ 最近收到过推送 ⇒ **不要用 HTTP 快照覆盖**
+ */
+export function isPushAuthoritative(code: string): boolean {
+  const pAt = pushAt[code];
+  if (pAt === undefined) return false;
+  return Date.now() - pAt < PUSH_PRIORITY_MS;
+}
+
+/**
+ * ⭐⭐ **2026-11-26** —— 读某个标的的**推送实时价**（没有推送过则 `undefined`）。
+ *
+ * 供 `applyRemoteQuotes()` 在「推送优先」时取推送价，
+ * 避免用 HTTP 快照的旧价覆盖新标的的行情表。
+ */
+export function getLivePrice(code: string): number | undefined {
+  return prices[code];
+}
+
+/**
+ * ⭐⭐ **2026-11-26** —— 读某个标的的**推送昨收**（没有推送过则 `undefined`）。
+ *
+ * ⚠️ HTTP 快照的 `prev` 对 CN/HK **不可信**（`p == prev`）⇒
+ *    推送的 `pre_close` 才是准确的 ⇒ 优先用它。
+ */
+export function getLivePrev(code: string): number | undefined {
+  return pushPrev[code];
+}
+
+/**
+ * ⭐⭐ **2026-11-26** —— **推送过期阈值**（毫秒）。
+ *
+ * ## 为什么需要
+ *
+ * 实测（2026-11-26 15:22）：后端推的 `sh000300` 是
+ * `p = 3883.24, t = 14:12`（unix `1795673520`），
+ * 而同一时刻 `/market/indices` 返回 `p = 3896.05`（`t = 14:53`）⇒
+ * **后端的指数推送带的是它自己的旧缓存**。
+ *
+ * ⇒ 若不加判断，页面会在「推送的旧价」与「HTTP 的新价」之间**来回跳**
+ *    （实测沪深300 在 3896.05 / 3883.24 之间反复切）⇒ 用户看到「数字乱跳」。
+ *
+ * ## 阈值怎么定
+ *
+ * - 推送 `t` 是**数据时刻**（不是到达时刻）；
+ * - HTTP 快照也有 ~30 秒缓存；
+ * - ⇒ 取 **30 秒**：比后端缓存周期略短 ⇒ 略旧的推送会被丢弃，
+ *   但仍比「HTTP 快照里的旧值」更可信。
+ *
+ * ⚠️ **没有 `t` 的推送**（如 `klineZfb` 批量榜）⇒ **不过期判定**，照常采纳
+ *    （那类推送本来就带最新价）。
+ */
+const PUSH_MAX_AGE_MS = 30_000;
+
+/**
+ * ⭐⭐ **2026-11-26** —— 写入「推送行情」（价格 + 昨收）。
+ *
+ * ## 为什么需要 `prev`
+ *
+ * 涨跌幅靠 `calcChange(p, prev, change)` 算：
+ * - 后端 `/market/quotes` 的 `prev` 对 CN/HK **不可信**（`p == prev`）⇒ 走 `change` 分支；
+ * - 但 **Socket 推送的 `pre_close` 是准的**（实测与真实昨收完全一致）
+ *   ⇒ 有了它就能走「昨收可信」分支，**自算出最准的涨跌幅**。
+ *
+ * ## 过期推送怎么办
+ *
+ * ⚠️ 后端**指数推送带旧缓存**（实测 `t` 落后 HTTP 快照 40 分钟）⇒
+ *    ⇒ 用 `t`（数据时刻）判定，**过期直接丢弃**（不写价格表）。
+ *
+ * ⚠️ 只更新 `prices`（价格表）与 `QUOTES[code].p` / `.prev`。
+ *    ⚠️ **不**改 `QUOTES[code].change` —— 那是后端 `%` 口径，
+ *       `calcChange` 会优先用可信的 `prev`，不会走到 `change` 分支。
+ */
+export function setLiveQuotes(map: Record<string, { p: number; prev?: number; t?: number }>): void {
+  let changed = false;
+  const now = Date.now();
+  for (const [code, v] of Object.entries(map)) {
+    if (!code || !Number.isFinite(v.p)) continue;
+    /**
+     * ⭐⭐ **2026-11-26** —— **丢弃过期推送**。
+     *
+     * 后端指数推送带的是**自己的旧缓存** ⇒ 不判新鲜度就会用旧价盖掉新价。
+     */
+    if (v.t !== undefined) {
+      const ageMs = now - v.t * 1000;
+      if (ageMs > PUSH_MAX_AGE_MS) continue;
+    }
+    const q = QUOTES[code];
+    /** 昨收变了也算「有变化」⇒ 触发重渲染（涨跌幅会变） */
+    const prevChanged = v.prev !== undefined && !!q && q.prev !== v.prev;
+    /**
+     * ⭐⭐ **2026-11-26** —— 记录推送到达时刻。
+     *
+     * ⇒ 之后 HTTP 轮询拿到**比这更旧**的快照时会跳过（推送优先），
+     *    避免后端 ~30 秒缓存的旧快照把推送的新价冲掉。
+     */
+    pushAt[code] = now;
+    if (v.prev !== undefined) pushPrev[code] = v.prev;
+    if (prices[code] === v.p && !prevChanged) continue;
+    prices[code] = v.p;
+    if (q) {
+      q.p = v.p;
+      if (v.prev !== undefined) q.prev = v.prev;
+    }
     changed = true;
   }
   if (changed) emit();

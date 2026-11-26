@@ -383,15 +383,59 @@ export function getFundsVersion(): number {
 export const WALLET_FROZEN: Record<Currency, number> = { CNY: 0, HKD: 0, USD: 0 };
 
 /**
- * ⚠️ **2026-11-14 P2-2** —— 取某币种的**可取金额**（已扣冻结）。
+ * ⭐⭐⭐ **2026-11-26** —— 各币种的**可取资金**（后端 `wallets[].withdrawable`）。
+ *
+ * ## 后端口径（用户 2026-11-26 定义，实测已生效）
+ *
+ * ```json
+ * { "currency": "CNY",
+ *   "total": 127163.68,        // = 在途 + 可取 + 冻结
+ *   "available": 127163.68,    // = 余额 + 在途  ← 可用于「买入」
+ *   "withdrawable": 126043.29,// = 余额           ← 可用于「提现」
+ *   "frozen": 0,              // 挂单冻结
+ *   "pendingSettle": 1120.39 }// T+1 在途（已卖出未交收）
+ * ```
+ *
+ * ⇒ **后端已直接给出 `withdrawable`**，前端**不要**再自己算
+ *   （`available − frozen` 是**旧口径**，会漏掉在途 ⇒ 数字偏大）。
+ *
+ * ⚠️ 实测关系（第二套 `api.hoor8.cn` CNY）：
+ *   `127163.68 == 1120.39(在途) + 126043.29(可取) + 0(冻结)` ✅
+ */
+export const WALLET_WITHDRAWABLE: Record<Currency, number> = { CNY: 0, HKD: 0, USD: 0 };
+
+/**
+ * ⭐⭐ **2026-11-26 修正** —— 取某币种的**可取金额**。
+ *
+ * ## 口径变更（后端已给权威值）
+ *
+ * ⚠️ **旧口径**：`available − frozen`
+ *   ⇒ `available` 现在**已含在途**（后端 2026-11-26 起改的），
+ *      所以 `available − frozen` **仍然含在途** ⇒ **偏大**，会多算在途那部分。
+ *
+ * ✅ **新口径**：直接用后端 `wallets[].withdrawable`（= 余额，已扣冻结与在途）。
+ *
+ * 后端口径（实测 `api.hoor8.cn` CNY）：
+ * ```
+ * total       = 在途 + 可取 + 冻结 = 1120.39 + 126043.29 + 0
+ * available   = 余额 + 在途        = 127163.68   ← 买入用
+ * withdrawable= 余额               = 126043.29   ← 提现用
+ * ```
+ *
+ * ⇒ **提现只能提「余额」**，在途要等交收（A股 T+1 / 港股 T+2 / 美股 T+1）。
+ *
+ * ⚠️ 后端没给 `withdrawable`（旧版本）时，回退到 `available − frozen`。
  *
  * @param c 币种
- * @returns `max(0, available − frozen)`
+ * @returns 可取金额
  */
 export function walletWithdrawable(c: 'CNY' | 'HKD' | 'USD' | 'USDT'): number {
-  const avail = walletAvailable(c);
-  if (c === 'USDT') return Math.max(0, avail);
-  return Math.max(0, avail - (WALLET_FROZEN[c] ?? 0));
+  if (c === 'USDT') return Math.max(0, walletAvailable('USDT'));
+  const backend = WALLET_WITHDRAWABLE[c];
+  /** 后端给了权威值 ⇒ 直接用 */
+  if (Number.isFinite(backend) && backend > 0) return backend;
+  /** 回退（旧后端没有 `withdrawable` 字段） */
+  return Math.max(0, walletAvailable(c) - (WALLET_FROZEN[c] ?? 0));
 }
 
 /* ------------------------------------------------------------------ *
@@ -424,6 +468,44 @@ export const WALLET_SETTLE_AT: Record<Currency, number> = { CNY: 0, HKD: 0, USD:
 export function walletPendingSettle(c: 'CNY' | 'HKD' | 'USD' | 'USDT'): number {
   if (c === 'USDT') return 0;
   return WALLET_PENDING_SETTLE[c] ?? 0;
+}
+
+/**
+ * ⭐⭐⭐ **2026-11-26 修正** —— 取某币种的**「可买资金」**。
+ *
+ * ## ⚠️ 后端已改口径 ⇒ **不再需要前端再加在途**
+ *
+ * ### 2026-11-25（旧）：前端自己加
+ * ```
+ * 可买 = available + pendingSettle
+ * ```
+ * 当时后端 `available` **不含**在途 ⇒ 前端必须自己补。
+ *
+ * ### 2026-11-26（现在）：后端已含
+ * 后端 `GET /fund/wallet` 的 `available` **已经含在途**（实测 `api.hoor8.cn` CNY：
+ * `available = 127163.68 = 余额 126043.29 + 在途 1120.39`）
+ * ⇒ **再加一次 `pendingSettle` 就是重复计算**（实测会多算 1120.39）。
+ *
+ * ## 真实交收制度（用户 2026-11-25 确认）
+ *
+ * | | 股票交收（持仓 T+N） | 资金交收（**提现** T+N） | **卖出资金买入** |
+ * |---|---|---|---|
+ * | A股 | T+1 | T+1 | ✅ **当天可用** |
+ * | 港股 | T+0 | T+2 | ✅ **当天可用** |
+ * | 美股 | T+0 | T+1 | ✅ **当天可用** |
+ *
+ * ⇒ `fundDays` 约束的是**提现**，**不是买入**。
+ *
+ * ## 两个口径（后端权威）
+ *
+ * - **可买资金** = `available`（**已含在途**）—— 买入用
+ * - **可取资金** = `withdrawable`（余额，不含在途）—— 提现用
+ *
+ * @param c 币种
+ * @param available 该币种的可用资金（`WALLET[c]`，**已含在途**）
+ */
+export function walletBuyable(c: 'CNY' | 'HKD' | 'USD' | 'USDT', available: number): number {
+  return Math.max(0, available);
 }
 
 /**

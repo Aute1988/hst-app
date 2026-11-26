@@ -42,7 +42,14 @@ import { useTheme } from '../theme/ThemeContext';
 import { useToast, ToastHost } from '../components/toast';
 import { StockPickerSheet } from '../components/StockPickerSheet';
 import { ALL_QUOTES, MARKET_RULES, findQuote } from '../data/quotes';
-import { HOLDINGS, WALLET, HOLDING_LOCKS } from '../data/funds';
+import {
+  HOLDINGS,
+  WALLET,
+  HOLDING_LOCKS,
+  WALLET_SETTLE_AT,
+  walletBuyable,
+  walletPendingSettle,
+} from '../data/funds';
 import { useAppStore } from '../store/useAppStore';
 import { fx, fmtMoney, fmtPercent } from '../utils/format';
 import { permOk, permDeniedText } from '../utils/tradePerm';
@@ -339,18 +346,74 @@ export function TradeScreen() {
   }, [code, mk, side]);
 
   /**
-   * 可用资金 —— **优先用后端 `availableCash`**。
+   * ⭐⭐⭐ **2026-11-26** —— **可买资金**（买入用）。
    *
-   * ⚠️ 后端 `available` 已经扣掉冻结资金，是「真的能拿来下单」的数。
+   * ## 后端口径（已含在途，**前端不要再加**）
+   *
+   * 后端 `GET /fund/wallet` / `GET /trade/orders/calc`（2026-11-26 起）：
+   * ```
+   * total        = 在途 + 可取 + 冻结
+   * available    = 余额 + 在途      ← 买入用
+   * withdrawable = 余额             ← 提现用
+   * ```
+   *
+   * ⚠️ **2026-11-25 的实现已回退** —— 当时后端 `available` **不含**在途，
+   *    所以前端自己加了 `pendingSettle`。现在后端已含 ⇒ 再加就是**重复计算**。
+   *
+   * ⇒ 现在直接用后端 `calc.availableCash`（已含在途），
+   *   与「可买资金」口径一致（实测 `api.hoor8.cn`：`availableCash = 127163.68`
+   *   = 余额 126043.29 + 在途 1120.39 ✅）。
+   *
+   * ## 真实交收制度（用户 2026-11-25 确认）
+   *
+   * - A股：卖出资金**当天可继续买票**，T+1 限制的是**提现**（收盘清算、次日交收）
+   * - 港股：卖出资金**当天可继续买票**，T+2 限制的是**提现**
+   * - 美股：卖出资金**当天可继续买票**，T+1 限制的是**提现**
+   *
+   * ⇒ 三个市场的**买入**都不该被在途资金卡住（同花顺/富途/盈透皆如此）。
+   * ⇒ **可取资金**（提现）用后端 `withdrawable`（= 余额，**不含在途**）。
    */
   const available = useMemo(() => {
-    if (calcLoaded && calc && Number.isFinite(calc.availableCash)) {
-      return calc.availableCash;
-    }
-    return WALLET[mk === 'CN' ? 'CNY' : mk === 'HK' ? 'HKD' : 'USD'];
-  }, [calc, calcLoaded, mk]);
+    const base =
+      calcLoaded && calc && Number.isFinite(calc.availableCash)
+        ? calc.availableCash
+        : WALLET[mk === 'CN' ? 'CNY' : mk === 'HK' ? 'HKD' : 'USD'];
+    /** ⚠️ 后端 `available` 已含在途 ⇒ 这里**不要**再加 `pendingSettle` */
+    return walletBuyable(mk === 'CN' ? 'CNY' : mk === 'HK' ? 'HKD' : 'USD', base);
+    /**
+     * ⚠️ **必须依赖 `fundsVersion`** —— `WALLET` / `WALLET_PENDING_SETTLE`
+     *   都是**可变对象**（后端数据到达时原地改写），不是新的引用。
+     *   ⇒ 不依赖版本号 ⇒ 后端钱包到达后 memo 不重算 ⇒ 可买资金还是旧值。
+     */
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [calc, calcLoaded, mk, fundsVersion]);
 
-  /** 最大可买入（股）—— 后端优先 */
+  /**
+   * ⭐⭐ **2026-11-25** —— 在途资金（显示用）—— 让用户知道「多出来的可用资金从哪来」。
+   *
+   * ⚠️ 依赖 `fundsVersion`（`WALLET_PENDING_SETTLE` 是可变对象，原地改写）。
+   */
+  const pendingSettle = useMemo(
+    () => walletPendingSettle(mk === 'CN' ? 'CNY' : mk === 'HK' ? 'HKD' : 'USD'),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [mk, fundsVersion],
+  );
+  /** 在途资金的交收时间（提现时点） */
+  const settleAt = useMemo(
+    () => WALLET_SETTLE_AT[mk === 'CN' ? 'CNY' : mk === 'HK' ? 'HKD' : 'USD'] ?? 0,
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [mk, fundsVersion],
+  );
+
+  /**
+   * 最大可买入（股）—— **后端优先**。
+   *
+   * ⚠️ **2026-11-26** —— 后端 `maxBuyQty` 现在**已按含在途的 `availableCash` 算**
+   *   （实测 `api.hoor8.cn`：`availableCash=127163.68` ⇒ `maxBuyQty=2900`），
+   *   ⇒ **不再需要前端本地推算**（2026-11-25 的本地推算已回退）。
+   *
+   * ⇒ 后端优先；后端没给（`calc` 未加载）时才按可买资金本地推算。
+   */
   const maxBuyQty = useMemo(() => {
     if (calcLoaded && calc) return Math.max(0, calc.maxBuyQty ?? 0);
     if (!(tradePrice > 0)) return 0;
@@ -983,6 +1046,28 @@ export function TradeScreen() {
                     </Text>
                   </View>
                   {/**
+                   * ⚠️ **2026-11-25** —— 买入时提示 **在途资金**。
+                   *
+                   * ## 为什么
+                   *
+                   * 「可买资金」= `available + 在途`（卖出资金当天可继续买票），
+                   *   而「可取资金」（提现）**不含**在途。
+                   *
+                   * ⇒ 用户看到「可用 30,000」时，若不知道其中有多少是当天刚卖出、
+                   *   交收后才能提现的钱，会误以为能全额提现 ⇒ 提现被拒 ⇒ 困惑。
+                   *
+                   * ⇒ 这里明确标出在途金额 + 交收时间。
+                   */}
+                  {side === 'buy' && pendingSettle > 0 && (
+                    <View style={s.kvr}>
+                      <Text style={{ color: '#98A1B2', fontSize: 12.5 * fontScale }}>在途交收</Text>
+                      <Text style={{ color: colors.t1, fontSize: 12.5 * fontScale, textAlign: 'right' }}>
+                        {fmtMoney(pendingSettle)} {ccy}
+                        {settleAt ? ` · ${new Date(settleAt).toLocaleDateString('zh-CN')} 可提现` : ''}
+                      </Text>
+                    </View>
+                  )}
+                  {/**
                    * ⚠️ **2026-11-19** —— 卖出时提示 **T+1 锁定**。
                    *
                    * 快捷仓位改成「按持仓算」后，页面上显示 1000 股，
@@ -1007,7 +1092,26 @@ export function TradeScreen() {
                 </View>
 
                 {/* .ob.num.ts-ob */}
-                {book.length > 0 && (
+                {/**
+                 * ⚠️ **2026-11-25 修复崩溃** —— 必须等 `q`（行情）就绪再渲染盘口。
+                 *
+                 * ## 现象
+                 * 直接用深链 `?route=Trade&code=600036` 打开交易页 ⇒ **整页崩溃**：
+                 * ```
+                 * 页面加载失败 | Cannot read properties of undefined (reading 'd')
+                 * ```
+                 *
+                 * ## 根因
+                 * 盘口区用 `q!.d` 取小数位数，而 `q = findQuote(code)` 在
+                 * **行情到达前是 `undefined`**（后端行情是异步补拉的，
+                 * 见上面 `useEffect` 里 `api.market.fetchQuotes(undefined, [code])`）。
+                 * ⇒ 首帧 `book.length > 0` 已成立、但 `q` 还是 `undefined`
+                 * ⇒ `q!.d` 直接抛 `TypeError` ⇒ 整个 ErrorBoundary 接管。
+                 *
+                 * ## 修复
+                 * 盘口整体加 `q` 守卫 ⇒ 行情未到就不渲染盘口（不崩）。
+                 */}
+                {book.length > 0 && q && (
                   <View
                     style={[
                       s.tsOb,

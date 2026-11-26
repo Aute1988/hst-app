@@ -16,7 +16,7 @@ import {
   setRemoteQuoteFetcher,
   startRemotePolling,
   stopRemotePolling,
-  setLivePrices,
+  setLiveQuotes,
 } from './hooks/useLiveQuotes';
 import * as api from './api';
 import { fetchQuotesShared } from './api/quoteCache';
@@ -26,6 +26,7 @@ import { emitUserMessage } from './api/userMessageBus';
 import { emitOrderChanged } from './api/orderEventBus';
 import {
   getBackendStockCodes,
+  getBackendIndexCodes,
   subscribeUniverse,
   getUniverseVersion,
 } from './data/backendUniverse';
@@ -101,14 +102,29 @@ function SocketGate({ children }: { children: React.ReactNode }) {
       }
 
       /* 行情推送 ⇒ 写入价格表 */
-      const map = pushParser.parsePushPrices(m);
-      if (map) setLivePrices(map);
+      /**
+       * ⭐⭐ **2026-11-26** —— 改用 `parsePushQuotes()`。
+       *
+       * ## 为什么
+       *
+       * 旧解析器取 `data.data.k.p` ⇒ 后端真实结构是
+       * `data.data.k.data.price` ⇒ **取到 `undefined`**
+       * ⇒ **一条都写不进价格表** ⇒ 推送「通了但价格不动」。
+       *
+       * ## 为什么要带 `prev`
+       *
+       * 推送里的 `pre_close`（昨收）**是准的**（实测与真实昨收一致），
+       * 而 `/market/quotes` 的 `prev` 对 CN/HK 不可信 ⇒
+       * 有了它 `calcChange()` 能走「昨收可信」分支自算**最准的涨跌幅**。
+       */
+      const map = pushParser.parsePushQuotes(m);
+      if (map) setLiveQuotes(map);
     });
 
     /** 连接建立 ⇒ 注册标的推送 */
     const offStatus = api.socket.onSocketStatus((status) => {
       if (status !== 'open' || !alive) return;
-      const codes = getBackendStockCodes();
+      const codes = pushCodes();
       if (!codes.length) return;
       void api.socket.subscribeQuotePush(codes).catch(() => {});
     });
@@ -149,12 +165,34 @@ function SocketGate({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     if (isAuditMode()) return;
     if (!logged) return;
-    const codes = getBackendStockCodes();
+    const codes = pushCodes();
     if (!codes.length) return;
     void api.socket.subscribeQuotePush(codes).catch(() => {});
   }, [universeVersion, logged]);
 
   return <>{children}</>;
+}
+
+/**
+ * ⭐⭐ **2026-11-26** —— 要订阅推送的代码集合（**个股 + 指数**）。
+ *
+ * ## 为什么必须包含指数
+ *
+ * 原来只订阅 `getBackendStockCodes()`（**不含指数**）⇒
+ * 指数（`sh000001` / `sh000300` / `rt_hkHSI` …）**收不到推送**
+ * ⇒ 指数卡 / 跑马灯的涨跌幅只能靠 HTTP 轮询
+ * ⇒ 而后端 `/market/indices` 有 **~30 秒缓存** ⇒ 「指数不刷新」。
+ *
+ * ⇒ 现在把 `getBackendIndexCodes()` 一并订阅。
+ *
+ * ⚠️ **指数代码在订阅前会转成后端格式** ——
+ *    `subscribeQuotePush()` 内部走 `toBack()`：
+ *    `HS300 → sh000300` / `SH → sh000001` / `HSI → rt_hkHSI`。
+ */
+function pushCodes(): string[] {
+  const stocks = getBackendStockCodes();
+  const indices = getBackendIndexCodes();
+  return [...new Set([...stocks, ...indices])];
 }
 
 /**
@@ -166,7 +204,7 @@ function SocketGate({ children }: { children: React.ReactNode }) {
  * 用户看到的跳动是**随机数**，不是后端数据。
  *
  * ⇒ 现在由本组件把 `safeQuotes`（`GET /market/quotes`）注入进去，
- *    每 15 秒拉一次真实行情写入价格表；一旦拿到真实价，
+ *    每 5 秒拉一次真实行情写入价格表；一旦拿到真实价，
  *    本地随机跳动**自动停用**（见 `useLiveQuotes.ts`）。
  *
  * ⭐ **2026-11-16** —— 轮询现在**三个市场并发**（原先只拉 CN ⇒ 港美股永不刷新），
@@ -179,13 +217,26 @@ function SocketGate({ children }: { children: React.ReactNode }) {
  *    改动前这一层、`BackendUniverseGate`、`MarketScreen` 各拉一遍，
  *    首屏并发 **5~6 个** 79KB 慢请求 ⇒ HTTP/1.1 单连接排队
  *    ⇒ 实测 `domContentLoaded` **9722ms**。
- *    现在飞行中的请求被复用 + 12s 短缓存 ⇒ 首屏只发 **1 次**。
+ *    现在飞行中的请求被复用 + 短缓存 ⇒ 首屏只发 **1 次**。
  *
  * 2. **轮询间隔 4s → 15s**（`REMOTE_POLL_MS`）。
- *    ⚠️ 后端 `/market/quotes` 实测要 **3.7 ~ 28.8 秒**才返回，
- *    4 秒轮询 = 每 4 秒往服务器压 3 个必然超时的请求 ⇒
- *    只会**加剧**排队，且大部分轮次拿到的都是 15s 超时后的空数组。
- *    15 秒与后端实际响应耗时匹配，也与缓存 TTL 对齐。
+ *    ⚠️ 当时后端 `/market/quotes` 实测要 **3.7 ~ 28.8 秒**才返回。
+ *
+ * ⭐⭐⭐ **2026-11-26 —— 轮询间隔 15s → 5s**（用户反馈「行情不刷新」）。
+ *
+ * | 请求 | 2026-11-19 实测 | 2026-11-26 实测 |
+ * |---|---|---|
+ * | `/market/quotes`（全量 300 条） | 3.7 ~ 28.8 秒 | **174 ~ 280ms** |
+ * | `/market/quotes?market=CN` | 慢 | **172 ~ 415ms** |
+ * | `/market/quotes?codes=<12 指数>` | 91 ~ 133ms | **94 ~ 133ms** |
+ * | **3 市场并发** | 排队严重 | **396 ~ 642ms** |
+ *
+ * ⇒ **后端已优化**，15 秒的前提（防止请求堆叠）不再成立
+ * ⇒ 改回 5 秒 ⇒ 用户能看到「几秒一次」的价格跳动
+ * ⇒ 同时把 `quoteCache` 的 TTL 从 12s 降到 3s（否则一半轮次命中缓存）
+ *
+ * ⚠️ **指数另有一套轮询**（`useRemoteIndices`，5 秒）——
+ *    指数走 `/market/indices`，**不在** `/market/quotes` 的返回里。
  */
 function LiveQuotesGate({ children }: { children: React.ReactNode }) {
   useEffect(() => {

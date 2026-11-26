@@ -674,8 +674,19 @@ export interface ApiWallet {
     available: number;
     frozen: number;
     /**
-     * ⭐ **v2.8** —— T+1 在途资金：已卖出但**尚未交收**，
-     *   既不在 `available` 也不在 `frozen`，只在台账里。
+     * ⭐⭐⭐ **2026-11-26** —— 后端**权威可取资金**（= 余额，**不含在途**）。
+     *
+     * 后端口径（用户 2026-11-26 定义，实测 `api.hoor8.cn` CNY）：
+     * ```
+     * total        = 在途 + 可取 + 冻结
+     * available    = 余额 + 在途      ← 买入用
+     * withdrawable = 余额             ← 提现用
+     * ```
+     */
+    withdrawable?: number;
+    /**
+     * ⭐ **v2.8** —— T+1 在途资金：已卖出但**尚未交收**。
+     *   ⚠️ 已计入 `available`（可买），但**不含**在 `withdrawable`（可取）。
      */
     pendingSettle?: number;
     /** ⭐ **v2.8** —— 在途资金的交收时间（毫秒时间戳，`null` = 无在途） */

@@ -91,30 +91,6 @@ const LABEL_TO_MKT: Record<string, MarketKey> = {
 const MK_NAME: Record<MarketKey, string> = { CN: 'A股', HK: '港股', US: '美股' };
 
 /**
- * ⭐⭐ **2026-11-19 P0 性能** —— **指数行情代码**（跑马灯 + 指数卡用）。
- *
- * ⚠️ 这些是**前端纯代码**，`toBack()` 会转成后端格式
- *    （`sh000001` / `rt_hkHSI` / `gb_$ixic` …）。
- *
- * ⚠️ 只拉这 11 个（实测 `?codes=` **133ms**），
- *    而不是拉全部市场的 600 条个股（实测 **4 ~ 28 秒**）。
- */
-const INDEX_QUOTE_CODES = [
-  'SH',
-  'SZ',
-  'CYB',
-  'KC50',
-  'HS300',
-  'HSI',
-  'HSTECH',
-  'HSCEI',
-  'HSIF',
-  'DJI',
-  'IXIC',
-  'SPX',
-];
-
-/**
  * 港股 IPO 信息卡统计 —— 原型 `20261102.html` `renderMarket()` 港股分支：
  *   `<div class="kv"><div>可申购<b class="num">0</b></div><div>公布中签<b class="num">2</b></div>`
  *   `<div>可暗盘<b class="num">0</b></div><div>今日上市<b class="num">0</b></div></div>`
@@ -226,9 +202,32 @@ export function MarketScreen() {
    * ⚠️ 注意这里**不传 market** —— 指数横跨三个市场，
    *   后端 `?market=CN&codes=<含HK/US指数>` 会被市场过滤掉一部分
    *   （实测 `/market/quotes?market=CN` 只返回 CN 的 200 条）。
-   *   ⇒ 指数统一用 `market=undefined` + `codes` 一次拉全（实测 134ms）。
+   *
+   * ⭐⭐⭐ **2026-11-26** —— **指数改由 `useRemoteIndices()` 单独负责**
+   *    （5 秒轮询 `/market/indices`），这里**不再重复拉指数**。
+   *    原因：两个来源写同一张表 ⇒ 快照时点不同 ⇒ 指数数值来回跳。
    */
-  const { refresh: refreshQuotes } = useRemoteMarket(undefined, INDEX_QUOTE_CODES);
+  /**
+   * ⚠️ **2026-11-26 移除指数的第二个数据源** —— 指数只由
+   *    `useRemoteIndices()`（5 秒轮询 `/market/indices`）提供。
+   *
+   * ## 为什么删掉
+   *
+   * 原来这里用 `useRemoteMarket(undefined, INDEX_QUOTE_CODES)` 单独拉一份指数，
+   * 加上 `useRemoteIndices()` ⇒ **两个来源写同一张行情表**。
+   *
+   * ⚠️ 实测（浏览器 performance API）两个来源的**快照时点不同**
+   *    （`/market/indices` 与 `/market/quotes?codes=` 分别在轮询周期的
+   *    0ms 和 5ms 发起，返回的后端快照也就可能不同）⇒
+   *    页面上的指数会在**两个值之间来回跳**（实测「深证成指」在
+   *    10042.12 与 10043.50 之间反复切换）。
+   *
+   * ⇒ 指数**只保留一个来源**（`/market/indices`，权威且更轻：1.3 KB）。
+   *
+   * ⚠️ 下面的 `refreshQuotes` 仍保留 —— 它负责**下拉刷新**时强制刷新
+   *    全量行情（个股），与指数不冲突（指数有自己的轮询）。
+   */
+  const { refresh: refreshQuotes } = useRemoteMarket(undefined, undefined);
 
   /**
    * 行情状态说明（对应原型 `mktStatus`）。
