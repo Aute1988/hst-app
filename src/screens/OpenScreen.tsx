@@ -1584,13 +1584,59 @@ export function OpenScreen() {
                 </Text>
               </View>
               {/**
-               * ⚠️ **2026-11-23 用户需求** —— 「费用明细」**只在费用明细页显示**。
+               * ⚠️ **2026-11-26 修复** —— 恢复「费用明细」**入口**（但**不显示费用金额**）。
                *
-               * 之前资产卡右下角有「费用明细 ›」入口 + 当日费用金额
-               * ⇒ 在**其它页面也能看到费用数字** ⇒ 用户要求隐藏。
+               * ## 背景
                *
-               * ⇒ 删掉整个入口（入口 + 金额），费用只在 `FeeDetailScreen` 里看。
+               * 2026-11-23（提交 `29e209d`）按「费用明细改成不在其他页面显示费用明细页面后才能看见」
+               * 删掉了整个入口（入口 + 金额）⇒ `FeeDetailScreen` 变成**无入口可达的死页面**
+               * （页面 / 路由都还在，但全 App 没有一处能跳过去）。
+               *
+               * ## 正确语义
+               *
+               * 用户原话的重点是「**不在其他页面显示费用明细**」——
+               * 即**不要在其他页面露出费用数字**，而不是**把入口也删掉**。
+               *
+               * ⇒ 现在：**保留入口**（可点击跳到费用明细页），
+               *    但**这里不显示任何费用金额**（金额只在 `FeeDetailScreen` 里看）。
+               *
+               * ## 视觉
+               *
+               * 原型 `20261102.html` L2301 第三个格子是
+               * `<small>费用明细</small>${money(feeToday(cur))} ›`
+               * —— 标签 + 金额 + 右箭头。
+               * ⇒ 这里用「标签 + 右箭头」两行（无金额），
+               *    金额那一行留空占位，避免整行高度塌陷。
                */}
+              <ScalePressable
+                onPress={() => navigation.navigate('FeeDetail', { currency: cur })}
+                scale={0.94}
+                duration={120}
+                style={[st.heroRow3Item, { alignItems: 'flex-end' }]}
+              >
+                <Text
+                  style={[
+                    st.heroRow3Label,
+                    {
+                      color: colors.heroIsLight ? colors.t3 : 'rgba(255,255,255,0.7)',
+                      fontSize: 11 * fontScale,
+                    },
+                  ]}
+                >
+                  费用明细
+                </Text>
+                <Text
+                  style={[
+                    st.heroRow3Value,
+                    {
+                      color: colors.heroIsLight ? colors.t1 : '#FFFFFF',
+                      fontSize: 13.5 * fontScale,
+                    },
+                  ]}
+                >
+                  ›
+                </Text>
+              </ScalePressable>
             </View>
 
             {/**

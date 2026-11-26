@@ -56,8 +56,13 @@ export type RootStackParamList = {
    * @param kind `deposit`（充值订单）/ `withdraw`（提现订单）/ `all`（资金记录，用户需求 2）
    */
   FundOrders: { kind: 'deposit' | 'withdraw' | 'all' } | undefined;
-  /** 费用明细 */
-  FeeDetail: undefined;
+  /**
+   * 费用明细
+   *
+   * ⚠️ **2026-11-26** —— 可带 `currency`，跳过去自动选中对应市场分段
+   *    （原型 `openFeat('费用明细','${cur}')` 就是传当前币种）。
+   */
+  FeeDetail: { currency?: 'CNY' | 'HKD' | 'USD' } | undefined;
 
   /* ---------------- 交易类 ---------------- */
   /** 交易大厅 */

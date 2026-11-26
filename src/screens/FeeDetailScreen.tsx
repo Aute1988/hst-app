@@ -16,8 +16,9 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { View, Text, ScrollView, StyleSheet, Animated } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { useNavigation } from '@react-navigation/native';
+import { useNavigation, useRoute } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
+import type { RouteProp } from '@react-navigation/native';
 import { useTheme } from '../theme/ThemeContext';
 import { cardShadowCss } from '../theme/shadows';
 import { NavBar } from '../components/ui';
@@ -67,10 +68,24 @@ interface Rec {
 
 export function FeeDetailScreen() {
   const navigation = useNavigation<Nav>();
+  const route = useRoute<RouteProp<RootStackParamList, 'FeeDetail'>>();
   const insets = useSafeAreaInsets();
   const { colors, fontScale } = useTheme();
 
-  const [cur, setCur] = useState<CurFilter>('HKD');
+  /**
+   * ⚠️ **2026-11-26** —— 入口传币种时，自动选中对应市场分段。
+   *
+   * 原型 `openFeat('费用明细','${cur}')`（`20261102.html` L2301）
+   * 会把资产卡当前币种带过去 ⇒ 直接定位到对应的 A股/港股/美股分段。
+   *
+   * ⚠️ 用 **lazy initializer**（而不是 `useEffect` + `setState`）——
+   *    `react-hooks/set-state-in-effect` 规则不允许在 effect 里同步 setState。
+   *    React Navigation 的 `params` 在挂载前就已就绪 ⇒ 首帧即可拿到。
+   */
+  const [cur, setCur] = useState<CurFilter>(() => {
+    const c = route.params?.currency;
+    return c === 'CNY' || c === 'HKD' || c === 'USD' ? c : 'HKD';
+  });
   const [side, setSide] = useState<SideFilter>('all');
   const [openId, setOpenId] = useState<string | null>(null);
 
