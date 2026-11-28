@@ -12,6 +12,7 @@ import {
   guessExch,
   toBack,
   toFront,
+  toFrontDisambiguated,
   rememberCode,
   isIndexCode,
 } from './codeAdapter';
@@ -25,6 +26,7 @@ import type {
   ApiDistribution,
   ApiFundFlow,
   ApiFundFlowRank,
+  ApiStockFundFlow,
   ApiIndex,
   ApiKlineResult,
   ApiOption,
@@ -156,7 +158,16 @@ function normalizeAmount(
 }
 
 function toQuote(q: ApiQuote): Quote {
-  const front = toFront(q.code);
+  /**
+   * ⭐⭐⭐ **2026-11-28 修复（P0）—— 「同码不同物」消歧**。
+   *
+   * ⚠️ 老后端的美股代码是**裸大写**（`SH` = 做空标普500 ETF），
+   *    而 A 股指数纯代码**也是 `SH`**（上证指数）
+   * ⇒ 同码 ⇒ 行情互相覆盖 ⇒ 上证指数卡显示 ETF。
+   *
+   * ⇒ 用**名称**消歧（见 `codeAdapter.ts` 的 `toFrontDisambiguated`）。
+   */
+  const front = toFrontDisambiguated(q.code, q.name);
   rememberCode(q.code, front);
   /**
    * ⚠️ **指数标记**（2026-11-12）。
@@ -885,6 +896,29 @@ export async function fetchFundFlowRanking(
     query: { market, type },
   });
   return data?.list ?? [];
+}
+
+/**
+ * ⭐⭐⭐ **个股资金流向**（2026-11-28）。
+ *
+ * ⚠️ `/market/fund-flow` **只有大盘口径**（无 `code` 参数）
+ * ⇒ 个股页要真正的「主力流入 / 散户流入 / 主力流出 / 散户流出」
+ * ⇒ 必须走这个**个股维度**的接口。
+ *
+ * @param code 前端纯代码（`600519` / `AAPL` / `00700`）
+ * @param days 天数（1 = 当日；5 = 近 5 日）
+ */
+export async function fetchStockFundFlow(
+  code: string,
+  days = 1,
+): Promise<ApiStockFundFlow | null> {
+  try {
+    return await mget<ApiStockFundFlow>('/market/fund-flow/stock', {
+      query: { code: toBack(code), days },
+    });
+  } catch {
+    return null;
+  }
 }
 
 /* ------------------------------------------------------------------ *

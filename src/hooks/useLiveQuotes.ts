@@ -27,6 +27,53 @@ import type { Quote } from '../types/market';
 /** 实时价格表（覆盖静态 QUOTES.p） */
 const prices: Record<string, number> = {};
 /**
+ * ⭐⭐⭐ **2026-11-28 修复（P0）—— **指数价格保护**（防「串台」）。
+ *
+ * ## 症状
+ * 上证指数卡片显示 **「做空标普 500 ETF - ProShares」**，价格
+ * 在 `3606.49`（上证指数）与 `34.01`（做空标普 ETF）之间**来回跳**。
+ *
+ * ## 根因
+ * 美股 ETF 的 ticker 就是 **`SH`**（ProShares Short S&P 500 ETF）
+ * ⇒ 后端代码 `gb_sh`（自建源）/ `usSH`（老后端）
+ * ⇒ **与 A 股指数代码 `SH`（上证指数）正面冲突**。
+ *
+ * `src/api/remoteCache.ts` 的 `applyRemoteQuotes()` 已有
+ * 「指数位 ⇒ 整条跳过」的兜底，**但那只管 `QUOTES`（静态表）**。
+ * ⇒ 本文件维护的 **`prices`（实时价格表）没有任何保护**！
+ * ⇒ 轮询 / 推送把 ETF 价格写进 `prices['SH']`
+ * ⇒ 而 `IndexCard` 用的 `useLiveQuote(code)` **读的就是 `prices`**
+ * ⇒ ⇒ **指数卡被 ETF 价顶掉**（且 `QUOTES` 与 `prices` 两个值不一致
+ *      ⇒ 数字在两个值之间来回跳）。
+ *
+ * ## 修法
+ * 在**写入实时价格表**的每个入口统一拦截：
+ * **目标代码当前是指数、而进来的行情不是指数 ⇒ 拒绝写入。**
+ *
+ * ⭐ 这样即使适配层（`codeAdapter.ts`）漏判，
+ *   指数行情也不会被个股 / ETF 顶掉。
+ */
+const indexProtectedCodes = new Set<string>();
+/**
+ * 标记某代码是**指数**（⇒ 其实时价格不接受「非指数行情」的覆盖）。
+ *
+ * 由 `src/api/remoteCache.ts` 在写入指数行情时调用。
+ */
+export function protectIndexCode(code: string): void {
+  if (code) indexProtectedCodes.add(code);
+}
+/**
+ * 某代码是否被标记为指数（且**当前行情不是指数**）。
+ *
+ * ⚠️ 这里查 `QUOTES[code]?.idx` ⇒ 只有**已经写入过指数行情**的代码
+ *    才会被保护 ⇒ 顺序无关（先到先得，后到的指数行情不会被拒）。
+ */
+function isIndexSlot(code: string): boolean {
+  if (indexProtectedCodes.has(code)) return true;
+  const q = QUOTES[code];
+  return !!q?.idx;
+}
+/**
  * ⭐⭐ **2026-11-26** —— **推送到达时刻**（每个代码）。
  *
  * ## 为什么需要
@@ -229,6 +276,16 @@ export async function refreshRemoteQuotes(): Promise<void> {
          * ⚠️ 窗口过期后自动由 HTTP 接管 ⇒ 推送断了也能刷新（兜底不失效）。
          */
         if (isPushAuthoritative(q.code)) continue;
+        /**
+         * ⭐⭐⭐ **2026-11-28（P0）—— 指数价格保护**。
+         *
+         * ⚠️ 这条路径**没有** `idx` 标记（`RemoteFetcher` 只回 `{ code, p }`）
+         * ⇒ 没法判断「进来的行情是不是指数」。
+         *
+         * ⇒ 保守做法：**目标代码已是指数位 ⇒ 本轮不写入**。
+         *   （指数行情由 `/market/indices` 单独灌入，不会走这条轮询路径。）
+         */
+        if (isIndexSlot(q.code)) continue;
         if (prices[q.code] === q.p) continue;
         prices[q.code] = q.p;
         changed = true;
@@ -303,6 +360,8 @@ function getVersion() {
  */
 export function setLivePrice(code: string, p: number): void {
   if (!code || !Number.isFinite(p)) return;
+  /** ⚠️ **2026-11-28（P0）—— 指数位不接受个股/ETF 的价格**（防「串台」） */
+  if (isIndexSlot(code)) return;
   if (prices[code] === p) return;
   prices[code] = p;
   /**
@@ -336,6 +395,8 @@ export function setLivePrices(map: Record<string, number>): void {
   let changed = false;
   for (const [code, p] of Object.entries(map)) {
     if (!code || !Number.isFinite(p)) continue;
+    /** ⚠️ **2026-11-28（P0）—— 指数位不接受个股/ETF 的价格**（防「串台」） */
+    if (isIndexSlot(code)) continue;
     if (prices[code] === p) continue;
     prices[code] = p;
     /**
@@ -459,6 +520,18 @@ export function setLiveQuotes(map: Record<string, { p: number; prev?: number; t?
       const ageMs = now - v.t * 1000;
       if (ageMs > PUSH_MAX_AGE_MS) continue;
     }
+    /**
+     * ⭐⭐⭐ **2026-11-28（P0）—— 指数位不接受个股/ETF 的推送**（防「串台」）。
+     *
+     * ⚠️ **这是「跳来跳去」最主要的来源**：
+     *   Socket 推送把 ETF（`usSH` / `gb_sh`）的价格写进 `prices['SH']`
+     *   ⇒ 而指数卡 `IndexCard` 用的 `useLiveQuote('SH')` **读的就是 `prices`**
+     *   ⇒ 上证指数卡显示 ETF 的名字 + ETF 的价格
+     *   ⇒ 推送（ETF 价）与 HTTP 快照（指数价）**交替到达** ⇒ 数字来回跳。
+     *
+     * ⇒ 指数位 ⇒ **拒绝**写入（指数行情由 `/market/indices` 提供）。
+     */
+    if (isIndexSlot(code)) continue;
     const q = QUOTES[code];
     /** 昨收变了也算「有变化」⇒ 触发重渲染（涨跌幅会变） */
     const prevChanged = v.prev !== undefined && !!q && q.prev !== v.prev;
@@ -590,7 +663,17 @@ export function useLiveQuote(code: string): LiveQuote {
    *   （见 `src/data/sectorStocks.ts`）。
    */
   const raw = findQuote(code);
-  const p = prices[code] ?? raw?.p ?? 0;
+  /**
+   * ⭐⭐⭐ **2026-11-28（P0）—— 指数**一律读静态表**，不读实时价格表。
+   *
+   * ⚠️ `prices`（实时价格表）是 **代码维度**的，而 A 股指数 `SH` 与
+   *    美股 ETF `SH`（做空标普500）**代码相同** ⇒ 一旦 ETF 的价格
+   *    进了 `prices['SH']`，指数卡就会显示 ETF 的点位。
+   *
+   * ⇒ 指数位（`raw?.idx`）⇒ 只用 `QUOTES` 里的值
+   *    （指数行情由 `/market/indices` 单独灌入，权威且不与个股冲突）。
+   */
+  const p = raw?.idx ? (raw.p ?? 0) : (prices[code] ?? raw?.p ?? 0);
   const prev = raw?.prev ?? p;
   /**
    * ⚠️ **2026-11-13** —— 涨跌幅用 `calcChange()`（**优先后端 `change` 涨跌额**）。
@@ -630,7 +713,9 @@ export function useLivePriceMap(codes: string[]): Record<string, number> {
   return useCallback(() => {
     const map: Record<string, number> = {};
     codes.forEach((c) => {
-      map[c] = prices[c] ?? QUOTES[c]?.p ?? 0;
+      /** ⚠️ **2026-11-28（P0）—— 指数只读静态表**（防 ETF 同码串台） */
+      const q = QUOTES[c];
+      map[c] = q?.idx ? (q.p ?? 0) : (prices[c] ?? q?.p ?? 0);
     });
     return map;
     // eslint-disable-next-line react-hooks/exhaustive-deps

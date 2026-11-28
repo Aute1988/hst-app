@@ -1202,7 +1202,6 @@ async def us_symbols(limit: int = 50) -> list[str]:
 
 async def ticks_for_day(market: str, day: str) -> list[dict]:
     """取某市场某天的**1 分钟 K 线**（`md_kline` period='1m'）。
-
     ⚠️⚠️ **为什么用 1m K 线而不是 `md_tick`** ——
        `md_tick.ts` 是数据源的**成交时间**，在一次轮询周期内**不变**
        ⇒ 多次轮询撞同一个 (code, ts) ⇒ `ON CONFLICT` 覆盖成 1 行
@@ -1232,6 +1231,45 @@ async def ticks_for_day(market: str, day: str) -> list[dict]:
         return [dict(r) for r in rows]
     except Exception as e:  # noqa: BLE001
         log.warning("ticks_for_day failed: %s", e)
+        return []
+
+
+async def ticks_for_code_day(code: str, day: str) -> list[dict]:
+    """⭐ **取单只票某天的 1 分钟 K 线**（`md_kline` period='1m'）。
+
+    ## 为什么需要
+
+    用户要求（2026-11-28）：「主力流入，散户流入，主力流出，散户流出」。
+
+    ⇒ `/market/fund-flow` 只有**大盘**口径 ⇒ 个股页显示的是整个市场的分档
+    ⇒ 必须提供**个股维度**的分档数据。
+
+    ## 周末 / 节假日
+
+    ⚠️ 周末查不到任何 1m K 线 ⇒ 调用方需要**回退到最近的交易日**
+       （`/market/fund-flow` 已实现回退）。
+    """
+    conn = await _pg_conn()
+    try:
+        async with conn.cursor() as cur:
+            await cur.execute(
+                """
+                SELECT k.code, k.ts, k.o, k.h, k.l, k.c, k.v, k.a,
+                       s.name, s.market AS mkt
+                FROM md_kline k
+                LEFT JOIN md_symbol s ON s.code = k.code
+                WHERE k.period = '1m'
+                  AND k.code = %s
+                  AND k.ts >= (%s::date AT TIME ZONE 'Asia/Shanghai')
+                  AND k.ts <  ((%s::date + INTERVAL '1 day') AT TIME ZONE 'Asia/Shanghai')
+                ORDER BY k.ts
+                """,
+                (code, day, day),
+            )
+            rows = await cur.fetchall()
+        return [dict(r) for r in rows]
+    except Exception as e:  # noqa: BLE001
+        log.warning("ticks_for_code_day failed: %s", e)
         return []
 
 

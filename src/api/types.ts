@@ -586,6 +586,43 @@ export interface ApiFundFlowRank {
   main: number;
 }
 
+/**
+ * ⭐⭐⭐ **个股资金流向**（2026-11-28 用户需求：「主力流入，散户流入，
+ *            主力流出，散户流出」）。
+ *
+ * 后端 `GET /market/fund-flow/stock?code=xxx&days=N`。
+ *
+ * ⚠️ **金额单位统一是「亿」**（与 `cur` 一致）。
+ */
+export interface ApiStockFundFlow {
+  /** 后端代码（`sh600519`） */
+  code: string;
+  /** 单位（`亿元`） */
+  cur: string;
+  /** 数据日期（`YYYY-MM-DD`）—— 周末回退到最近交易日 */
+  date: string;
+  /** 主力流入（超大单 + 大单） */
+  mainIn: number;
+  /** 主力流出 */
+  mainOut: number;
+  /** 散户流入（中单 + 小单） */
+  retailIn: number;
+  /** 散户流出 */
+  retailOut: number;
+  /** 总流入 */
+  inflow: number;
+  /** 总流出 */
+  outflow: number;
+  /** 净额 */
+  net: number;
+  /** 4 档明细（`in` / `out` / `value`=净额，单位亿） */
+  distribution: { label: string; in: number; out: number; value: number }[];
+  /** 近 N 日主力净额（亿） */
+  trend: { date: string; net: number }[];
+  /** 采样根数（0 ⇒ 无数据） */
+  barsUsed: number;
+}
+
 export interface ApiBlockTrade {
   code: string;
   name: string;

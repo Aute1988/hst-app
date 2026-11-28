@@ -533,19 +533,43 @@ async def order_book(
 
     ⇒ 现在：Redis 没有 ⇒ **直接问腾讯要**（REST，限速很慢但有效）
     ⇒ 拿到后写 `md:d:{code}`（TTL 10s）⇒ 下一个请求直接命中。
+
+    ⚠️⚠️⚠️ **2026-11-28 修复（P0）—— 「只有买盘没有卖盘」**。
+
+    ## 症状
+    用户反馈「五档的数据，为何只有买盘没有卖盘？」
+    实测 `bj920298`（腾信精密）：`bids=5, asks=0`。
+
+    ## 根因
+    旧代码是 `if bids or asks: return ...` ⇒ **只要有一边有数据就立刻返回**。
+
+    而**腾讯的卖盘在部分标的（尤其北交所）本身就是空的**
+    （实测 `bj920298` 腾讯字段 19~28 全是 `0.00/0`）
+    ⇒ 合并逻辑一旦「先到先得」，就会出现「一边有、一边空」的半截盘口。
+
+    ## 修法
+    1. **只有买卖两边都齐** ⇒ 直接返回（最快路径不变）；
+    2. **任意一边为空** ⇒ **仍然走兜底**，并把兜底结果**按边合并**
+       （有的一边保留原值，空的一边用兜底补上）。
     """
     data = await writer.get_order_book(code)
     bids = data.get("bids") or []
     asks = data.get("asks") or []
-    if bids or asks:
+    # ⚠️ **两边都齐** ⇒ 直接返回（最快路径）
+    if bids and asks:
         return envelope({"bids": bids, "asks": asks})
 
-    # ⚠️ **腾讯兜底**
+    # ⚠️ **任意一边为空** ⇒ 走兜底（腾讯），并**按边合并**
     try:
         tx_map = await tx_enrich.enrich_quotes([code])
         txq = tx_map.get(code)
-        if txq and (txq.get("bids") or txq.get("asks")):
-            return envelope({"bids": txq.get("bids") or [], "asks": txq.get("asks") or []})
+        if txq:
+            tx_bids = txq.get("bids") or []
+            tx_asks = txq.get("asks") or []
+            merged_bids = bids or tx_bids
+            merged_asks = asks or tx_asks
+            if merged_bids or merged_asks:
+                return envelope({"bids": merged_bids, "asks": merged_asks})
     except Exception as e:  # noqa: BLE001
         logger.warning("tx depth fallback failed for %s: %s", code, e)
 
@@ -796,42 +820,76 @@ async def fund_flow(
         d = today - _dt.timedelta(days=i)
         ds = d.isoformat()
         bars = await writer.ticks_for_day(mkt, ds)
+        # ⚠️⚠️ **2026-11-28 修复** —— **周末 / 节假日回退**。
+        #
+        # 用户反馈：周六打开 App ⇒ `fund_flow` 全是 0 ⇒ 资金流向区块空白。
+        #
+        # 根因：`ticks_for_day(mkt, '2026-11-28')`（**周六**）
+        #       ⇒ CN / HK 当天**没有任何 1 分钟 K 线** ⇒ 全 0。
+        #
+        # ⇒ 现在：当天 0 根 ⇒ **向前回溯最多 7 个自然日**，
+        #    找最近一个「有分钟线的交易日」。
+        if not bars:
+            for back in range(1, 8):
+                probe = d - _dt.timedelta(days=back)
+                probe_bars = await writer.ticks_for_day(mkt, probe.isoformat())
+                if probe_bars:
+                    d = probe
+                    ds = probe.isoformat()
+                    bars = probe_bars
+                    break
         day_net = 0.0
-        # ⚠️ **基准 = 当日第一根 1m 的收盘价**
-        #   ⇒ 每根都跟「当日基准」比 ⇒ 得到「相对当日方向」的主力净额
-        base_by_code: dict[str, float] = {}
+        # ⚠️⚠️ **2026-11-28 修正** —— 改用 **CLV（收盘位置）** 拆主动买/卖。
+        #
+        # ## 原来错在哪
+        #
+        # 旧代码：`delta = c − 当日首根收盘价` ⇒ 方向判断**与当日整体走势绑定**
+        # （涨的股票所有 bar 都算「流入」，跌的股票所有 bar 都算「流出」）
+        # ⇒ 分档的「净额」完全失真。
+        #
+        # ## 现在（CLV）
+        #
+        # ```
+        # clv = (c − o) / (h − l)          ∈ [-1, 1]
+        # buy_share  = clamp(0.5 + clv / 2) ∈ [0, 1]
+        # sell_share = 1 − buy_share
+        # ```
+        #
+        # ⇒ **每根 bar 的流入 + 流出 ≡ 该 bar 的成交额**（守恒）。
+        #
+        # ⚠️ **分档阈值用「全市场分钟成交额分位数」**（与个股同一套逻辑），
+        #    避免绝对阈值在「1m 聚合值」上量级错位。
+        day_amounts: list[float] = []
+        day_rows: list[tuple[float, float, float, float, float]] = []
         for r in bars:
             code = r.get("code")
             c = float(r.get("c") or 0)
             amt = float(r.get("a") or 0)
             if not code or c <= 0 or amt <= 0:
                 continue
+            o = float(r.get("o") or 0) or c
+            h = float(r.get("h") or 0) or c
+            l = float(r.get("l") or 0) or c
             bars_used += 1
-            base = base_by_code.get(code)
-            if base is None:
-                base_by_code[code] = c
-                continue
-            delta = c - base
-            if delta == 0:
-                continue
-            signed = amt if delta > 0 else -amt
-            day_net += signed
-            # ⚠️ **单根金额分档**（1m 聚合值 ⇒ 阈值比「逐笔」高一个量级）
-            #   超大单 ≥ 5000万 / 大单 ≥ 1000万 / 中单 ≥ 200万 / 小单 < 200万
-            a = abs(amt)
-            if a >= 50_000_000:
-                k = "超大单"
-            elif a >= 10_000_000:
-                k = "大单"
-            elif a >= 2_000_000:
-                k = "中单"
-            else:
-                k = "小单"
-            dist[k] += signed / 1e8
-            if signed > 0:
-                total_in += amt
-            else:
-                total_out += amt
+            day_amounts.append(amt)
+            day_rows.append((c, amt, o, h, l))
+
+        thresholds = _tier_thresholds(day_amounts)
+        for c, amt, o, h, l in day_rows:
+            rng = h - l
+            clv = (c - o) / rng if rng > 0 else 0.0
+            if clv > 1:
+                clv = 1.0
+            elif clv < -1:
+                clv = -1.0
+            buy_share = 0.5 + clv / 2.0
+            in_amt = amt * buy_share
+            out_amt = amt - in_amt
+            k = _classify(amt, thresholds)
+            dist[k] += (in_amt - out_amt) / 1e8
+            total_in += in_amt
+            total_out += out_amt
+            day_net += in_amt - out_amt
         trend.append({"date": ds, "net": round(day_net / 1e8, 4)})
 
     trend.reverse()
@@ -854,6 +912,231 @@ async def fund_flow(
         "real": True,
         # ⚠️ **采样根数** —— 数据不足时前端能看出「这个数不可靠」
         #   （A股分钟线还没回填 ⇒ 只有 1 根/天 ⇒ bars_used 很小）
+        "barsUsed": bars_used,
+    })
+
+
+# --------------------------------------------------------------------------
+# ⭐⭐⭐ **个股资金流向**（2026-11-28）—— 用户要求「主力流入 / 散户流入 /
+#            主力流出 / 散户流出」
+# --------------------------------------------------------------------------
+
+# ⚠️ **分档方式（2026-11-28 修正）**
+#
+# ## 为什么不能用「绝对阈值」
+#
+# 原来的实现拿「单根 1 分钟 K 的成交额」和**逐笔**阈值比
+# （超大单 ≥ 500 万 / 大单 ≥ 100 万 …）⇒ **量级完全错位**：
+#
+# 实测贵州茅台 2026-11-27：
+# ```
+# 1m K 线 240 根，日成交额 58.5 亿 ⇒ 平均每根 1m 成交额 ≈ 2440 万
+# ```
+# ⇒ **几乎每一根都 ≥ 500 万** ⇒ 全被算成「超大单」
+# ⇒ 主力流入 86.6 亿（**比当日总成交额还大**）⇒ 完全失真。
+#
+# ## 现在的做法（两步）
+#
+# ### ① 每根 1m K 拆成「主动买 / 主动卖」
+#
+# 用**收盘位置（CLV, Close Location Value）**：
+# ```
+# clv = (c − o) / (h − l)        ∈ [-1, 1]
+# buy_share  = clamp(0.5 + clv / 2, 0, 1)
+# sell_share = 1 − buy_share
+# ```
+# - 收在最高 ⇒ `clv = 1` ⇒ 全部算主动买；
+# - 收在最低 ⇒ `clv = −1` ⇒ 全部算主动卖；
+# - 平盘 ⇒ 各 50%。
+#
+# ⇒ **`inflow + outflow ≡ 当日成交额`**（守恒，不会虚增）。
+#
+# ### ② 按「当日分钟成交额的百分位」分 4 档
+#
+# ⚠️ 我们**没有逐笔数据**（`md_tick` 是快照，不是成交明细）
+# ⇒ 用**当日该股分钟成交额的分位数**代替「逐笔大小」：
+#
+# | 档 | 判据 | 理论占比 |
+# |---|---|---|
+# | 超大单 | `amount ≥ P90` | ~10% |
+# | 大单 | `P75 ≤ amount < P90` | ~15% |
+# | 中单 | `P40 ≤ amount < P75` | ~35% |
+# | 小单 | `amount < P40` | ~40% |
+#
+# ⇒ **主力 = 超大单 + 大单**；**散户 = 中单 + 小单**
+#   （与前端 `StockFundFlow.tsx` 的口径一致）。
+#
+# ⚠️ 分位数是**相对口径** ⇒ 天然适配不同流动性的股票
+#    （茅台 / 宁德 / 小盘股都用同一套规则）。
+_TIER_PERCENTILES = (
+    ("超大单", 0.90),
+    ("大单", 0.75),
+    ("中单", 0.40),
+)
+
+
+def _tier_thresholds(amounts: list[float]) -> list[tuple[str, float]]:
+    """按当日分钟成交额的分位数，算出 4 档的阈值（**降序**）。"""
+    if not amounts:
+        return []
+    s = sorted(amounts)
+
+    def pct(p: float) -> float:
+        if len(s) == 1:
+            return s[0]
+        idx = p * (len(s) - 1)
+        lo = int(idx)
+        hi = min(lo + 1, len(s) - 1)
+        frac = idx - lo
+        return s[lo] * (1 - frac) + s[hi] * frac
+
+    return [(label, pct(p)) for label, p in _TIER_PERCENTILES]
+
+
+def _classify(amount: float, thresholds: list[tuple[str, float]]) -> str:
+    """按阈值把一笔金额分到 4 档之一。"""
+    for label, thr in thresholds:
+        if amount >= thr:
+            return label
+    return "小单"
+
+
+@app.get("/market/fund-flow/stock")
+async def fund_flow_stock(
+    code: str = Query(..., description="Backend code, e.g. sh600519"),
+    days: int = Query(1, ge=1, le=60),
+):
+    """
+    ⭐⭐⭐ **个股资金流向**（2026-11-28 用户需求）。
+
+    ## 为什么要新接口
+
+    `/market/fund-flow` **只有大盘口径**（无 `code` 参数）
+    ⇒ 个股详情页显示的是**整个市场**的「主力流入 / 散户流入」⇒ 完全不对。
+
+    ⇒ 这里提供**真正的个股维度**分档。
+
+    ## 返回口径
+
+    | 字段 | 含义 |
+    |---|---|
+    | `mainIn` / `mainOut` | 主力流入 / 主力流出（超大单 + 大单） |
+    | `retailIn` / `retailOut` | 散户流入 / 散户流出（中单 + 小单） |
+    | `inflow` / `outflow` | 总流入 / 总流出（**之和 ≡ 区间成交额**） |
+    | `net` | 净额（= 总流入 − 总流出） |
+    | `distribution` | 4 档的 `in` / `out` / `value`(=净额) |
+
+    - 金额单位：**亿**（与 `cur` 一致）
+    - `trend[]` = 近 N 日**该股**主力净额（亿）
+
+    ## 算法
+
+    见文件内「⭐⭐⭐ 个股资金流向」处的详细说明：
+    ① 每根 1m K 用 **CLV** 拆成主动买 / 主动卖；
+    ② 按**当日分钟成交额分位数**分 4 档。
+
+    ⚠️ **周末 / 节假日** ⇒ 当天 0 根 ⇒ **向前回溯最多 7 天**找最近交易日。
+    """
+    import datetime as _dt
+
+    today = _dt.datetime.now(_dt.timezone.utc).date()
+    # 四档的「流入 / 流出」累计（单位：元）
+    tier_in: dict[str, float] = {k: 0.0 for k, _ in _TIER_PERCENTILES}
+    tier_out: dict[str, float] = {k: 0.0 for k, _ in _TIER_PERCENTILES}
+    tier_in["小单"] = 0.0
+    tier_out["小单"] = 0.0
+    trend: list[dict] = []
+    bars_used = 0
+    last_day = today.isoformat()
+
+    for i in range(days):
+        d = today - _dt.timedelta(days=i)
+        ds = d.isoformat()
+        bars = await writer.ticks_for_code_day(code, ds)
+        # ⚠️ **周末 / 节假日回退** —— 向前找最近的有分钟线的交易日
+        if not bars:
+            for back in range(1, 8):
+                probe = d - _dt.timedelta(days=back)
+                probe_bars = await writer.ticks_for_code_day(code, probe.isoformat())
+                if probe_bars:
+                    d = probe
+                    ds = probe.isoformat()
+                    bars = probe_bars
+                    break
+        if not bars:
+            continue
+        last_day = ds
+
+        # ---- ① 过滤有效 bar ----
+        usable: list[dict] = []
+        for r in bars:
+            c = float(r.get("c") or 0)
+            amt = float(r.get("a") or 0)
+            o = float(r.get("o") or 0)
+            h = float(r.get("h") or 0)
+            l = float(r.get("l") or 0)
+            if c <= 0 or amt <= 0:
+                continue
+            usable.append({"c": c, "a": amt, "o": o or c, "h": h or c, "l": l or c})
+        if not usable:
+            continue
+        bars_used += len(usable)
+
+        # ---- ② 分位数阈值（当日该股的分钟成交额分布）----
+        thresholds = _tier_thresholds([b["a"] for b in usable])
+
+        day_in = 0.0
+        day_out = 0.0
+        for b in usable:
+            rng = b["h"] - b["l"]
+            if rng > 0:
+                clv = (b["c"] - b["o"]) / rng
+            else:
+                clv = 0.0
+            if clv > 1:
+                clv = 1.0
+            elif clv < -1:
+                clv = -1.0
+            buy_share = 0.5 + clv / 2.0
+            k = _classify(b["a"], thresholds)
+            in_amt = b["a"] * buy_share
+            out_amt = b["a"] - in_amt
+            tier_in[k] += in_amt
+            tier_out[k] += out_amt
+            day_in += in_amt
+            day_out += out_amt
+        trend.append({"date": ds, "net": round((day_in - day_out) / 1e8, 4)})
+
+    trend.reverse()
+
+    main_in = tier_in["超大单"] + tier_in["大单"]
+    main_out = tier_out["超大单"] + tier_out["大单"]
+    retail_in = tier_in["中单"] + tier_in["小单"]
+    retail_out = tier_out["中单"] + tier_out["小单"]
+    total_in = main_in + retail_in
+    total_out = main_out + retail_out
+
+    return envelope({
+        "code": code,
+        "cur": "亿元",
+        "date": last_day,
+        "mainIn": round(main_in / 1e8, 4),
+        "mainOut": round(main_out / 1e8, 4),
+        "retailIn": round(retail_in / 1e8, 4),
+        "retailOut": round(retail_out / 1e8, 4),
+        "inflow": round(total_in / 1e8, 4),
+        "outflow": round(total_out / 1e8, 4),
+        "net": round((total_in - total_out) / 1e8, 4),
+        "distribution": [
+            {
+                "label": k,
+                "in": round(tier_in[k] / 1e8, 4),
+                "out": round(tier_out[k] / 1e8, 4),
+                "value": round((tier_in[k] - tier_out[k]) / 1e8, 4),
+            }
+            for k in ("超大单", "大单", "中单", "小单")
+        ],
+        "trend": trend,
         "barsUsed": bars_used,
     })
 

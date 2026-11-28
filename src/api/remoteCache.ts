@@ -58,6 +58,7 @@ import {
   isPushAuthoritative,
   getLivePrice,
   getLivePrev,
+  protectIndexCode,
 } from '../hooks/useLiveQuotes';
 import type { Quote } from '../types/market';
 import type { ApiWalletPnl } from './types';
@@ -300,6 +301,17 @@ export function applyRemoteQuotes(list: Quote[]): number {
        */
       continue;
     }
+    /**
+     * ⭐⭐⭐ **2026-11-28（P0）—— 登记「指数位」到实时价格表**。
+     *
+     * ⚠️ 上面那个 `continue` **只挡了 `QUOTES`（静态表）**，
+     *    挡不住 `prices`（实时价格表）——
+     *    而 `IndexCard` 用的 `useLiveQuote(code)` **读的就是 `prices`**！
+     *
+     * ⇒ 这里把指数代码登记进「受保护集合」
+     *    ⇒ `useLiveQuotes` 写 `prices` 时会拒绝非指数行情覆盖指数位。
+     */
+    if (q.idx) protectIndexCode(q.code);
     /**
      * ⭐⭐ **2026-11-28** —— **记录「快照截止时刻」**。
      *

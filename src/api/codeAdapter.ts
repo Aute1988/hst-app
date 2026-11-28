@@ -225,15 +225,72 @@ const back2front = new Map<string, string>(
 const front2back = new Map<string, string>(Object.entries(IDX_FRONT2BACK));
 
 /**
+ * ⭐⭐⭐ **2026-11-28 修复（P0）—— 「歧义代码」的映射**（**不能缓存！**）。
+ *
+ * ## 症状
+ * 上证指数卡显示 **「做空标普 500 ETF - ProShares」**，价格在
+ * `3606.49`（上证指数）与 `34.01`（ETF）之间**来回跳**。
+ *
+ * ## 根因
+ * 美股 ETF 的 ticker 就是 **`SH`**（ProShares Short S&P 500 ETF），
+ * 而 A 股指数纯代码**也是 `SH`**（上证指数）
+ * ⇒ **裸大写代码 `SH` 是「歧义代码」** —— 它在不同接口里指不同的东西：
+ *
+ * | 来源 | `SH` 指的是 |
+ * |---|---|
+ * | `GET /market/quotes?market=US`（老后端） | 做空标普 500 ETF |
+ * | `GET /market/indices` | 上证指数 |
+ *
+ * ⚠️⚠️ **BUG（本次修复的真凶）**：
+ *   `back2front` / `front2back` 是**模块级缓存**，
+ *   而 `toFront()` **先查缓存** ⇒
+ *   **只要 ETF 先到过一次**（`SH → us_sh` 被缓存），
+ *   之后**所有** `SH`（包括上证指数！）都会被解析成 `us_sh`
+ *   ⇒ 上证指数卡**永远**显示 ETF ⇒ 而且**每次冷启动的顺序不同 ⇒ 表现为「跳来跳去」**！
+ *
+ * ## 修法
+ * **歧义代码（裸大写 + 命中指数代码全集）** ⇒ **一律不进缓存**，
+ * 每次都交给 `toFrontDisambiguated()` **按名字**现场判定。
+ *
+ * ⚠️ 同时要**清掉**已经污染的缓存项（`back2front['SH']` / `front2back['us_sh']`）。
+ */
+const AMBIGUOUS_BACK_CODES = new Set<string>([
+  ...INDEX_FRONT_CODES,
+  ...(BACK_IDX_CODES as readonly string[]),
+]);
+
+/**
+ * 判断某个后端代码是不是「歧义代码」（裸大写且与指数代码同名）。
+ *
+ * - `SH` / `SZ` / `CYB` / `HSI` / `SPX` … ⇒ **是**（中港美都可能是 ETF ticker）
+ * - `sh000001` / `gb_sh` / `usSH` / `AAPL` ⇒ **不是**（本来就唯一）
+ */
+function isAmbiguousBackCode(backCode: string): boolean {
+  if (!backCode) return false;
+  /** 必须是「裸大写」形态（带前缀的一律唯一） */
+  if (!/^[A-Z][A-Z0-9.\-]{0,9}$/.test(backCode)) return false;
+  return AMBIGUOUS_BACK_CODES.has(backCode);
+}
+
+/**
  * 记录一次「后端代码 ↔ 前端代码」的对应关系。
  *
  * 后端对同一只票在不同接口可能返回不同格式（如 `sh600519` / `600519`），
  * 接入时累积映射，后续统一按首次见到的格式走。
+ *
+ * ⚠️ **歧义代码（`SH` 等）不写缓存**（见上方说明）——
+ *    否则 ETF 先到一次就会永久污染上证指数。
  */
 export function rememberCode(backCode: string, frontCode?: string): void {
   if (!backCode) return;
   const front = frontCode ?? guessFront(backCode);
   if (!front) return;
+  /** ⚠️ **歧义代码 ⇒ 不进缓存**（每次按名字现场判定） */
+  if (isAmbiguousBackCode(backCode)) {
+    back2front.delete(backCode);
+    if (front2back.get(front) === backCode) front2back.delete(front);
+    return;
+  }
   back2front.set(backCode, front);
   if (!front2back.has(front)) front2back.set(front, backCode);
 }
@@ -248,7 +305,6 @@ function guessFront(code: string): string | null {
   // 已在映射表
   const known = back2front.get(code);
   if (known) return known;
-
   /**
    * ⚠️ **美股个股**：后端返回 `gb_aapl` / `gb_nvda` / `gb_brk.a` …
    *    （2026-11-12 实测 `/market/quotes?market=US` 就是这个格式）。
@@ -297,7 +353,35 @@ function guessFront(code: string): string | null {
   // 美股：`usAAPL` / `AAPL` → `AAPL`
   const us = /^(?:us)?([A-Z][A-Z.\-]{0,9})$/i.exec(code);
   if (us && !code.includes('_') && !code.startsWith('hk') && !code.startsWith('rt_')) {
-    return us[1].toUpperCase();
+    const ticker = us[1].toUpperCase();
+    const hasUsPrefix = /^us[A-Z]/i.test(code);
+    /**
+     * 2026-11-28 fix (P0): US ETF overwriting CN index `SH`.
+     *
+     * Symptom: the SSE Index card shows "Short S&P 500 ETF - ProShares" and
+     * the price flips between 3606.49 (index) and 34.01 (ETF).
+     *
+     * Root cause: the US ETF ticker IS `SH` (ProShares Short S&P 500 ETF).
+     * Two backend code shapes collide with the A-share index code `SH`:
+     *   - `usSH`  -> old backend (api.hoor8.cn) Tencent-style code
+     *   - `SH`    -> old backend bare uppercase US code
+     *
+     * Fix (two cases):
+     *   1. has `us` prefix -> definitely US -> use unique code `us_sh`
+     *   2. bare uppercase -> CANNOT tell from the code alone
+     *      (`/market/indices` also returns bare `SH` for the SSE Index)
+     *      -> keep as-is, let `toFrontDisambiguated()` resolve it by NAME.
+     *
+     * WARNING: never rewrite a bare code to `us_sh` here, or the SSE Index
+     * returned by `/market/indices` would become `us_sh` -> blank index card.
+     */
+    if (
+      (INDEX_FRONT_CODES.has(ticker) || (BACK_IDX_CODES as readonly string[]).includes(ticker)) &&
+      hasUsPrefix
+    ) {
+      return `us_${ticker.toLowerCase()}`;
+    }
+    return ticker;
   }
   // 港股：`hk00700` → `00700`
   const hk = /^hk(\d{4,5})$/i.exec(code);
@@ -306,13 +390,107 @@ function guessFront(code: string): string | null {
   return null;
 }
 
+/* ------------------------------------------------------------------ *
+ * ⭐⭐⭐ **2026-11-28（P0）—— 「同码不同物」消歧**
+ * ------------------------------------------------------------------ */
+
+/**
+ * 指数名关键词（命中 ⇒ 认为是指数）。
+ *
+ * ⚠️ 覆盖中 / 港 / 美三个市场的指数中文名
+ *    （上证指数 / 深证成指 / 创业板指 / 沪深300 / 恒生指数 / 国企指数 /
+ *     恒生科技指数 / 道琼斯指数 / 纳斯达克指数 / 标普500指数 …）。
+ */
+const INDEX_NAME_RE = /指数|上证|深证|创业板|科创|沪深|恒生|国企|道琼斯|纳斯达克|标普/;
+
+/**
+ * 美股 ETF 名特征（命中 ⇒ 认为是**美股标的**，不是指数）。
+ *
+ * ⚠️ **做空标普500 ETF（ProShares）** 的名字就落在这一类。
+ */
+const US_ETF_NAME_RE = /ETF|ProShares|Direxion|InvTrac|Ladder/i;
+
+/**
+ * ⭐⭐⭐ **后端代码 → 前端纯代码（**带消歧**）**。
+ *
+ * ## 为什么需要
+ *
+ * 老后端（`api.hoor8.cn`）的美股代码是**裸大写**：
+ * `SH` = **做空标普 500 ETF - ProShares**，
+ * 而 A 股指数的纯代码**也是 `SH`**（上证指数）
+ * ⇒ **同一个字符串 `SH` 有两种完全不同的含义** ⇒ 行情互相覆盖
+ * ⇒ 上证指数卡显示 ETF 名 + ETF 价，且在两个值之间**来回跳**。
+ *
+ * ## 消歧规则
+ *
+ * 1. 代码**带前缀**（`gb_sh` / `sh000001` / `usSH`）⇒ 本来就唯一 ⇒ 直接用；
+ * 2. 代码**裸大写**且命中指数代码全集 ⇒ 看**名字**：
+ *    - 名字是**指数名**（`上证指数` …）⇒ 保留为指数代码；
+ *    - 名字是**美股 ETF 名**（`做空标普 500 ETF - ProShares` …）
+ *      ⇒ 换成唯一代码 **`us_sh`**（与 `usSH → us_sh` 一致）。
+ *
+ * @param backCode 后端代码
+ * @param name     后端返回的名称（**关键** —— 没有名字就无法消歧）
+ */
+export function toFrontDisambiguated(backCode: string, name?: string): string {
+  const n = (name ?? '').trim();
+  /**
+   * ⚠️⚠️⚠️ **2026-11-28（P0）—— 歧义代码走「独立分支」**。
+   *
+   * ## 为什么不能直接 `toFront(backCode)`
+   *
+   * `toFront()` 会查 `back2front` 缓存 ⇒ 若 ETF 先到过一次
+   * （`SH → us_sh` 被缓存）⇒ 之后**所有** `SH`（含上证指数）都变成 `us_sh`
+   * ⇒ 上证指数卡**永远**显示 ETF ⇒ 表现为「跳来跳去」。
+   *
+   * ⇒ 歧义代码**完全绕开缓存**，只按「代码 + 名字」现场判定。
+   */
+  if (isAmbiguousBackCode(backCode)) {
+    /** 名字证明它是 ETF ⇒ 用唯一代码 `us_sh` */
+    if (n && US_ETF_NAME_RE.test(n)) return `us_${backCode.toLowerCase()}`;
+    /** 名字证明它是指数（或没有名字）⇒ 保留指数代码 */
+    return backCode;
+  }
+  const front = toFront(backCode);
+  if (!n) return front;
+  /**
+   * ⚠️ 只有「裸大写代码」才可能是歧义代码。
+   * 带前缀的（`gb_sh` / `sh000001` / `usSH`）本身就是唯一的。
+   */
+  if (!/^[A-Z][A-Z0-9.\-]{0,9}$/.test(backCode)) return front;
+  /** 不是指数代码 ⇒ 没有歧义 */
+  if (!isIndexCode(front)) return front;
+  /**
+   * ⚠️⚠️⚠️ **顺序很重要**：先判 ETF，再判指数！
+   *
+   * ⚠️「做空标普 500 ETF - ProShares」这个名字里**同时含**
+   *    「标普」（⇒ 命中 `INDEX_NAME_RE`）和「ETF」（⇒ 命中 `US_ETF_NAME_RE`）
+   * ⇒ 若先判指数 ⇒ 会误判成指数 ⇒ **串台照旧**！
+   */
+  if (US_ETF_NAME_RE.test(n)) return `us_${front.toLowerCase()}`;
+  /** 名字证明它是指数 ⇒ 保留 */
+  if (INDEX_NAME_RE.test(n)) return front;
+  return front;
+}
+
 /**
  * 后端代码 → 前端纯代码。
  *
  * 未知格式**原样返回**（宁可显示原始码，也不要空白）。
+ *
+ * ⚠️⚠️ **2026-11-28（P0）—— 歧义代码（`SH` 等）不查缓存**。
+ *
+ * `SH` 在不同接口里可能指「上证指数」也可能指「做空标普 500 ETF」
+ * ⇒ 缓存一旦被 ETF 污染，指数就会**永久**被顶掉
+ * ⇒ 歧义代码**一律现场判定**（见 `toFrontDisambiguated`）。
  */
 export function toFront(backCode: string): string {
   if (!backCode) return backCode;
+  /** ⚠️ 歧义代码 ⇒ 跳过缓存，走「按名字消歧」的路径 */
+  if (isAmbiguousBackCode(backCode)) {
+    /** 名字未知时 ⇒ 默认按**指数**处理（`SH` ⇒ 上证指数） */
+    return guessFront(backCode) ?? backCode;
+  }
   const known = back2front.get(backCode);
   if (known) return known;
   const guess = guessFront(backCode);
@@ -400,6 +578,23 @@ function guessBack(frontCode: string, market?: MarketKey): string {
  */
 export function toBack(frontCode: string, market?: MarketKey): string {
   if (!frontCode) return frontCode;
+
+  /**
+   * ⚠️⚠️ **2026-11-28（P0）—— 指数代码优先查「指数映射表」**。
+   *
+   * `front2back` 缓存里可能有 `SH → SH`（老后端 ETF 形态）
+   * ⇒ 会让上证指数的 K 线请求打到 ETF 上 ⇒ **指数 K 线空白**。
+   *
+   * ⇒ 指数前端代码（`SH` / `SZ` / `HSI` / `SPX` …）**一律走 `IDX_FRONT2BACK`**
+   *    （`SH → sh000001`），**不查运行时缓存**。
+   */
+  if (isIndexCode(frontCode)) {
+    const idx = IDX_FRONT2BACK[frontCode];
+    if (idx) return idx;
+    /** `YM` → `hf_YM` 之类的「仅后向」映射 */
+    const only = IDX_BACK2FRONT_ONLY[frontCode];
+    if (only) return only;
+  }
 
   const known = front2back.get(frontCode);
   if (known) return known;

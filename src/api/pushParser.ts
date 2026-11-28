@@ -74,7 +74,37 @@
  *
  * ⇒ 现在：① 解析路径修正；② HTTP 轮询**保留**（兜底），两条通道并存。
  */
-import { toFront } from '../api/codeAdapter';
+import { toFrontDisambiguated } from '../api/codeAdapter';
+
+/**
+ * ⭐⭐⭐ **2026-11-28 修复（P0）—— 推送里的「同码不同物」消歧**。
+ *
+ * ## 症状
+ * 上证指数卡片显示 **「做空标普 500 ETF - ProShares」**，价格在
+ * `3606.49`（上证指数）与 `34.01`（ETF）之间来回跳。
+ *
+ * ## 根因
+ * 老后端（`api.hoor8.cn`）的美股代码是**裸大写**（`SH` = 做空标普500 ETF），
+ * 而 A 股指数的纯代码**也是 `SH`**（上证指数）
+ * ⇒ **同一个字符串 `SH` 在推送里有两种完全不同的含义**。
+ *
+ * ## 修法
+ * 推送里**带 `name`**（`k.data.name`）⇒ 用名字消歧
+ * （见 `codeAdapter.ts` 的 `toFrontDisambiguated`）。
+ *
+ * ⚠️ 这是**第二道防线** —— 第一道是 `useLiveQuotes.ts` 的
+ *    「指数位不接受个股/ETF 价格」保护。
+ */
+
+/**
+ * 推送代码 → 前端纯代码（**带消歧**）。
+ *
+ * @param backCode 后端推送里的代码
+ * @param name     推送里的名称（可能为空）
+ */
+function toFrontSafe(backCode: string, name?: string): string {
+  return toFrontDisambiguated(backCode, name);
+}
 
 /** 后端推送的原始消息（与 `src/api/socket.ts` 的 `SocketMessage` 同构） */
 export interface RawPushMessage {
@@ -115,6 +145,8 @@ interface KlineZfbItem {
    *   ⇒ **不能当价格用**（否则指数点位显示错误）。
    */
   change?: number;
+  /** ⚠️ **2026-11-28** —— 名称（用于「同码不同物」消歧） */
+  name?: string;
   /** 备用：有些推送把代码放在 cury.name */
   cury?: { name?: string; title?: string };
 }
@@ -137,6 +169,13 @@ interface GlobEventK {
     change_amount?: number;
     symbol?: string;
     code?: string;
+    /**
+     * ⭐⭐⭐ **2026-11-28** —— **名称**（用于「同码不同物」消歧）。
+     *
+     * ⚠️ 老后端的美股代码是**裸大写**（`SH` = 做空标普500 ETF），
+     *    而 A 股指数纯代码**也是 `SH`** ⇒ 靠 `name` 区分。
+     */
+    name?: string;
     /**
      * ⭐⭐ **2026-11-26** —— **数据时刻**（unix 秒）。
      *
@@ -191,7 +230,8 @@ export function parsePushQuotes(m: RawPushMessage): Record<string, PushQuote> | 
     if (!code || p == null) return null;
     const prev = pickPrev(kd?.pre_close, kd?.prev);
     const t = typeof kd?.t === 'number' && Number.isFinite(kd.t) ? kd.t : undefined;
-    return { [toFront(code)]: { p, prev, t } };
+    /** ⚠️ 用 `name` 消歧（防 ETF 与指数同码） */
+    return { [toFrontSafe(code, kd?.name)]: { p, prev, t } };
   }
 
   /* ---------- ② `klineZfb`（数组） ---------- */
@@ -213,18 +253,19 @@ export function parsePushQuotes(m: RawPushMessage): Record<string, PushQuote> | 
       if (!lk) continue;
       const p = pickPrice(lk.p, lk.c, lk.close);
       if (p == null) continue;
-      map[toFront(code)] = { p };
+      /** ⚠️ 用 `name` 消歧（防 ETF 与指数同码） */
+      map[toFrontSafe(code, raw?.cury?.name ?? raw?.name)] = { p };
     }
     return Object.keys(map).length ? map : null;
   }
 
   /* ---------- ③ 单条老格式（兜底） ---------- */
   const single = m.data as
-    | { code?: string; p?: number; price?: number; last?: number; c?: number }
+    | { code?: string; p?: number; price?: number; last?: number; c?: number; name?: string }
     | undefined;
   if (single?.code) {
     const p = pickPrice(single.p, single.price, single.last, single.c);
-    if (p != null) return { [toFront(single.code)]: { p } };
+    if (p != null) return { [toFrontSafe(single.code, single.name)]: { p } };
   }
 
   return null;

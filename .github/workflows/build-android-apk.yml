@@ -228,8 +228,7 @@ jobs:
           echo "=== JS bundle 新鲜度自检 ==="
           rm -rf /tmp/bundle-check && mkdir -p /tmp/bundle-check
           unzip -p "$APK" assets/index.android.bundle > /tmp/bundle-check/bundle.bin
-          COUNT=$(grep -c -o 'rt_hkHSCEI' /tmp/bundle-check/bundle.bin || true)
-          COUNT=${COUNT:-0}
+          COUNT=$(grep -o 'rt_hkHSCEI' /tmp/bundle-check/bundle.bin | wc -l | tr -d ' ')
           echo "   'rt_hkHSCEI' 在 bundle 中出现 $COUNT 次（期望 >= 2）"
           if [ "$COUNT" -lt 2 ]; then
             echo "❌ JS bundle 是旧代码（缓存命中）！" >&2
