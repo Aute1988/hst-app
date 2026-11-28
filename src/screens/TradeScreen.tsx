@@ -500,7 +500,46 @@ export function TradeScreen() {
       vol: a.volume,
       dir: 'ask' as const,
     }));
-    return bids.flatMap((b, i) => [b, asks[i]]);
+    /**
+     * ⚠️⚠️ **2026-11-29 修复（P0）—— 盘口合并会产出 `undefined` ⇒ 整页崩**。
+     *
+     * ## 症状
+     * 用户反馈：点「买入」⇒ 弹出「页面加载失败 · 该页面的数据格式异常，已为你拦截」。
+     *
+     * ## 根因
+     * 旧写法：
+     * ```ts
+     * return bids.flatMap((b, i) => [b, asks[i]]);
+     * ```
+     * ⇒ 当 **`asks` 比 `bids` 短**（单边盘口）时，`asks[i]` 是 `undefined`
+     * ⇒ 数组里混入 `undefined`
+     * ⇒ 渲染时 `b.label` / `b.price` 抛 `TypeError: Cannot read properties of undefined`
+     * ⇒ **整个 ErrorBoundary 接管**。
+     *
+     * ## 为什么现在一定会触发
+     * 后端 2026-11-28 的「五档只有买盘没有卖盘」修复**故意返回单边盘口**
+     * （腾讯兜底按边合并，空的一边就是空）
+     * ⇒ 后端 `bids=5 / asks=0` 是**正常返回**
+     * ⇒ 前端必须能扛住「两边长度不等」。
+     *
+     * ## 修法
+     * 1. **过滤掉 `undefined`**（`asks[i]` 可能不存在）；
+     * 2. **两边长度不等时按各自长度取**，不再假设 `asks[i]` 一定存在。
+     */
+    const merged: {
+      label: string;
+      price: number;
+      vol: number;
+      dir: 'bid' | 'ask';
+    }[] = [];
+    const n = Math.max(bids.length, asks.length);
+    for (let i = 0; i < n; i += 1) {
+      const b = bids[i];
+      const a = asks[i];
+      if (b) merged.push(b);
+      if (a) merged.push(a);
+    }
+    return merged;
   }, [bookBids, bookAsks]);
 
   /** 提交（原型 `tsSubmit`） */
@@ -1131,12 +1170,22 @@ export function TradeScreen() {
                      *    （10 格全部纵向排列，left 全为 32）。
                      * ⇒ 改为**显式两列**：`tsObRow` 内放两个 `tsObCol`（各 flex:1，
                      *    columnGap 14px），每列纵向排 5 格 —— 与原型 1fr 1fr 完全等价。
+                     *
+                     * ⚠️⚠️ **2026-11-29 修复（P0）—— 单边盘口不能按奇偶索引分列**。
+                     *
+                     * 旧写法 `book.filter((_, i) => i % 2 === col)` 假设
+                     * 「买1,卖1,买2,卖2…」**严格交替**。
+                     * ⇒ 一旦**单边**（后端 2026-11-28 修复后**故意**返回单边），
+                     *   过滤结果就会**整列错位**（买2 跑到卖盘列）。
+                     *
+                     * ⇒ 现在**按 `dir` 直接分列**：左列全买盘、右列全卖盘，
+                     *   单边时另一边留空（不崩、不错位）。
                      */}
                     <View style={s.tsObRow}>
-                      {[0, 1].map((col) => (
-                        <View key={col} style={s.tsObCol}>
+                      {(['bid', 'ask'] as const).map((dir) => (
+                        <View key={dir} style={s.tsObCol}>
                           {book
-                            .filter((_, i) => i % 2 === col)
+                            .filter((b) => b.dir === dir)
                             .map((b) => (
                               <FadePressable
                                 key={b.label}
@@ -1168,7 +1217,7 @@ export function TradeScreen() {
                                       { color: b.dir === 'bid' ? up : down, fontSize: 12.5 * fontScale },
                                     ]}
                                   >
-                                    {fx(b.price, q!.d)}
+                                    {fx(b.price, q.d)}
                                   </Text>
                                   <Text
                                     style={[
