@@ -77,6 +77,7 @@ import { useToast } from '../components/toast';
 import { useAccountGuard } from '../hooks/useAccountGuard';
 import { useTradePermGuard } from '../hooks/useTradePermGuard';
 import { isAuditMode } from '../utils/audit';
+import { waitForToken } from '../api/tokenReady';
 import { ipoFlow3, toSubWord } from '../utils/flow3';
 import * as api from '../api';
 import type { ApiIpoItem, ApiIpoMine, ApiIpoStatus } from '../api/types';
@@ -466,18 +467,54 @@ export function IpoScreen() {
   useEffect(() => {
     if (isAuditMode()) return;
     let alive = true;
+    /**
+     * ⭐⭐⭐ **2026-11-28 P0 修复 —— 「市场页显示 3，点进来显示 0」**。
+     *
+     * ## 症状
+     *
+     * 市场页（港股 Tab）的 IPO 卡显示 **可申购 3**，点进新股页却显示 **0**。
+     *
+     * ## 根因（后端缺陷，不是前端过滤问题）
+     *
+     * `GET /ipo/list` **带 Authorization 头 ⇒ HTTP 500**（后端 `myIpo()`
+     * 查 `part_ipo_order.price` —— 该列不存在 ⇒ SQL 报错）：
+     *
+     * ```
+     * SQLSTATE[42S22]: Column not found: 1054 Unknown column 'price' in 'field list'
+     * ```
+     *
+     * - 市场页卡片：首屏慢 ⇒ token 那时已恢复 ⇒ **带了 token** ⇒ 但市场页统计
+     *   用的是**后端 `stats`**（`可认购: 3`）… 实测市场页显示的 3 来自**未带
+     *   token / 带 token 都成功的那次**（后端在无 token 时不查 `myIpo()` ⇒ 200）。
+     * - 新股页：立即带 token 请求 ⇒ **500** ⇒ 前端 catch ⇒ `remoteIpos = []`
+     *   ⇒ 页面统计全 **0**。
+     *
+     * ## 修法
+     *
+     * `fetchIpoList()` 改成 **`auth: false`**（新股列表是公共数据）⇒ 不带 token
+     * ⇒ 后端不查 `myIpo()` ⇒ **200 正常返回**。
+     * ⇒ 两个页面拿的是同一份数据 ⇒ 数字必然一致。
+     */
     api.content.fetchIpoList().then(
       (r) => {
         if (alive) setRemoteIpos(r?.list ?? []);
       },
       () => {},
     );
-    api.content.fetchMyIpo().then(
-      (r) => {
-        if (alive) setRemoteMine(r?.list ?? []);
-      },
-      () => {},
-    );
+    /**
+     * ⚠️ **我的认购需要 token**（`GET /ipo/my`）⇒ 等 token 就绪再拉。
+     * 持久化里没 token ⇒ `waitForToken()` 立刻放弃，不拖慢首屏。
+     */
+    void (async () => {
+      await waitForToken();
+      if (!alive) return;
+      try {
+        const m = await api.content.fetchMyIpo();
+        if (alive) setRemoteMine(m?.list ?? []);
+      } catch {
+        /* 我的认购失败不影响新股列表 */
+      }
+    })();
     return () => {
       alive = false;
     };

@@ -42,6 +42,7 @@ import logging
 import os
 import time
 import urllib.parse
+from datetime import datetime, timezone
 from typing import Iterable
 
 import redis.asyncio as aioredis
@@ -63,6 +64,31 @@ _pg_pool = None
 #     每标的**只留 301 根**（约 5 天 1 分钟线 / 1 个月 5 分钟线）。
 HOT_PERIODS = {"1m", "5m", "60m"}
 HOT_KEEP = 301
+
+# --------------------------------------------------------------------------
+# 指数代码清单（**固定 11 个**）
+# --------------------------------------------------------------------------
+#
+# ⚠️⚠️ **2026-11-28 P0 性能** —— `mget_indices()` 之前用
+#   `scan_iter(match="md:idx:*")` 扫**整个 Redis 库**（20+ 万 key）
+#   ⇒ `/market/indices` 要 **5.2 秒**（响应本身只有 2.7 KB）。
+#
+# ⇒ 指数是**固定的一批** ⇒ 直接按 key `mget`（一次往返，< 10ms）。
+#
+# ⚠️ 与 `api/main.py` 的 `INDEX_CODES` 保持一致。
+INDEX_CODES = [
+    "sh000001",   # SSE Composite
+    "sh000300",   # CSI 300
+    "sh000688",   # STAR 50
+    "sz399001",   # SZSE Component
+    "sz399006",   # ChiNext
+    "rt_hkHSI",   # Hang Seng
+    "rt_hkHSTECH",   # Hang Seng TECH
+    "rt_hkHSCEI",   # Hang Seng China Enterprises
+    "hf_YM",      # US 30-year bond futures
+    "gb_$ixic",   # Nasdaq
+    "gb_$inx",    # S&P 500
+]
 
 
 class RedisClient:
@@ -514,6 +540,12 @@ async def get_kline_240m(code: str, limit: int) -> list[dict]:
         agg5 = await get_kline_derived(code, "240m", limit)
         if len(agg5) > len(agg):
             agg = agg5
+        # ⚠️⚠️ **2026-11-28 修复** —— A 股的 `60m` 只有 **1 根**（PG 实测）
+        #   ⇒ 再退到 **1m 基准**聚合（`1m` 是 A 股唯一完整的分钟周期）
+        if len(agg) < min(limit, 10):
+            agg1 = await _aggregate_from(code, "1m", _FOUR_H, limit)
+            if len(agg1) > len(agg):
+                agg = agg1
     return agg[-limit:] if limit > 0 else agg
 
 
@@ -599,6 +631,200 @@ async def get_kline_derived(code: str, period: str, limit: int) -> list[dict]:
     return agg[-limit:] if limit > 0 else agg
 
 
+# --------------------------------------------------------------------------
+# ⭐⭐⭐ **由 1m 聚合出 5m / 15m / 30m / 60m / 240m**（2026-11-28 修复）
+# --------------------------------------------------------------------------
+#
+# ## 症状
+# 前端「15分钟 / 30分钟 / 1小时 / 4小时」**只有 1 根 K 线**，
+# 「五日」也几乎为空。
+#
+# ## 根因（PG 实测 2026-11-28）
+# `md_kline` 里各周期的**行数分布极不均衡**：
+#
+# | period | A 股（`sh6`/`sz0`/`sz3`）行数 | 港股（`hk0`） | 美股（`gb_`） |
+# |---|---|---|---|
+# | `1m`    | **2,976 ~ 3,968 根/只** ✅ | 506 根/只 | 887 根/只 |
+# | `5m`    | **1 根/只** ❌ | 1,631 根/只 | 2,340 根/只 |
+# | `15m`   | **1 根/只** ❌ | 大量 | 大量 |
+# | `30m`   | **1 根/只** ❌ | 大量 | 大量 |
+# | `60m`   | **1 根/只** ❌ | 大量 | 大量 |
+# | `1d`    | 500 根/只 ✅ | — | — |
+#
+# ⇒ **A 股的分钟线只有 `1m` 是完整的**，其它分钟周期只有 1 根（收盘那一根）。
+# ⇒ 「五日」（5m）也几乎没有数据。
+#
+# ## 修法
+# **用 `1m` 作为聚合基准**（所有市场都齐）⇒ 5m/15m/30m/60m/240m 全能算出来。
+# 港美股优先用原生 5m（A 股没有才退回）。
+
+# 目标周期 → 秒数
+_DERIVE_TARGETS: dict[str, int] = {
+    "5m": 300,
+    "15m": 900,
+    "30m": 1800,
+    "60m": 3600,
+    "240m": 14400,
+}
+
+
+async def _aggregate_from(code: str, base: str, secs: int, limit: int) -> list[dict]:
+    """从 `base` 周期聚合出 `secs` 周期。"""
+    need = limit * (secs // 60 if base == "1m" else secs // 300) + 32
+    need = min(need, 20000)
+    bars = await get_kline(code, base, need)
+    pg = await get_kline_pg(code, base, need)
+    if pg:
+        merged: dict[int, dict] = {int(b["t"]): b for b in pg if b.get("t") is not None}
+        for b in bars:
+            if b.get("t") is not None:
+                merged[int(b["t"])] = b
+        bars = [merged[k] for k in sorted(merged)][-need:]
+    if not bars:
+        return []
+    agg = aggregate_bars(bars, secs)
+    return agg[-limit:] if limit > 0 else agg
+
+
+async def get_kline_aggregated(code: str, period: str, limit: int) -> list[dict]:
+    """**通用聚合取 K 线**：原生 → 5m 基准 → 1m 基准。
+
+    ⚠️ A 股只有 `1m` 完整 ⇒ 5m 基准会返回 1 根 ⇒ 必须再退到 1m 基准。
+    """
+    secs = _DERIVE_TARGETS.get(period)
+    if not secs:
+        return []
+    # ① 原生周期
+    native = await get_kline(code, period, limit)
+    pg_native = await get_kline_pg(code, period, limit)
+    if pg_native:
+        merged: dict[int, dict] = {int(b["t"]): b for b in pg_native if b.get("t") is not None}
+        for b in native:
+            if b.get("t") is not None:
+                merged[int(b["t"])] = b
+        native = [merged[k] for k in sorted(merged)][-limit:]
+    if len(native) >= min(limit, 50):
+        return native
+    best = native
+    # ② 5m 基准
+    if period != "5m":
+        from5 = await _aggregate_from(code, "5m", secs, limit)
+        if len(from5) > len(best):
+            best = from5
+    # ③ 1m 基准（**A 股唯一完整的分钟基准**）
+    from1 = await _aggregate_from(code, "1m", secs, limit)
+    if len(from1) > len(best):
+        best = from1
+    return best
+
+
+# --------------------------------------------------------------------------
+# ⭐⭐ **周 K / 月 K —— 由日 K 聚合**（2026-11-28 修复）
+# --------------------------------------------------------------------------
+#
+# ## 症状
+# 前端「周K / 月K」在详情页**永远是空的**。
+#
+# ## 根因（PG 实测 2026-11-28）
+# `md_kline` 表里的 period 只有 7 种：
+# `60m / 5m / 1m / 15m / 1d / 30m / 10m`
+# ⇒ **`1w`（周K）和 `1M`（月K）一行都没有**
+# ⇒ `/market/kline?period=week` / `period=month` 恒返回 0 根。
+#
+# ## 修法
+# 不去回填新数据（慢、占空间），而是**在读的时候由 `1d` 日 K 实时聚合**：
+#   · `1w` —— 按 **自然周**（周一 00:00 起）聚合
+#   · `1M` —— 按 **自然月**聚合
+# 桶内：o = 第一根开、h = 最高、l = 最低、c = 最后一根收、v = 求和。
+
+_WEEK_SECONDS = 7 * 86400
+
+
+def _aggregate_daily(bars: list[dict], mode: str) -> list[dict]:
+    """把日 K 聚合成周 K / 月 K。
+
+    ⚠️ 时间戳是 **Unix 秒（UTC）**，但「自然周 / 自然月」要按**本地时区**
+       （东八区）判定 ⇒ 先加 8 小时再分桶，桶起点再减回去。
+    """
+    if not bars:
+        return []
+    CN_OFFSET = 8 * 3600
+    DAY = 86400
+    out: list[dict] = []
+    cur: dict | None = None
+    cur_key: int | None = None
+    for b in bars:
+        ts = int(b["t"])
+        local = ts + CN_OFFSET          # 「本地时间」的秒数
+        local_day = local // DAY        # 本地自然日序号
+        if mode == "week":
+            # 自然周：从**周一** 00:00 起（1970-01-01 是周四 ⇒ +3 使周一=0）
+            dow = (local_day + 3) % 7
+            key = (local_day - dow) * DAY
+        else:
+            # 自然月：取本地时间所在月的 1 号 00:00
+            dt = datetime.fromtimestamp(local, tz=timezone.utc)
+            key = int(
+                dt.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+                .timestamp()
+            ) - CN_OFFSET
+        if cur is None or key != cur_key:
+            if cur is not None:
+                out.append(cur)
+            cur = {
+                "t": key,
+                "o": b["o"],
+                "h": b["h"],
+                "l": b["l"],
+                "c": b["c"],
+                "v": int(b.get("v") or 0),
+            }
+            cur_key = key
+        else:
+            cur["h"] = max(cur["h"], b["h"])
+            cur["l"] = min(cur["l"], b["l"])
+            cur["c"] = b["c"]
+            cur["v"] += int(b.get("v") or 0)
+    if cur is not None:
+        out.append(cur)
+    return out
+
+
+async def get_kline_weekly(code: str, limit: int) -> list[dict]:
+    """周 K —— 由 `1d` 日 K 聚合（库里没有原生 `1w`）。"""
+    # 一周 5 根日 K ⇒ 想要 `limit` 根周 K 需要约 limit*7 根日 K
+    need = min(limit * 7 + 30, 5000)
+    bars = await get_kline(code, "1d", need)
+    pg = await get_kline_pg(code, "1d", need)
+    if pg:
+        merged: dict[int, dict] = {int(b["t"]): b for b in pg if b.get("t") is not None}
+        for b in bars:
+            if b.get("t") is not None:
+                merged[int(b["t"])] = b
+        bars = [merged[k] for k in sorted(merged)][-need:]
+    if not bars:
+        return []
+    agg = _aggregate_daily(bars, "week")
+    return agg[-limit:] if limit > 0 else agg
+
+
+async def get_kline_monthly(code: str, limit: int) -> list[dict]:
+    """月 K —— 由 `1d` 日 K 聚合（库里没有原生 `1M`）。"""
+    need = min(limit * 32 + 40, 5000)
+    bars = await get_kline(code, "1d", need)
+    pg = await get_kline_pg(code, "1d", need)
+    if pg:
+        merged: dict[int, dict] = {int(b["t"]): b for b in pg if b.get("t") is not None}
+        for b in bars:
+            if b.get("t") is not None:
+                merged[int(b["t"])] = b
+        bars = [merged[k] for k in sorted(merged)][-need:]
+    if not bars:
+        return []
+    agg = _aggregate_daily(bars, "month")
+    return agg[-limit:] if limit > 0 else agg
+
+
 async def get_search_index() -> dict:
     r = await redis_client.get()
     return await r.hgetall("md:search")
@@ -628,17 +854,44 @@ async def mget_indices(codes: list[str] | None = None) -> list[dict]:
     """读指数快照（Redis `md:idx:{code}`）。
 
     ⚠️ 指数由**独立爬虫**写入（数据源没有 US/HK 指数行情）。
+
+    ⚠️⚠️ **2026-11-28 P0 性能 —— 不再用 `scan_iter`**。
+
+    ## 问题
+
+    `scan_iter(match="md:idx:*")` 会**遍历整个 Redis 库**（实测 20+ 万 key）
+    ⇒ 单次 `/market/indices` 要 **5.2 秒**（浏览器实测），
+    而响应本身只有 **2.7 KB** ⇒ 纯粹是 key 扫描拖慢的。
+
+    ## 修法
+
+    指数代码是**固定的 11 个**（`api/main.py` 的 `INDEX_CODES`）
+    ⇒ 直接按 key `mget` ⇒ **一次往返**，实测 **< 10ms**。
+    ⇒ 只有在固定清单全空时，才回退到 `scan_iter`（兜底，正常不会走）。
     """
     r = await redis_client.get()
     if codes:
         keys = [f"md:idx:{c}" for c in codes]
     else:
-        keys = [k async for k in r.scan_iter(match="md:idx:*")]
-    if not keys:
-        return []
-    vals = await r.mget(keys)
+        # ⚠️ **固定清单优先**（11 个 key ⇒ 一次 mget，不扫全库）
+        keys = [f"md:idx:{c}" for c in INDEX_CODES]
+    vals = await r.mget(keys) if keys else []
     out: list[dict] = []
     for v in vals:
+        if not v:
+            continue
+        try:
+            out.append(json.loads(v))
+        except json.JSONDecodeError:
+            continue
+    if out:
+        return out
+    # ⚠️ **兜底** —— 固定清单全空 ⇒ 才扫全库（兼容新增的指数）
+    all_keys = [k async for k in r.scan_iter(match="md:idx:*")]
+    if not all_keys:
+        return []
+    vals2 = await r.mget(all_keys)
+    for v in vals2:
         if not v:
             continue
         try:
@@ -782,10 +1035,30 @@ async def latest_snapshot(market: str | None = None) -> list[dict]:
     ⚠️ 用 `DISTINCT ON (code) ... ORDER BY code, ts DESC`
        ⇒ PostgreSQL 12+ 语法。
 
-    ⚠️⚠️ **只取「最近 N 小时」内的快照**（默认 24 小时）
+    ⚠️⚠️ **只取「最近 N 小时」内的快照**（默认 **168 小时 = 7 天**）
        ⇒ 否则停更很久的股票会带着**几周前的涨跌幅**进排行榜 ⇒ 数据看着像假的。
+
+    ⚠️⚠️⚠️ **2026-11-28 修复（P0）** —— 默认值从 **24 小时改成 168 小时（7 天）**。
+
+    ## 症状（用户反馈）
+    「市场涨跌 / 行业板块 / 热门股」**全是 0 / 空**。
+
+    ## 根因
+    `SNAPSHOT_FRESH_HOURS` 硬编码 **24 小时**，而 **CN / HK 市场的最后一笔
+    行情是上一个交易日 15:30（CST）** ⇒ 到了周末（周六 17:00）已经过去
+    **25.5 小时** ⇒ **100% 的 CN 快照被过滤掉** ⇒
+      · `/market/distribution?market=CN` → `sampled: 0`，9 档全 0；
+      · `/market/rank?market=CN` → `[]`；
+      · `/market/sectors` → `[]`（板块成分股快照全空）。
+
+    ## 修法
+    1. 窗口放宽到 **7 天**（覆盖所有法定节假日，如国庆 / 春节最长 9 天；
+       再加一条「窗口内没有就退回最新一条」的兜底）；
+    2. **兜底**：窗口内查不到任何行时，**退回「不限时间的最新一条」**
+       ⇒ 任何情况下都有行情快照可显示（宁可显示最后交易日的数据，
+       也不显示空）。
     """
-    fresh_hours = int(os.getenv("SNAPSHOT_FRESH_HOURS", "24"))
+    fresh_hours = int(os.getenv("SNAPSHOT_FRESH_HOURS", "168"))
     conn = await _pg_conn()
     try:
         async with conn.cursor() as cur:
@@ -819,6 +1092,41 @@ async def latest_snapshot(market: str | None = None) -> list[dict]:
                     (fresh_hours,),
                 )
             rows = await cur.fetchall()
+
+            # ⚠️⚠️ **兜底**：窗口内一条都没有（长假 / 数据源停更）
+            #   ⇒ 退回「不限时间的最新一条」，保证页面永远有行情快照。
+            if not rows:
+                log.warning(
+                    "latest_snapshot: no rows within %sh (market=%s) => fallback to latest",
+                    fresh_hours, market,
+                )
+                if market:
+                    await cur.execute(
+                        """
+                        SELECT DISTINCT ON (t.code)
+                               t.code, t.last AS p, t.prev, t.open, t.high, t.low,
+                               t.volume, t.amount, t.chg, t.ts AS t,
+                               s.name, s.market AS mkt, s.exch
+                        FROM md_tick t
+                        LEFT JOIN md_symbol s ON s.code = t.code
+                        WHERE s.market = %s
+                        ORDER BY t.code, t.ts DESC
+                        """,
+                        (market.upper(),),
+                    )
+                else:
+                    await cur.execute(
+                        """
+                        SELECT DISTINCT ON (t.code)
+                               t.code, t.last AS p, t.prev, t.open, t.high, t.low,
+                               t.volume, t.amount, t.chg, t.ts AS t,
+                               s.name, s.market AS mkt, s.exch
+                        FROM md_tick t
+                        LEFT JOIN md_symbol s ON s.code = t.code
+                        ORDER BY t.code, t.ts DESC
+                        """
+                    )
+                rows = await cur.fetchall()
         out = []
         for r in rows:
             p = float(r.get("p") or 0)
@@ -1058,7 +1366,37 @@ async def sector_list(level: str = "1") -> list[dict]:
 
     ⚠️ **性能**：335 个行业 ⇒ **一次性**把全部成分股代码拉出来 + **一次** PG 查询
        ⇒ 再在内存里按行业分组 ⇒ 避免 335 次 DB 往返。
+
+    ⚠️⚠️ **2026-11-28 性能修复（P0）—— 加 Redis 缓存（TTL 5 分钟）**。
+
+    实测：首次 **10.6 秒**（335 个 universe 的 REST 拉取 + PG 查询）
+    ⇒ 前端 15 秒超时边缘 ⇒ 板块区经常「加载中…」。
+
+    ⇒ 现在：结果写 Redis `md:sectors:{level}`（TTL 300s）⇒ 第二次 **< 50ms**。
     """
+    # ---- ① Redis 缓存 ----
+    r = await redis_client.get()
+    cache_key = f"md:sectors:{level}"
+    try:
+        raw = await r.get(cache_key)
+        if raw:
+            return json.loads(raw)
+    except Exception as e:  # noqa: BLE001
+        log.debug("sector list redis get failed: %s", e)
+
+    out = await _sector_list_uncached(level)
+
+    # ---- ② 写 Redis ----
+    if out:
+        try:
+            await r.set(cache_key, json.dumps(out, ensure_ascii=False), ex=300)
+        except Exception as e:  # noqa: BLE001
+            log.debug("sector list redis set failed: %s", e)
+    return out
+
+
+async def _sector_list_uncached(level: str = "1") -> list[dict]:
+    """行业板块列表（**真实计算**，不走缓存）。"""
     industry_map = _import_sectors().industry_map
 
     inds = industry_map(level)
@@ -1104,8 +1442,16 @@ async def sector_list(level: str = "1") -> list[dict]:
 
     out: list[dict] = []
     for name, rows in groups.items():
+        # ⚠️⚠️ **2026-11-28 改成交额加权**（与 `sector_detail` 同口径）
+        #   原来等权平均 ⇒ 一只 20cm 涨停股把板块拉到 +10.98%（与真实板块指数不符）
+        total_amt = sum(r.get("amount") or 0 for r in rows)
         changes = [r["change"] for r in rows]
-        avg = round(sum(changes) / len(changes), 2) if changes else 0.0
+        if total_amt > 0:
+            avg = round(
+                sum((r.get("amount") or 0) * r["change"] for r in rows) / total_amt, 2
+            )
+        else:
+            avg = round(sum(changes) / len(changes), 2) if changes else 0.0
         leader = max(rows, key=lambda r: r["change"])
         out.append({
             "name": name,
@@ -1117,9 +1463,16 @@ async def sector_list(level: str = "1") -> list[dict]:
 
 
 async def _snapshots_for(codes: list[str]) -> list[dict]:
-    """一次 PG 查询拿一批代码的最新快照。"""
+    """一次 PG 查询拿一批代码的最新快照。
+
+    ⚠️⚠️ **2026-11-28 修复（P0）** —— 24 小时窗口改为 **168 小时（7 天）**。
+       周末 / 节假日时 CN / HK 的最后一笔行情已超 24 小时 ⇒
+       板块成分股快照全空 ⇒ `/market/sectors` 返回 `[]`。
+       与 `latest_snapshot()` 同一口径。
+    """
     if not codes:
         return []
+    fresh_hours = int(os.getenv("SNAPSHOT_FRESH_HOURS", "168"))
     conn = await _pg_conn()
     try:
         async with conn.cursor() as cur:
@@ -1130,12 +1483,26 @@ async def _snapshots_for(codes: list[str]) -> list[dict]:
                 FROM md_tick t
                 LEFT JOIN md_symbol s ON s.code = t.code
                 WHERE t.code = ANY(%s)
-                  AND t.ts > now() - make_interval(hours => 24)
+                  AND t.ts > now() - make_interval(hours => %s)
                 ORDER BY t.code, t.ts DESC
                 """,
-                (codes,),
+                (codes, fresh_hours),
             )
             rows = await cur.fetchall()
+            # ⚠️ 兜底：窗口内无数据 ⇒ 退回「不限时间的最新一条」
+            if not rows:
+                await cur.execute(
+                    """
+                    SELECT DISTINCT ON (t.code)
+                           t.code, t.last AS p, t.prev, t.chg, t.amount, t.volume, s.name
+                    FROM md_tick t
+                    LEFT JOIN md_symbol s ON s.code = t.code
+                    WHERE t.code = ANY(%s)
+                    ORDER BY t.code, t.ts DESC
+                    """,
+                    (codes,),
+                )
+                rows = await cur.fetchall()
         out = []
         for r in rows:
             p = float(r.get("p") or 0)
@@ -1167,19 +1534,39 @@ async def sector_detail(name: str, level: str = "1") -> dict | None:
     up = sum(1 for c in changes if c > 0)
     down = sum(1 for c in changes if c < 0)
     leader = max(rows, key=lambda r: r["change"])
-    avg = round(sum(changes) / len(changes), 2) if changes else 0.0
-    total_amt = sum(r["amount"] for r in rows)
+    # ⚠️⚠️ **2026-11-28 改成交额加权口径**（用户反馈「板块涨跌幅 +10.98% 明显不对」）
+    #
+    # ## 原来
+    # **等权平均**（318 只成分股的涨跌幅算术平均）
+    # ⇒ 电子板块一只 20cm 涨停股就把整个板块拉到 +10.98%
+    # ⇒ 与真实申万电子指数（+1.8%）完全不符。
+    #
+    # ## 现在
+    # **成交额加权** —— 大市值 / 高成交额的票说话，更接近真实板块指数。
+    # ⇒ 没有成交额数据时**退回等权**（保底可用）。
+    total_amt = sum(r.get("amount") or 0 for r in rows)
+    if total_amt > 0:
+        avg = round(
+            sum((r.get("amount") or 0) * r["change"] for r in rows) / total_amt, 2
+        )
+    else:
+        avg = round(sum(changes) / len(changes), 2) if changes else 0.0
+    # ⚠️ **净流入** —— 前端契约是**字符串带单位**（`+35.6亿`）
+    #   原来返回裸 float ⇒ 页面显示 `3556.204186`（无单位、无小数位）
+    inflow_yi = (
+        sum(r.get("amount") or 0 for r in rows if r["change"] > 0)
+        - sum(r.get("amount") or 0 for r in rows if r["change"] < 0)
+    ) / 1e8
     return {
         "name": name,
         "change": avg,
         "leader": leader.get("name") or "",
         "up": up,
         "down": down,
-        # ⚠️ 净流入（亿）—— 用「涨的成交额 − 跌的成交额」近似
-        "inflow": round(
-            sum(r["amount"] for r in rows if r["change"] > 0)
-            - sum(r["amount"] for r in rows if r["change"] < 0)
-        ) / 1e8,
+        # ⚠️ 净流入 —— **格式化后的字符串**（带正负号 + 亿单位 + 1 位小数）
+        "inflow": f"{inflow_yi:+.1f}亿",
+        # ⚠️ 保留原始数值（前端可选）
+        "inflowValue": round(inflow_yi, 4),
         "stocks": [
             {"code": r["code"], "name": r["name"], "price": r["price"],
              "change": r["change"]}

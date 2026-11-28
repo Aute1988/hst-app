@@ -101,13 +101,35 @@ def normalize_quote(t: dict) -> dict:
             pass
 
     # ---- 成交额/成交量 ----
+    #
+    # ⚠️⚠️ **2026-11-28 单位归一（实测取证）**
+    #
+    # | 标的 | `volume` | `amount` | `amount / volume` | 判定 |
+    # |---|---|---|---|---|
+    # | `sh600519` | 39,808 | 5,849,112,400 | **146,933** | ❌ 大 100 倍 ⇒ **volume 是「手」** |
+    # | `sz000858` | 220,725 | 1,584,633,800 | **7,179** | ❌ 大 100 倍 ⇒ **volume 是「手」** |
+    # | `hk00700` | 35,593,034 | 12,403,560,872 | **348** | ✅ ⇒ **volume 是「股」** |
+    # | `gb_aapl` | 22,683,824 | 8,122,552,370 | **358** | ✅ ⇒ **volume 是「股」** |
+    #
+    # ⇒ **A 股的 volume 单位是「手」（1 手 = 100 股）**，港美是「股」。
+    # ⇒ 这里统一转成「**股**」，与腾讯口径（也是股）一致。
     volume = num(t.get("volume"))
     amount = num(t.get("amount"))
+    if region == "CN":
+        volume = volume * 100.0
 
     # ---- 均价 ----
     avg = num(t.get("avg_price"))
     if avg <= 0 and volume > 0:
-        # ⚠️ 美股 amount 单位是「千股×美元」，不能直接除 —— 只在明显合理时才推导
+        # ⚠️⚠️ **2026-11-28 修复单位错 100 倍**
+        #
+        # 实测 `sh600519`：
+        #   `amount = 5849112400`（元）/ `volume = 39808`（**手**）
+        #   ⇒ `amount / volume = 146933.09`（❌ 实际价格是 1472.36，**大了 100 倍**）
+        #   ⇒ `amount / (volume × 100) = 1469.33`（✅ 正确）
+        #
+        # ⇒ **注意**：上面已经把 A 股 volume 换算成「股」了
+        #   ⇒ 这里直接 `amount / volume` 就是对的（不再 ×100）。
         cand = amount / volume
         avg = cand if 0 < cand < 1e7 else 0.0
 
@@ -137,6 +159,11 @@ def normalize_quote(t: dict) -> dict:
         # ---- 扩展（前端不用，但留档有用） ----
         "t": ts,
         "amplitude": _round(num(ext.get("amplitude")) * 100.0, 2),
+        # ⚠️⚠️ **2026-11-28 字段名对齐** —— 前端 `src/types/market.ts` 读的是
+        #   **`turnover`**（换手率 %），而后端原字段叫 `turnover_rate`
+        #   ⇒ **字段名对不上 ⇒ 详情页「换手率」永远显示 `--`**。
+        #   ⇒ 现在**两个都返回**（`turnover_rate` 保持向后兼容）。
+        "turnover": _round(num(ext.get("turnover_rate")) * 100.0, 4),
         "turnover_rate": _round(num(ext.get("turnover_rate")) * 100.0, 4),
         "src_symbol": t.get("symbol") or "",
         "src_type": ext.get("type") or "",

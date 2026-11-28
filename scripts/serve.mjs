@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 const ROOT = process.argv[2] || '.';
-const PORT = Number(process.argv[3] || 8901);
+const PORT = Number(process.argv[3] || 11113);
 
 const MIME = {
   '.html': 'text/html; charset=utf-8',

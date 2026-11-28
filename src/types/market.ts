@@ -39,6 +39,18 @@ export interface Quote {
   marketCap?: number;
   /** 市值展示文本（如 4521亿） */
   mktCap?: string;
+  /**
+   * ⭐⭐ **2026-11-28 自建腾讯源** —— 流通市值（元）。
+   */
+  floatMarketCap?: number;
+  /**
+   * ⭐⭐ **2026-11-28 自建腾讯源** —— 总股本 / 流通股本（股）。
+   *
+   * 实测 `sh600519`：`totalShares = 1250081601`
+   * ⇒ **市值 = totalShares × 现价**（与腾讯字段交叉验证一致）。
+   */
+  totalShares?: number;
+  floatShares?: number;
   /** 市盈率 */
   pe?: number;
   /** 换手率 */
@@ -58,6 +70,9 @@ export interface Quote {
    * ⭐ **2026-11-14 后端新增** —— 主动买入 / 主动卖出 / 主动净额。
    *
    * 实测（美股 AAPL）：`activeBuy: 15015044, activeSell: 25012423, activeNet: -9997379`
+   *
+   * ⭐⭐ **2026-11-28 自建腾讯源** —— A 股用腾讯**外盘 / 内盘**填充
+   *   （外盘 = 主动买入，内盘 = 主动卖出，单位「股」）。
    */
   activeBuy?: number;
   activeSell?: number;

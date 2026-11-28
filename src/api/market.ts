@@ -256,6 +256,25 @@ function toQuote(q: ApiQuote): Quote {
     activeSell: q.activeSell,
     activeNet: q.activeNet,
     /**
+     * ⭐⭐ **2026-11-28 自建腾讯源** —— 换手率。
+     *
+     * ⚠️ **字段名坑**：后端原字段叫 `turnover_rate`，前端读 `turnover`
+     * ⇒ **对不上 ⇒ 详情页「换手率」永远 `--`**。
+     * ⇒ 两个都读（`turnover` 优先，`turnover_rate` 兜底）。
+     */
+    turnover:
+      typeof q.turnover === 'number' && Number.isFinite(q.turnover)
+        ? q.turnover
+        : typeof q.turnover_rate === 'number' && Number.isFinite(q.turnover_rate)
+          ? q.turnover_rate
+          : undefined,
+    /**
+     * ⭐⭐ **2026-11-28 自建腾讯源** —— 股本（⇒ 市值可算）。
+     */
+    totalShares: q.totalShares,
+    floatShares: q.floatShares,
+    floatMarketCap: q.floatMarketCap,
+    /**
      * ⭐⭐ **2026-11-28** —— **数据时刻**（Unix 秒）。
      *
      * ⇒ 休市日用它算「快照截止日」（见 `src/utils/marketHoliday.ts`）。
@@ -264,7 +283,6 @@ function toQuote(q: ApiQuote): Quote {
     marketCap: q.marketCap,
     mktCap: q.mktCap,
     pe: q.pe,
-    turnover: q.turnover,
     sector: q.sector || undefined,
     weight: q.weight || undefined,
   };
@@ -518,41 +536,93 @@ export type KlinePeriod =
   | 'hour1'
   | 'hour4';
 
+/**
+ * ⭐⭐ **2026-11-28** —— **K 线请求去重 + 短 TTL 缓存**。
+ *
+ * ## 用户反馈
+ *
+ * > 「为何K线这些第一次打开加载这么慢，有没有办法让他很快速的加载出来，优化一下。」
+ *
+ * ## 根因
+ *
+ * 1. **首屏会同时发多个 K 线请求** —— 详情页有 `KLineChart`（自己 fetch）
+ *    + `useRemoteKline`（另一个 hook 也 fetch）⇒ **同一 (code, period, limit)
+ *    请求了两次**；
+ * 2. **指数 K 线是后端实时爬的**（首次 2.3 秒）⇒ 每个周期都要等 2.3 秒。
+ *
+ * ## 修法
+ *
+ * 1. **飞行中请求去重** —— 同 key 的并发请求**复用同一个 Promise**
+ *    ⇒ 首屏只发 1 次网络请求；
+ * 2. **短 TTL 结果缓存**（30 秒）⇒ 切页面回来**秒开**。
+ *
+ * ⚠️ 缓存 key 含 `limit` ⇒ 「首屏 60 根」和「回看 500 根」不会互相污染。
+ */
+const klineInflight = new Map<string, Promise<ApiKlineResult>>();
+/** 已完成请求的缓存（key → { at, data }） */
+const klineCache = new Map<string, { at: number; data: ApiKlineResult }>();
+/** 缓存 TTL（毫秒） */
+const KLINE_CACHE_TTL = 30_000;
+
 export async function fetchKline(
   code: string,
   period: KlinePeriod = 'day',
   limit?: number,
 ): Promise<ApiKlineResult> {
-  const data = await mget<ApiKlineResult>('/market/kline', {
-    query: { code: toBack(code), period, limit },
-  });
-  /**
-   * ⚠️ **修正后端返回的「零值 OHLC」**（2026-11-12 实测）。
-   *
-   * 后端对 **A 股指数**（`sh000001` / `sh000300` / `sz399006` …）返回：
-   *   `[{t, o:0, h:0, l:0, c:3655.6556, v:0}]` —— **开/高/低全是 0**。
-   * ⇒ 页面按 `h/l` 算纵轴范围时会得到 `mx = mn = 0`，
-   *   进而算出 `Y(c) ≈ -687,257` ⇒ SVG 渲染出**68 万像素高**的退化矩形
-   *   ⇒ 安卓 `react-native-svg` 处理这种坐标会出问题。
-   *
-   * ⇒ 在接口层把无效的 `o/h/l` 用 `c` 兜底，保证 K 线数据自洽。
-   *
-   * ⚠️⚠️ **修正「OHLC 互相矛盾」**（2026-11-16 实测）。
-   *
-   * 后端**港股分钟级**周期返回的 K 线存在**逻辑矛盾**（实测 `hk00700` `min15` 124 根里
-   * **21 根**有问题）：
-   *
-   * ```json
-   * { "o": 421.6, "h": 421.2, "l": 420.6, "c": 421 }   ← 开盘价 > 最高价
-   * { "o": 416.6, "h": 418.4, "l": 418.4, "c": 418.4 } ← 开盘价 > 最高价
-   * { "o": 409.2, "h": 410.2, "l": 409.4, "c": 409.6 } ← 最低价 > 收盘价
-   * ```
-   *
-   * ⇒ 蜡烛图会画出**负高度**的实体（`rect` 高度为负 ⇒ SVG 渲染异常），
-   *   且纵轴范围计算失真。
-   *
-   * ⇒ 现在统一修正为：`h = max(o,h,l,c)`、`l = min(o,h,l,c)`。
-   */
+  const back = toBack(code);
+  const cacheKey = `${back}|${period}|${limit ?? ''}`;
+
+  // ---- ① 短 TTL 缓存 ----
+  const cached = klineCache.get(cacheKey);
+  if (cached && Date.now() - cached.at < KLINE_CACHE_TTL) {
+    return cached.data;
+  }
+
+  // ---- ② 飞行中请求去重 ----
+  const inflight = klineInflight.get(cacheKey);
+  if (inflight) return inflight;
+
+  const p = (async () => {
+    try {
+      const data = await mget<ApiKlineResult>('/market/kline', {
+        query: { code: back, period, limit },
+      });
+      const fixed = normalizeKline(data);
+      klineCache.set(cacheKey, { at: Date.now(), data: fixed });
+      return fixed;
+    } finally {
+      klineInflight.delete(cacheKey);
+    }
+  })();
+
+  klineInflight.set(cacheKey, p);
+  return p;
+}
+
+/**
+ * ⭐⭐ **2026-11-28** —— **K 线数据修正**（零值 OHLC + 矛盾 OHLC）。
+ *
+ * ⚠️ **2026-11-12 实测** —— 后端对 **A 股指数**返回：
+ *   `[{t, o:0, h:0, l:0, c:3655.6556, v:0}]` —— **开/高/低全是 0**。
+ * ⇒ 页面按 `h/l` 算纵轴范围时会得到 `mx = mn = 0`，
+ *   进而算出 `Y(c) ≈ -687,257` ⇒ SVG 渲染出**68 万像素高**的退化矩形
+ *   ⇒ 安卓 `react-native-svg` 处理这种坐标会出问题。
+ *
+ * ⚠️⚠️ **2026-11-16 实测** —— 后端**港股分钟级**周期返回的 K 线存在**逻辑矛盾**
+ *   （实测 `hk00700` `min15` 124 根里 **21 根**有问题）：
+ *
+ * ```json
+ * { "o": 421.6, "h": 421.2, "l": 420.6, "c": 421 }   ← 开盘价 > 最高价
+ * { "o": 416.6, "h": 418.4, "l": 418.4, "c": 418.4 } ← 开盘价 > 最高价
+ * { "o": 409.2, "h": 410.2, "l": 409.4, "c": 409.6 }  ← 最低价 > 收盘价
+ * ```
+ *
+ * ⇒ 蜡烛图会画出**负高度**的实体（`rect` 高度为负 ⇒ SVG 渲染异常），
+ *   且纵轴范围计算失真。
+ *
+ * ⇒ 统一修正为：`h = max(o,h,l,c)`、`l = min(o,h,l,c)`。
+ */
+function normalizeKline(data: ApiKlineResult | null): ApiKlineResult {
   const list = (data?.list ?? []).map((k) => {
     const c = toFiniteNum(k.c);
     const oRaw = toFiniteNum(k.o);
@@ -574,7 +644,7 @@ export async function fetchKline(
       v: toFiniteNum(k.v),
     };
   });
-  return { ...data, list };
+  return { ...(data ?? ({ list: [], period: '', prevClose: 0 } as ApiKlineResult)), list };
 }
 
 /* ------------------------------------------------------------------ *

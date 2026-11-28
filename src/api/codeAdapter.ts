@@ -130,6 +130,75 @@ const IDX_ALIAS: Record<string, string> = {
 };
 
 /**
+ * ⭐⭐⭐ **2026-11-28** —— 指数**中文名**固定表。
+ *
+ * ## 为什么前端也要写一份
+ *
+ * 用户要求「指数不管美股港股，不要英文简写，都写中文」。
+ *
+ * ⚠️ 上游（新浪 `hq.sinajs.cn`）对港股指数返回的 `name` 就是**英文代码本身**
+ * （`rt_hkHSI` → `HSI` / `rt_hkHSTECH` → `HSTECH` / `rt_hkHSCEI` → `HSCEI`）
+ * ⇒ 页面上的指数卡显示「HSI / HSTECH / HSCEI」⇒ 用户看不懂。
+ *
+ * 后端 `collector/index_crawler.py` 已有 `INDEX_CN_NAME`（同一份口径），
+ * 但**服务器部署前**前端也必须显示中文 ⇒ 这里做**前端兜底 + 校正**。
+ *
+ * ⚠️ 两份表**必须保持一致**（后端那份是权威，前端这份是立即生效的兜底）。
+ */
+export const INDEX_CN_NAME: Record<string, string> = {
+  /* A 股 */
+  SH: '上证指数',
+  SZ: '深证成指',
+  CYB: '创业板指',
+  KC50: '科创50',
+  HS300: '沪深300',
+  '000300': '沪深300',
+  /* 港股 */
+  HSI: '恒生指数',
+  HSTECH: '恒生科技指数',
+  HSCEI: '国企指数',
+  HSIF: '恒生指数期货',
+  /* 美股 */
+  DJI: '道琼斯指数',
+  YM: '道琼斯指数',
+  IXIC: '纳斯达克指数',
+  SPX: '标普500指数',
+  /* 后端带市场前缀的原始码（同一份数据源） */
+  sh000001: '上证指数',
+  sh000300: '沪深300',
+  sh000688: '科创50',
+  sz399001: '深证成指',
+  sz399006: '创业板指',
+  rt_hkHSI: '恒生指数',
+  rt_hkHSTECH: '恒生科技指数',
+  rt_hkHSCEI: '国企指数',
+  hf_YM: '道琼斯指数',
+  'gb_$ixic': '纳斯达克指数',
+  'gb_$inx': '标普500指数',
+};
+
+/**
+ * 把后端返回的指数名**校正成中文**。
+ *
+ * ⚠️ 只在「后端返回的名字是英文简写 / 空」时覆盖 ——
+ *    后端已返回中文（`上证指数`）时保持不变。
+ *
+ * @param code 指数代码（前端纯码 `HSI` 或后端原始码 `rt_hkHSI` 都认）
+ * @param name 后端返回的名字（可能是 `HSI` / `恒生指数` / 空）
+ * @returns 中文名（找不到映射 ⇒ 原样返回 `name`）
+ */
+export function toIndexCnName(code: string, name?: string): string {
+  const n = (name ?? '').trim();
+  const mapped = INDEX_CN_NAME[code];
+  if (!mapped) return n;
+  /**
+   * ⚠️ 后端名已经是中文 ⇒ 不动（避免覆盖后端更精确的名字，如「沪深300」）。
+   */
+  if (/[\u4e00-\u9fa5]/.test(n)) return n;
+  return mapped;
+}
+
+/**
  * ⚠️ **只做「后端 → 前端」方向的映射**（2026-11-12 实测）。
  *
  * 后端 `/market/indices` 返回 `YM`（道琼斯）和 `000300`（沪深300），
@@ -191,9 +260,35 @@ function guessFront(code: string): string | null {
    * ⚠️ **不能吞掉指数**：`gb_$ixic` / `gb_$inx` 里 `$` 后面是指数代号，
    *    已由上面的 `back2front` 映射表覆盖（`IXIC` / `SPX`），
    *    这里用「不允许 `$`」的正则把指数挡在外面。
+   *
+   * ⚠️⚠️⚠️ **2026-11-28 修复（P0）——「串台」：美股 ETF 覆盖了 A 股指数**。
+   *
+   * ## 症状
+   * 上证指数卡片显示 **「做空标普 500 ETF - ProShares」**，价格 `34.01`
+   * （真实上证指数应是 `3606.49`）。
+   *
+   * ## 根因
+   * 美股 ETF 的 ticker 是 **`SH`**（ProShares Short S&P 500 ETF）⇒ 后端代码
+   * `gb_sh` ⇒ 旧实现 `gb[1].toUpperCase()` = **`SH`**
+   * ⇒ **与 A 股指数代码 `SH`（上证指数）正面冲突** ⇒
+   *   `QUOTES['SH']` 被后写入的 ETF 行情**覆盖** ⇒ 串台。
+   *
+   * ## 修法
+   * 若 `gb_` 去掉前缀后的大写代码**命中 `INDEX_FRONT_CODES`**
+   * （`SH` / `SZ` / `CYB` / `KC50` / `HS300` / `HSI` / `HSTECH` / `HSCEI` /
+   *   `HSIF` / `DJI` / `IXIC` / `SPX`）
+   * ⇒ **不能**映射成该指数代码 ⇒ 保留带前缀的**唯一**代码
+   *   （`gb_sh`），避免覆盖指数行情。
    */
   const gb = /^gb_([A-Za-z][A-Za-z.\-]{0,9})$/.exec(code);
-  if (gb) return gb[1].toUpperCase();
+  if (gb) {
+    const ticker = gb[1].toUpperCase();
+    /** ⚠️ 与指数代码冲突 ⇒ 不映射成指数代码（否则覆盖指数行情） */
+    if (INDEX_FRONT_CODES.has(ticker) || (BACK_IDX_CODES as readonly string[]).includes(ticker)) {
+      return code.toLowerCase();
+    }
+    return ticker;
+  }
 
   // 纯数字 A 股：`sh600519` / `sz000858` → `600519`
   const m = /^(?:sh|sz|bj)\d{6}$/i.exec(code);

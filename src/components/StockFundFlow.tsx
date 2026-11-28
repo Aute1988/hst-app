@@ -782,6 +782,32 @@ export function StockFundFlow({ code, p }: { code: string; p: number }) {
     return { vol, amt, avg, turnover, ins, outs };
   }, [p, days, periodDays, q?.volume, q?.amount, q?.turnover, q?.avg, q?.activeBuy, q?.activeSell]);
 
+  /**
+   * ⭐⭐⭐ **2026-11-28** —— **成交统计是否有真实数据**。
+   *
+   * ## 为什么单独判断
+   *
+   * `hasFlow` 只看**大盘资金流**（`/market/fund-flow`）
+   * ⇒ 大盘接口没数据时 `hasFlow = false` ⇒ 整个区块（含「成交统计」）
+   *    被 `暂无资金流向数据` 顶掉。
+   *
+   * ⚠️ **但「成交统计」的数据源是「行情快照」（个股）** ——
+   *    成交量 / 成交额 / 换手率 / 均价 / **主动买入** / **主动卖出**
+   *    全都来自 `GET /market/quotes?codes=xxx`（腾讯增强后**一定有值**）。
+   *
+   * ⇒ 用户反馈的「个股详情没有换手率、主动买入卖出」就是这么被吞掉的。
+   *
+   * ## 修法
+   *
+   * 「成交统计」区块**独立渲染**（不再依赖 `hasFlow`）。
+   */
+  const hasTrade =
+    trade.vol > 0 ||
+    trade.amt > 0 ||
+    trade.turnover !== null ||
+    trade.ins !== null ||
+    trade.outs !== null;
+
   /** ⭐ **买卖占比**（原型 `.sf-ratio`）—— 后端 `activeBuy` / `activeSell` */
   const buyPct = useMemo(() => {
     if (trade.ins === null || trade.outs === null) return null;
@@ -1092,6 +1118,35 @@ export function StockFundFlow({ code, p }: { code: string; p: number }) {
             </View>
           </View>
 
+          {/*
+           * `.fnote` 单量口径说明。
+           *
+           * ⚠️ 原型文案是「**数据仅供演示**：超大单 ≥ 100 万 …」——
+           *    因为原型 `sfInner()` 用 `rng()` 造的是**假数据**。
+           *    本实现接的是**后端真实数据** ⇒ 去掉「数据仅供演示」，
+           *    否则等于对真实数据说谎。
+           */}
+          <Text style={[st.sfNote, { backgroundColor: colors.tint, color: colors.ink }]}>
+            成交单量口径：超大单 ≥ 100 万、大单 20~100 万、中单 4~20 万、小单 &lt; 4 万
+          </Text>
+        </>
+      )}
+
+      {/*
+       * ⭐⭐⭐ **2026-11-28** —— **「成交统计」独立渲染**。
+       *
+       * ## 为什么移出来
+       *
+       * 之前它被包在 `hasFlow ? ... : 暂无资金流向数据` 里
+       * ⇒ 大盘资金流接口没数据时，**整个「成交统计」连同
+       *   「主动买入 / 主动卖出」一起消失** ⇒ 用户反馈「没有主动买入卖出」。
+       *
+       * ⚠️ 但「成交统计」的 6 个字段全部来自**个股行情快照**
+       *    （`/market/quotes?codes=xxx`，腾讯增强后**必有值**）
+       * ⇒ 与大盘资金流**无关** ⇒ 必须独立渲染。
+       */}
+      {hasTrade ? (
+        <>
           {/* `.sec-h` 成交统计 + `.sf-st` 6 格 */}
           <View style={st.sfSubHead}>
             <SecTitle title="成交统计" fontScale={fontScale} />
@@ -1158,20 +1213,8 @@ export function StockFundFlow({ code, p }: { code: string; p: number }) {
               </Text>
             </View>
           ) : null}
-
-          {/*
-           * `.fnote` 单量口径说明。
-           *
-           * ⚠️ 原型文案是「**数据仅供演示**：超大单 ≥ 100 万 …」——
-           *    因为原型 `sfInner()` 用 `rng()` 造的是**假数据**。
-           *    本实现接的是**后端真实数据** ⇒ 去掉「数据仅供演示」，
-           *    否则等于对真实数据说谎。
-           */}
-          <Text style={[st.sfNote, { backgroundColor: colors.tint, color: colors.ink }]}>
-            成交单量口径：超大单 ≥ 100 万、大单 20~100 万、中单 4~20 万、小单 &lt; 4 万
-          </Text>
         </>
-      )}
+      ) : null}
     </View>
   );
 }

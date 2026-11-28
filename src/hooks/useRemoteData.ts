@@ -39,6 +39,7 @@ import { subscribeFunds, getFundsVersion } from '../data/funds';
 import { toMs, normalizeDigits } from '../utils/format';
 import { isAuditMode } from '../utils/audit';
 import { waitForToken } from '../api/tokenReady';
+import { toIndexCnName } from '../api/codeAdapter';
 import { fetchQuotesShared } from '../api/quoteCache';
 import { afterFirstFrame } from '../utils/afterFirstFrame';
 import { applyRemoteTradeTime } from '../api/tradeTimeCache';
@@ -135,7 +136,18 @@ export function useRemoteMarket(
   market?: MarketKey,
   codes?: string[],
 ): RemoteMarketState {
-  const [loading, setLoading] = useState(true);
+  /**
+   * ⚠️ **2026-11-28 P0** —— 「只要刷新能力」时**首屏不拉全量**。
+   *
+   * `useRemoteMarket(undefined, undefined)` = 「拉**全部**市场全量」
+   * ⇒ 后端返回 **3+ MB** JSON（CN 5581 + HK + US）⇒ 首屏光传输就要十几秒。
+   *
+   * ⇒ 调用方若**只是要一个 `refresh()`**（下拉刷新），
+   *    挂载时**什么都不拉** ⇒ 只在下拉刷新时才拉。
+   */
+  const onlyRefreshInit = !codes?.length && market === undefined;
+
+  const [loading, setLoading] = useState(!onlyRefreshInit);
   const [error, setError] = useState<string | null>(null);
   const [count, setCount] = useState(0);
   const [list, setList] = useState<Quote[]>([]);
@@ -143,6 +155,34 @@ export function useRemoteMarket(
 
   /** ⚠️ **代码集合要排序**才能作为稳定的依赖 / 缓存 key */
   const codesKey = codes?.length ? [...codes].sort().join(',') : '';
+
+  /**
+   * ⭐⭐⭐ **2026-11-28 P0 性能 —— 「只要刷新能力」时**不拉全量**。
+   *
+   * ## 问题
+   *
+   * `useRemoteMarket(undefined, undefined)` = 「拉**全部**市场全量」
+   * ⇒ 后端返回 **3+ MB** JSON（CN 5581 + HK + US）。
+   *
+   * ⚠️ **实测（浏览器 performance API，首页首屏）**：
+   * ```
+   * /market/quotes?market=CN   → 2.02 MB
+   * /market/quotes?market=HK   → ~0.6 MB
+   * /market/quotes?market=US   → ~1.0 MB
+   * /market/quotes（无参）      → ~3.5 MB   ← 完全重复！
+   * ```
+   * ⇒ 首屏下载 **6+ MB** ⇒ 光传输就要十几秒。
+   *
+   * ## 修法
+   *
+   * 调用方若**只是要一个 `refresh()`**（下拉刷新），
+   * **根本不需要全量列表** ⇒ 改用 `refreshQuotesFor()`（见 `api/market.ts`），
+   * 只强制刷新**当前可见市场**的缓存，不下载全量。
+   *
+   * ⚠️ 保留本 Hook 的行为不变 —— 真正要 `list` 的页面（交易大厅）
+   *    仍然需要全量清单。
+   */
+  const onlyRefresh = onlyRefreshInit;
 
   /** 只负责请求，不 setState */
   const load = useCallback(
@@ -159,6 +199,20 @@ export function useRemoteMarket(
 
   useEffect(() => {
     alive.current = true;
+    /**
+     * ⚠️ **2026-11-28 P0** —— 「只要刷新」模式**首屏不拉全量**。
+     *
+     * 挂载时**什么都不拉**（列表由别的接口喂）⇒ 首屏省掉 3.5 MB。
+     * ⇒ 只在用户**下拉刷新**时才真正拉（见 `refresh`）。
+     *
+     * ⚠️ `loading` 的初值直接按 `onlyRefresh` 给（**不在 effect 里 setState**，
+     *    否则触发 `react-hooks/set-state-in-effect` 规则）。
+     */
+    if (onlyRefresh) {
+      return () => {
+        alive.current = false;
+      };
+    }
     load().then(
       (r) => {
         if (!alive.current) return;
@@ -175,7 +229,7 @@ export function useRemoteMarket(
     return () => {
       alive.current = false;
     };
-  }, [load]);
+  }, [load, onlyRefresh]);
 
   /** 手动刷新（下拉刷新）—— **强制绕过缓存** */
   const refresh = useCallback(async () => {
@@ -429,7 +483,15 @@ async function loadIndices(): Promise<void> {
         r.map(
           (i): Quote => ({
             code: i.code,
-            name: i.name,
+            /**
+             * ⭐⭐⭐ **2026-11-28** —— 指数名**强制中文**。
+             *
+             * 上游（新浪）对港股指数返回的 `name` 就是英文简写
+             * （`HSI` / `HSTECH` / `HSCEI`）⇒ 页面显示英文，用户看不懂。
+             *
+             * ⇒ 用 `toIndexCnName()` 校正（后端已返回中文时保持不变）。
+             */
+            name: toIndexCnName(i.code, i.name),
             mkt: i.mkt,
             p: i.p,
             prev: i.prev,
@@ -1196,6 +1258,15 @@ const PERIOD_MAP: Record<string, api.market.KlinePeriod> = {
   日K: 'day',
   周K: 'week',
   月K: 'month',
+  /**
+   * ⚠️ **2026-11-28 修复** —— 分钟级周期**缺失** ⇒ 全部回落成 `'day'`
+   *   ⇒ 选「15分钟 / 30分钟 / 1小时 / 4小时」时显示的其实是**日 K**。
+   *   （`src/components/KLineChart.tsx` 里的同名表是全的，这里补齐保持一致。）
+   */
+  '15分钟': 'min15',
+  '30分钟': 'min30',
+  '1小时': 'hour1',
+  '4小时': 'hour4',
 };
 
 /** K 线序列（与原型 `seriesFor` 输出同构） */

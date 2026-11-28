@@ -101,6 +101,7 @@ import { marketStatusText, marketClockText, useTradeTimeVersion } from '../utils
 import { useMarketHolidayNotice } from '../hooks/useMarketHoliday';
 import { HolidayBanner } from '../components/HolidayBanner';
 import { useRemoteKline, useRemoteOrderBook } from '../hooks/useRemoteData';
+import { useChartScrollLock } from '../hooks/useChartScrollLock';
 import { KLineChart } from '../components/KLineChart';
 import { FiveDayChart } from '../components/FiveDayChart';
 import { PeriodDropdown } from '../components/PeriodDropdown';
@@ -367,6 +368,21 @@ export function DetailScreen() {
   };
 
   /**
+   * ⭐⭐ **2026-11-28** —— **市值格式化**（万亿 / 亿 / 万）。
+   *
+   * ⚠️ 之前用 `fmtVol` ⇒ `1840570000000` 显示成 `18405.70万`（**完全错**）
+   * ⇒ 市值必须用**万亿 / 亿**两级。
+   */
+  const fmtCap = (v: number): string => {
+    if (!Number.isFinite(v) || v <= 0) return '--';
+    const a = Math.abs(v);
+    if (a >= 1e12) return `${(v / 1e12).toFixed(2)}万亿`;
+    if (a >= 1e8) return `${(v / 1e8).toFixed(2)}亿`;
+    if (a >= 1e4) return `${(v / 1e4).toFixed(2)}万`;
+    return v.toFixed(0);
+  };
+
+  /**
    * ⚠️ **后端接入（2026-11-12）** —— 详情页**主动拉取该标的的真实行情**。
    *
    * ## 问题
@@ -427,6 +443,13 @@ export function DetailScreen() {
   );
 
   const watchlist = useAppStore((s) => s.watchlist);
+  /**
+   * ⭐⭐ **2026-11-28** —— **图表手势锁**（RNW 修复）。
+   *
+   * 按住 K 线时禁掉本页的纵向滚动 ⇒ 浏览器不会先滚动
+   * ⇒ 横向拖动 / 双指缩放才能真正生效（见 `components/chartScrollLock.ts`）。
+   */
+  const chartLocked = useChartScrollLock();
   /**
    * ⭐ **纯本地自选**（2026-11-16）—— 后端确认「自选不需要接口」。
    */
@@ -582,11 +605,36 @@ export function DetailScreen() {
       tone: 'down' as const,
     },
     {
-      /** ⚠️ 2026-11-12：后端不提供市值 ⇒ 显示 `--`（不再用 `p*3.1` 编造） */
+      /**
+       * ⭐⭐ **2026-11-28 自建腾讯源** —— 市值现在有真实数据了。
+       *
+       * 之前后端**不提供**市值 ⇒ 永远 `--`（2026-11-12 起不再用 `p*3.1` 编造）。
+       * ⇒ 现在腾讯源给了 `marketCap`（元）+ `mktCap`（`1.84万亿` 文本）+ 股本
+       * ⇒ **优先用后端的 `mktCap` 文本**，其次用「股本 × 现价」自算。
+       */
       label: '市值',
       value: qView.idx
         ? '--'
-        : qView.mktCap || (qView.marketCap ? fmtVol(qView.marketCap) : '--'),
+        : qView.mktCap ||
+          (qView.marketCap
+            ? fmtCap(qView.marketCap)
+            : qView.totalShares && qView.p
+              ? fmtCap(qView.totalShares * qView.p)
+              : '--'),
+      tone: 'flat' as const,
+    },
+    {
+      /**
+       * ⭐⭐ **2026-11-28** —— **换手率**（新增格）。
+       *
+       * ⚠️ **字段名坑**：后端原字段叫 `turnover_rate`，前端读 `turnover`
+       * ⇒ 对不上 ⇒ 永远 `--`。现在后端两个都返回 ⇒ 有值了。
+       */
+      label: '换手率',
+      value:
+        typeof qView.turnover === 'number' && Number.isFinite(qView.turnover)
+          ? `${qView.turnover.toFixed(2)}%`
+          : '--',
       tone: 'flat' as const,
     },
   ];
@@ -633,6 +681,11 @@ export function DetailScreen() {
         contentContainerStyle={{ paddingBottom: insets.bottom + 80 }}
         showsVerticalScrollIndicator={false}
         removeClippedSubviews={Platform.OS === 'android'}
+        /**
+         * ⭐⭐ **2026-11-28** —— 图表按住时**禁掉本页滚动**（RNW 手势修复）。
+         * ⇒ 否则浏览器的原生滚动会先于 React 事件发生，K 线拖不动。
+         */
+        scrollEnabled={!chartLocked}
       >
         {/**
          * ⭐⭐ **2026-11-28** —— **休市日提示横幅**。
@@ -729,37 +782,56 @@ export function DetailScreen() {
            *   `.dt-kv{display:grid;grid-template-columns:repeat(3,1fr);gap:8px 12px;margin-top:12px;font-size:13px}`
            * ⚠️ 但 L1087 有窄屏覆盖：
            *   `@media (max-width:480px){ .dt-kv{grid-template-columns:repeat(2,minmax(0,1fr))} }`
-           * 390px 宽 ⇒ **2 列 × 3 行**（原型实测 computed `cols: 173px 173px`，gap `8px 12px`）。
+           * 390px 宽 ⇒ **2 列**（原型实测 computed `cols: 173px 173px`，gap `8px 12px`）。
            * 行序（原型 grid 按行填充）：今开/最高 → 成交量/昨收 → 最低/市值。
+           *
+           * ⭐⭐ **2026-11-28** —— 新增「换手率」⇒ 变成 **7 项 = 4 行**
+           *   （市值/换手率 在最后一行）。行数由 `Math.ceil(kv.length / 2)` 动态算。
            */}
           <View style={st.dtKv}>
-            {[0, 1, 2].map((row) => (
-              <View key={row} style={st.dtKvRow}>
-                {kv.slice(row * 2, row * 2 + 2).map((it) => (
-                  <View key={it.label} style={st.dtKvItem}>
-                    <Text style={[st.dtKvLabel, { color: colors.t3, fontSize: 12 * fontScale }]}>{it.label}</Text>
-                    <Text
-                      style={[
-                        st.dtKvValue,
-                        {
-                          color:
-                            it.tone === 'up'
-                              ? up
-                              : it.tone === 'down'
-                                ? down
-                                : colors.isDark
-                                  ? '#C9D6EA'
-                                  : '#333333',
-                          fontSize: 12 * fontScale,
-                        },
-                      ]}
-                    >
-                      {it.value}
-                    </Text>
-                  </View>
-                ))}
-              </View>
-            ))}
+            {Array.from({ length: Math.ceil(kv.length / 2) }, (_, row) => {
+              /**
+               * ⭐⭐ **2026-11-28** —— **末行奇数项的占位补齐**。
+               *
+               * 7 项 = 4 行，末行只有「换手率」1 项。
+               * 若不补占位，`flex: 1` 会让这一格**独占整行宽度**
+               * ⇒ 数值被推到屏幕最右边，**与上面各行左列对不齐**。
+               *
+               * ⇒ 补一个空的 `flex: 1` 占位格，让末行仍按 **50% / 50%** 分栏。
+               */
+              const items = kv.slice(row * 2, row * 2 + 2);
+              const needSpacer = items.length < 2;
+              return (
+                <View key={row} style={st.dtKvRow}>
+                  {items.map((it) => (
+                    <View key={it.label} style={st.dtKvItem}>
+                      <Text style={[st.dtKvLabel, { color: colors.t3, fontSize: 12 * fontScale }]}>
+                        {it.label}
+                      </Text>
+                      <Text
+                        style={[
+                          st.dtKvValue,
+                          {
+                            color:
+                              it.tone === 'up'
+                                ? up
+                                : it.tone === 'down'
+                                  ? down
+                                  : colors.isDark
+                                    ? '#C9D6EA'
+                                    : '#333333',
+                            fontSize: 12 * fontScale,
+                          },
+                        ]}
+                      >
+                        {it.value}
+                      </Text>
+                    </View>
+                  ))}
+                  {needSpacer ? <View style={st.dtKvItem} /> : null}
+                </View>
+              );
+            })}
           </View>
         </View>
 

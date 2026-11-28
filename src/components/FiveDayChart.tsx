@@ -45,6 +45,11 @@ import Svg, { Line, Path, Defs, LinearGradient, Stop, Rect } from 'react-native-
 import { useTheme } from '../theme/ThemeContext';
 import { fx } from '../utils/format';
 import * as api from '../api';
+import {
+  CHART_TOUCH_STYLE,
+  lockChartScroll,
+  unlockChartScroll,
+} from './chartScrollLock';
 
 /** 一根 5 分钟 K 线 */
 interface Bar {
@@ -338,6 +343,8 @@ export function FiveDayChart({
           gg.startCount = effCount;
           gg.startDist = t.dist;
           if (t.n < 2) setCursorX(t.x);
+          /** ⭐⭐ **2026-11-28** —— 锁住父级滚动（RNW 手势修复） */
+          lockChartScroll();
         },
         onPanResponderMove: (e) => {
           const gg = gest.current;
@@ -376,16 +383,29 @@ export function FiveDayChart({
         },
         onPanResponderRelease: () => {
           gest.current.mode = 'idle';
+          /** ⭐ **2026-11-28** —— 释放父级滚动锁 */
+          unlockChartScroll();
           setCursorX(null);
         },
         onPanResponderTerminate: () => {
           gest.current.mode = 'idle';
+          /** ⭐ **2026-11-28** —— 释放父级滚动锁 */
+          unlockChartScroll();
           setCursorX(null);
         },
         onPanResponderTerminationRequest: () => false,
       }),
     [anchorIdx, bars, barW, effCount, readTouch, setCount, total],
   );
+
+  /**
+   * ⭐⭐ **2026-11-28** —— **组件卸载时强制解锁**（否则父级页面永远滚不动）。
+   */
+  useEffect(() => {
+    return () => {
+      unlockChartScroll();
+    };
+  }, []);
 
   /* ================= 光标命中 ================= */
   const cursorIdx = useMemo(() => {
@@ -538,7 +558,10 @@ export function FiveDayChart({
       ) : null}
 
       {/* ================= 图表 ================= */}
-      <View style={{ height: chartH }} {...panResponder.panHandlers}>
+      <View
+        style={[{ height: chartH }, CHART_TOUCH_STYLE]}
+        {...panResponder.panHandlers}
+      >
         {W > 0 ? (
           <Svg width={W} height={chartH} viewBox={`0 0 ${W} ${chartH}`}>
             {/* 网格 */}

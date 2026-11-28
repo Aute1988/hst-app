@@ -279,13 +279,37 @@ export interface ApiQuote {
   avg?: number;
   marketCap: number;
   /**
-   * ⭐ **2026-11-14 后端新增** —— 主动买入 / 主动卖出 / 主动净额。
+   * ⭐⭐ **2026-11-28 自建腾讯源新增** —— 换手率 %。
+   *
+   * ⚠️ **字段名坑**：后端原字段叫 `turnover_rate`，前端读 `turnover`
+   * ⇒ **对不上 ⇒ 详情页「换手率」永远 `--`**。
+   * ⇒ 现在后端**两个都返回**（`turnover` 为主）。
+   */
+  turnover?: number;
+  /** ⚠️ 旧字段名（向后兼容） */
+  turnover_rate?: number;
+  /**
+   * ⭐⭐ **2026-11-28 自建腾讯源新增** —— 股本 / 流通股本。
+   *
+   * 实测 `sh600519`：`totalShares = 1250081601` / `floatShares = 1250081601`
+   * ⇒ **市值 = totalShares × 现价**（已与腾讯字段 44/45 交叉验证，完全一致）。
+   */
+  totalShares?: number;
+  floatShares?: number;
+  /** 流通市值（腾讯字段 44，单位「元」） */
+  floatMarketCap?: number;
+  /**
+   * ⭐⭐ **2026-11-14 后端新增** —— 主动买入 / 主动卖出 / 主动净额。
    *
    * 实测样本（美股 AAPL）：
    * ```json
    * { "activeBuy": 15015044, "activeSell": 25012423, "activeNet": -9997379 }
    * ```
    * ⚠️ **老版本后端没有这三个字段** ⇒ 全部可选，缺失时前端显示 `--`。
+   *
+   * ⭐⭐ **2026-11-28 自建腾讯源接入** —— tickflow **没有**主动买卖数据
+   *   ⇒ 改用腾讯的**外盘（主动买入）/ 内盘（主动卖出）**（A 股，单位「股」）。
+   *   港股 / 美股腾讯**不提供**外盘内盘 ⇒ 这两个市场仍为 0。
    */
   activeBuy?: number;
   activeSell?: number;
@@ -293,7 +317,6 @@ export interface ApiQuote {
   /** 格式化市值文本 */
   mktCap: string;
   pe: number;
-  turnover: number;
   sector: string;
   weight: number;
   /**
@@ -485,7 +508,16 @@ export interface ApiSectorDetail {
   leader: string;
   up: number;
   down: number;
-  inflow: string;
+  /**
+   * ⭐⭐ **2026-11-28** —— **主力净流入**。
+   *
+   * ⚠️ **口径变了**：
+   * - **旧后端**：裸 float（`3556.204186`）⇒ 页面显示成 `3556.204186`（**没有单位**）
+   * - **新后端**：带单位的字符串（`+35.6亿`）
+   *
+   * ⇒ 前端**两种都兼容**（见 `SectorScreen.tsx` 的 `inflow` 格式化）。
+   */
+  inflow: string | number;
   /** ⚠️ `change` 是**涨跌幅 %** */
   stocks: { code: string; name: string; price: number; change: number }[];
 }

@@ -126,8 +126,7 @@ const WATCHED_KEYS = [
   'high',
   'low',
   'name',
-  'mkt',
-  'exch',
+  'mkt',  'exch',
   'd',
   'idx',
   'live',
@@ -135,10 +134,64 @@ const WATCHED_KEYS = [
   'activeSell',
 ] as const;
 
+/**
+ * ⭐⭐⭐ **2026-11-28** —— **「腾讯增强字段」清单**。
+ *
+ * ## 为什么单独列一张表
+ *
+ * 后端 `/market/quotes` 有**两种模式**：
+ *
+ * | 模式 | 请求 | 腾讯增强 | 覆盖标的 |
+ * |---|---|---|---|
+ * | **全市场** | `?market=CN` | ❌ **不爬**（2 万个标的会打爆腾讯） | 全部 |
+ * | **按需精确** | `?codes=xxx` | ✅ **爬 + 落库**（TTL 5 分钟） | 仅该标的 |
+ *
+ * ⇒ **只有「按需精确」才会带上下面这些字段**：
+ *
+ * ```
+ * marketCap / mktCap / floatMarketCap / totalShares / floatShares
+ * turnover / activeBuy / activeSell / activeNet
+ * ```
+ *
+ * ⇒ 全市场轮询回来的数据**没有**它们 ⇒ 若直接重建 `Quote` 对象
+ *    ⇒ 详情页刚拿到市值 / 主动买卖，几秒后又被清空（显示 `--`）。
+ *
+ * ⇒ **规则**：这些字段本轮缺失时，保留上一轮（详情页写入的）值。
+ */
+const ENRICHED_KEYS = [
+  'marketCap',
+  'mktCap',
+  'floatMarketCap',
+  'totalShares',
+  'floatShares',
+  'turnover',
+  'turnover_rate',
+  'activeBuy',
+  'activeSell',
+  'activeNet',
+  'pe',
+] as const;
+
 function quoteUnchanged(base: Quote, next: Quote): boolean {
   for (const k of WATCHED_KEYS) {
     const a = (base as unknown as Record<string, unknown>)[k];
     const b = (next as unknown as Record<string, unknown>)[k];
+    /**
+     * ⭐⭐ **2026-11-28** —— **「腾讯增强字段」本轮缺失 ⇒ 视为没变**。
+     *
+     * 全市场轮询（`?market=CN`）**不返回**这些字段（后端不做腾讯增强）
+     * ⇒ 若按「`undefined` vs 有值 = 有变化」判定
+     * ⇒ 每轮轮询都会重建 `Quote` 对象 ⇒ **整页重渲染**（性能退化）。
+     *
+     * ⇒ 增强字段缺失时**保留旧值**（见 `ENRICHED_KEYS` 处的合并逻辑）
+     *    ⇒ 这一轮**没有实质变化** ⇒ 直接跳过重建。
+     */
+    if (
+      (b === undefined || b === null || b === '') &&
+      (ENRICHED_KEYS as readonly string[]).includes(k)
+    ) {
+      continue;
+    }
     /**
      * ⚠️ **空值等价规则** ——
      * 后端某轮少返回一个字段（`undefined`）时，
@@ -218,6 +271,35 @@ export function applyRemoteQuotes(list: Quote[]): number {
    */
   for (const q of list) {
     if (!q?.code) continue;
+    /**
+     * ⭐⭐⭐ **2026-11-28 修复（P0）—— **防止「串台」覆盖指数行情**。
+     *
+     * ## 症状
+     * 上证指数卡片显示 **「做空标普 500 ETF - ProShares」**（`34.01`），
+     * 真实上证指数应是 `3606.49`。
+     *
+     * ## 根因
+     * 美股 ETF 的 ticker 就是 **`SH`**（ProShares Short S&P 500 ETF）
+     * ⇒ 后端代码 `gb_sh` ⇒ 适配层曾把它映射成前端代码 `SH`
+     * ⇒ **与 A 股指数代码 `SH` 正面冲突** ⇒
+     *   `QUOTES['SH']` 被 ETF 行情**覆盖** ⇒ 串台。
+     *
+     * ## 这里的兜底
+     * 即使适配层漏判，**只要目标代码当前是指数，而进来的行情不是指数**
+     * ⇒ **拒绝覆盖** ⇒ 指数行情不会被个股/ETF 顶掉。
+     *
+     * ⚠️ 反向也成立：指数行情**可以**覆盖同名个股（不会发生，但保持幂等）。
+     */
+    const existing = ALL_QUOTES[q.code];
+    if (existing?.idx && !q.idx) {
+      /** ⚠️ 指数位 ⇒ 只更新**非指数**的展示字段？还是干脆跳过？ */
+      /**
+       * 保守做法：**整条跳过**。
+       * ⇒ 指数行情由 `/market/indices` 单独灌入（见 `applyRemoteIndices`），
+       *    这里跳过可确保指数不会被个股行情污染。
+       */
+      continue;
+    }
     /**
      * ⭐⭐ **2026-11-28** —— **记录「快照截止时刻」**。
      *
@@ -348,6 +430,34 @@ export function applyRemoteQuotes(list: Quote[]): number {
         continue;
       }
       (merged as unknown as Record<string, unknown>)[k] = v;
+    }
+    /**
+     * ⭐⭐⭐ **2026-11-28 修复（P0）—— 保留「腾讯增强字段」不被轮询覆盖。
+     *
+     * ## 症状
+     *
+     * 详情页首次加载时，市值 / 主动买入 / 主动卖出 / 换手率 / 股本 **都有值**
+     * （`GET /market/quotes?codes=xxx` 走了腾讯增强）
+     * ⇒ 但**几秒后**市场页的全市场轮询（`GET /market/quotes?market=CN`，
+     *    **不带 `codes=`** ⇒ 后端**不做**腾讯增强）回来
+     * ⇒ `merged` 重建 ⇒ 这些字段**全部消失** ⇒ 页面又变回 `--`。
+     *
+     * 实测：`bj920298` 详情页「市值 `--`」「主动买入 `--`」「主动卖出 `--`」
+     *    （而接口直查其实有 `mktCap: "75.12亿"` / `activeBuy: 2833600`）。
+     *
+     * ## 修法
+     *
+     * 这些字段**只有「按需精确查询」才会有** ⇒ 全市场轮询不会更新它们
+     * ⇒ 若本轮 `q` 没有、而 `base`（上一轮详情页写入的）有 ⇒ **保留 base 的值**。
+     *
+     * ⚠️ 只保留**「本轮缺失」**的字段；本轮有值时仍以后端为准（保证能刷新）。
+     */
+    for (const k of ENRICHED_KEYS) {
+      const cur = (merged as unknown as Record<string, unknown>)[k];
+      if (cur !== undefined && cur !== null && cur !== '') continue;
+      const old = (base as unknown as Record<string, unknown>)[k];
+      if (old === undefined || old === null || old === '') continue;
+      (merged as unknown as Record<string, unknown>)[k] = old;
     }
     QUOTES[q.code] = merged;
     ALL_QUOTES[q.code] = merged;

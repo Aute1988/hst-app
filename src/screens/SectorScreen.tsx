@@ -32,10 +32,10 @@
  *
  * ⚠️ 详情页「最新价」= `<b class="num">` → 700 + letter-spacing .2。
  */
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { View, ScrollView } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { useNavigation } from '@react-navigation/native';
+import { useNavigation, useRoute, type RouteProp } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { useTheme } from '../theme/ThemeContext';
 import { NavBar } from '../components/ui';
@@ -56,8 +56,43 @@ export function SectorScreen() {
   const insets = useSafeAreaInsets();
   const { colors, up, down } = useTheme();
 
+  /**
+   * ⭐⭐ **2026-11-28** —— **路由参数：直接打开某个板块的详情**。
+   *
+   * 原型 `openSector(n, v, lead)` = 点哪个板块就进哪个板块的详情。
+   * 市场页的板块卡片现在直接带 `sector` 参数跳过来。
+   */
+  const route = useRoute<RouteProp<RootStackParamList, 'Sector'>>();
+  const routeSector = route.params?.sector;
+
+  /**
+   * ⚠️ **路由参数变化时同步**（如从市场页直接进详情 ⇒ 再进列表 ⇒ 再进详情）。
+   *
+   * ⭐ **2026-11-28** —— 改成**派生状态**（不再用 `useEffect` + `setState`）：
+   *   路由参数优先级**高于**本地状态 ⇒ 避免 `setState` 同步触发的级联渲染。
+   */
+  const routeSectorDef: SectorDef | null = routeSector
+    ? {
+        name: routeSector.name,
+        change: routeSector.change,
+        leader: routeSector.leader,
+      }
+    : null;
+
   /** 当前打开的板块（null = 列表页） */
-  const [open, setOpen] = useState<SectorDef | null>(null);
+  const [localOpen, setLocalOpen] = useState<SectorDef | null>(null);
+
+  /** 路由参数优先，其次本地状态 */
+  const open = routeSectorDef ?? localOpen;
+
+  /** 关闭详情（路由进来的 ⇒ 返回上一页；列表进来的 ⇒ 回列表） */
+  const closeDetail = () => {
+    if (routeSectorDef) {
+      navigation.goBack();
+    } else {
+      setLocalOpen(null);
+    }
+  };
 
   /**
    * ⚠️ **后端接入** —— 板块列表（`GET /market/sectors`）。
@@ -89,7 +124,7 @@ export function SectorScreen() {
   const sectors = remoteSectors;
 
   if (open) {
-    return <SectorDetail sector={open} onBack={() => setOpen(null)} />;
+    return <SectorDetail sector={open} onBack={closeDetail} />;
   }
 
   /** 表格列（原型 `--cols: 1.4fr 1fr 1fr`） */
@@ -118,7 +153,7 @@ export function SectorScreen() {
               <TblRow
                 key={s.name}
                 cols={COLS}
-                onPress={() => setOpen({ name: s.name, change: s.change, leader: s.leader })}
+                onPress={() => setLocalOpen({ name: s.name, change: s.change, leader: s.leader })}
               >
                 {/* `<b>` —— 不带 `.num` */}
                 <TblBold>{s.name}</TblBold>
@@ -180,7 +215,22 @@ function SectorDetail({
    */
   const upCount = detail?.up ?? 0;
   const downCount = detail?.down ?? 0;
-  const inflow = detail?.inflow ?? '+0.0亿';
+  /**
+   * ⭐⭐ **2026-11-28** —— **净流入格式化**。
+   *
+   * 后端旧版返回**裸 float**（`3556.204186` ⇒ 页面显示 `3556.204186`，无单位）
+   * ⇒ 现在后端返回**带单位的字符串**（`+35.6亿`）
+   * ⇒ 但要**兼容旧版 float**（滚动发布期间两套后端可能同时在跑）。
+   */
+  const inflow = useMemo(() => {
+    const raw = detail?.inflow;
+    if (raw === undefined || raw === null) return '+0.0亿';
+    if (typeof raw === 'number') {
+      if (!Number.isFinite(raw) || raw === 0) return '+0.0亿';
+      return `${raw >= 0 ? '+' : ''}${raw.toFixed(1)}亿`;
+    }
+    return String(raw);
+  }, [detail?.inflow]);
   const stocks = detail?.stocks ?? [];
   const sectorChange = detail?.change ?? sector.change;
 

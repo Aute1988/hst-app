@@ -113,7 +113,17 @@ export type RootStackParamList = {
   /** 期权榜单 */
   OptionBoard: undefined;
   /** 行业板块 */
-  Sector: undefined;
+  /**
+   * ⭐⭐ **2026-11-28** —— 支持**直接打开某个板块的详情**。
+   *
+   * 原型 `openSector(n, v, lead)` 是**点哪个板块就进哪个板块的详情**
+   * ⇒ 市场页的板块卡片应直接进详情，而不是先进列表。
+   *
+   * ⚠️ 不传 `sector` ⇒ 显示板块**列表**（旧行为）。
+   */
+  Sector: {
+    sector?: { name: string; change: number; leader: string };
+  };
   /** 财报日历 */
   EarningsCalendar: undefined;
   /** 频道管理 */

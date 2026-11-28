@@ -27,7 +27,14 @@ import time
 from fastapi import Body, FastAPI, Query
 from fastapi.middleware.cors import CORSMiddleware
 
-from collector import analytics, writer
+from collector import analytics, index_kline, writer
+
+# ⚠️ **腾讯增强层** —— 补市值 / 换手率 / 主动买卖 / 五档
+#   （tickflow 不提供这些字段，见 `api/tx_enrich.py` 顶部说明）
+try:
+    from collector import tx_enrich
+except ImportError:  # pragma: no cover
+    import tx_enrich  # type: ignore[no-redef]
 
 logging.basicConfig(
     level=logging.INFO,
@@ -54,18 +61,34 @@ PERIOD_ALIAS = {
     "day": "1d",
     "d": "1d",
     "1day": "1d",
+    # ⚠️⚠️ **2026-11-28 修复** —— 前端「分时」传的是 `min`，「五日」传的是 `fiveDay`
+    #   （见 `src/hooks/useRemoteData.ts` 的 `PERIOD_MAP`）
+    #   ⇒ 旧表里没有这两个别名 ⇒ 原样透传给 Redis `md:k:min:{code}` / `md:k:fiveDay:{code}`
+    #      ⇒ **永远 0 根**（前端「分时 / 五日」全空白）
+    "min": "1m",
     "min1": "1m",
+    "1m": "1m",
+    "fiveDay": "5m",
+    "fiveday": "5m",
+    "5day": "5m",
     "min5": "5m",
+    "5m": "5m",
     "min10": "10m",
+    "10m": "10m",
     "min15": "15m",
+    "15m": "15m",
     "min30": "30m",
+    "30m": "30m",
     "hour1": "60m",
     "1hour": "60m",
     "60m": "60m",
     "hour4": "240m",
     "4h": "240m",
+    "240m": "240m",
     "week": "1w",
+    "1w": "1w",
     "month": "1M",
+    "1M": "1M",
 }
 
 
@@ -114,6 +137,44 @@ def envelope(data) -> dict:
 @app.on_event("startup")
 async def _startup():
     logger.info("market api ready")
+    # ⚠️ **腾讯增强层需要 Redis** —— 注入客户端（写 `md:tx:*` / `md:d:*`）
+    try:
+        r = await writer.redis_client.get()
+        tx_enrich.set_redis(r)
+        # ⚠️ **指数 K 线也要 Redis 缓存**（TTL 5 分钟 ⇒ 首屏不再慢）
+        index_kline.set_redis(r)
+        logger.info("tx enrich + index kline cache ready")
+    except Exception as e:  # noqa: BLE001
+        logger.warning("tx enrich init failed: %s", e)
+
+    # ⚠️⚠️ **2026-11-28 P0 —— 预热「行业板块」缓存**
+    #
+    # 实测：`/market/sectors` **冷启动要 22 秒**（335 个申万 universe 的 REST 拉取
+    #      + 一次 PG 查询）⇒ 前端 15 秒超时 ⇒ **板块列表永远是空的**。
+    # ⇒ 而 Redis 命中时只要 **91ms**。
+    #
+    # ⇒ 现在：启动时**后台预热**（不阻塞 API 启动），
+    #    并顺带**续期**（每 4 分钟跑一次 ⇒ TTL 300s 永远不空）。
+    #
+    # ⚠️ 用 `asyncio.create_task` ⇒ 不阻塞启动；失败也不影响服务。
+    try:
+        import asyncio
+
+        async def _warm_sectors() -> None:
+            try:
+                items = await writer.sector_list("1")
+                logger.info("sector cache warmed: %d industries", len(items))
+            except Exception as e:  # noqa: BLE001
+                logger.warning("sector warm failed: %s", e)
+
+        async def _warm_loop() -> None:
+            while True:
+                await _warm_sectors()
+                await asyncio.sleep(240)
+
+        asyncio.create_task(_warm_loop())
+    except Exception as e:  # noqa: BLE001
+        logger.warning("sector warm task failed: %s", e)
 
 
 # --------------------------------------------------------------------------
@@ -135,11 +196,30 @@ async def quotes(
       - `change` = percent change
       - `d`      = price change amount
       - `t`      = unix seconds (data timestamp)
+
+    ⚠️⚠️ **2026-11-28 腾讯增强（用户要求「自有源 + 落库 + 慢慢爬」）**：
+       tickflow **不提供** 市值 / 主动买卖 ⇒ 用腾讯源补齐：
+         - `marketCap` / `mktCap` —— 总市值（`1.84万亿`）
+         - `floatMarketCap` —— 流通市值
+         - `totalShares` / `floatShares` —— 股本
+         - `turnover` —— 换手率 %
+         - `activeBuy` / `activeSell` / `activeNet` —— 主动买入/卖出（★ 外盘/内盘）
+         - `avg` —— 均价（修掉 tickflow 的 100 倍单位错）
+         - `pe` —— 市盈率
+
+       ⚠️ **只对 `codes=` 精确查询做增强**（按需爬取，慢速无压力）；
+          全市场列表（不带 `codes`）**不爬**（否则 2 万个标的会打爆腾讯）。
     """
     t0 = time.time()
     if codes:
         want = [c.strip() for c in codes.split(",") if c.strip()]
         items = await writer.mget_quotes(want)
+        # ⚠️ **腾讯增强** —— 按需爬取 + 落库（TTL 5 分钟 ⇒ 第二次直接命中）
+        try:
+            tx_map = await tx_enrich.enrich_quotes([i.get("code", "") for i in items])
+            items = [tx_enrich.apply_enrichment(i, tx_map.get(i.get("code", ""))) for i in items]
+        except Exception as e:  # noqa: BLE001
+            logger.warning("tx enrich failed: %s", e)
     else:
         universe = await writer.get_universe(market)
         items = await writer.mget_quotes(universe)
@@ -154,19 +234,9 @@ async def quotes(
 # --------------------------------------------------------------------------
 
 # Index codes (backend format)
-INDEX_CODES = [
-    "sh000001",   # SSE Composite
-    "sh000300",   # CSI 300
-    "sh000688",   # STAR 50
-    "sz399001",   # SZSE Component
-    "sz399006",   # ChiNext
-    "rt_hkHSI",   # Hang Seng
-    "rt_hkHSTECH",   # Hang Seng TECH
-    "rt_hkHSCEI",   # Hang Seng China Enterprises
-    "hf_YM",      # US 30-year bond futures
-    "gb_$ixic",   # Nasdaq
-    "gb_$inx",    # S&P 500
-]
+# ⚠️ **2026-11-28** —— 与 `collector/writer.py` 的 `INDEX_CODES` 同源
+#   （`writer.mget_indices()` 靠它避免 `scan_iter` 扫全库）
+INDEX_CODES = writer.INDEX_CODES
 
 
 @app.get("/market/indices")
@@ -375,9 +445,55 @@ async def kline(
     """
     period = PERIOD_ALIAS.get(period, period)
 
+    # ⚠️⚠️⚠️ **2026-11-28 性能修复（P0）—— 指数走「专用快路径」。
+    #
+    # ## 问题（用户反馈「K 线第一次打开加载这么慢」）
+    #
+    # 实测（服务器上逐段计时）：
+    # ```
+    # period=1d : PG md_kline 查询   2303 ms  ← 库里**没有指数** ⇒ 白等 2.3 秒
+    # period=30m: 1m 实时聚合        2152 ms  ← 同上，白等 2.1 秒
+    #             index_kline 爬虫     137 ms  ← 真正的数据源
+    # ```
+    #
+    # ⇒ 指数的 K 线**只可能来自爬虫**（采集端从不落指数 K 线）
+    # ⇒ 先查 PG / 聚合**纯属浪费**。
+    #
+    # ## 修法
+    #
+    # 指数代码**直接走爬虫**（含 5 分钟 Redis 缓存 ⇒ 命中时 < 30ms）。
+    if index_kline.is_index_code(code):
+        try:
+            bars = await index_kline.fetch_index_kline(code, period, limit)
+        except Exception as e:  # noqa: BLE001
+            logger.warning("index kline failed: %s %s -> %s", code, period, e)
+            bars = []
+        prev_close = 0.0
+        snap = await writer.mget_quotes([code])
+        if snap:
+            prev_close = snap[0].get("prev") or 0.0
+        if not prev_close and bars:
+            prev_close = bars[-1].get("c") or 0.0
+        return envelope({"period": period, "prevClose": prev_close, "list": bars})
+
     # ⚠️ 4h has no native upstream period => derive from 1h bars
     if period == "240m":
         bars = await writer.get_kline_240m(code, limit)
+    elif period in ("1w", "1M"):
+        # ⚠️⚠️ **2026-11-28 修复** —— 库里**没有** `1w` / `1M` 行
+        #   （PG 实测 period 只有 `60m/5m/1m/15m/1d/30m/10m`）
+        #   ⇒ **由 `1d` 日 K 实时聚合**（自然周 / 自然月）。
+        if period == "1w":
+            bars = await writer.get_kline_weekly(code, limit)
+        else:
+            bars = await writer.get_kline_monthly(code, limit)
+    elif period in ("5m", "15m", "30m", "60m"):
+        # ⚠️⚠️⚠️ **2026-11-28 修复** —— 分钟级周期**数据严重不足**。
+        #   PG 实测：**A 股只有 `1m` 是完整的**（2,976~3,968 根/只），
+        #   `5m/15m/30m/60m` **每只只有 1 根**（收盘那一根）⇒
+        #   前端「15分钟/30分钟/1小时/4小时/五日」全是空的或只有 1 根。
+        #   ⇒ **由 `1m` 实时聚合**（原生 → 5m 基准 → 1m 基准，逐级兜底）。
+        bars = await writer.get_kline_aggregated(code, period, limit)
     else:
         bars = await writer.get_kline(code, period, limit)
 
@@ -389,14 +505,6 @@ async def kline(
         pg_bars = await writer.get_kline_pg(code, period, limit)
         if pg_bars:
             bars = _merge_bars(bars, pg_bars, limit)
-
-        # ⚠️ 港股 / 美股：若该周期没有原生数据（历史上只回填了 5m）
-        #   ⇒ 由 5m **聚合**得出 15m/30m/60m
-        #   （UTC 对齐，与实时采集路径时间戳一致）
-        if len(bars) < min(limit, 50) and period in ("15m", "30m", "60m"):
-            derived = await writer.get_kline_derived(code, period, limit)
-            if len(derived) > len(bars):
-                bars = derived
 
     prev_close = 0.0
     snap = await writer.mget_quotes([code])
@@ -415,9 +523,33 @@ async def kline(
 async def order_book(
     code: str = Query(..., description="Backend code, e.g. sh600519"),
 ):
-    """Top-5 bid/ask depth."""
+    """Top-5 bid/ask depth.
+
+    ⚠️⚠️ **2026-11-28 腾讯兜底（用户要求「自有源 + 落库」）**
+
+    实测：tickflow 的 WS 盘口**只在订阅中的票有数据**
+    ⇒ 详情页打开的票不在订阅列表 ⇒ `bids` / `asks` 全空
+    ⇒ 页面显示「暂无五档盘口数据」。
+
+    ⇒ 现在：Redis 没有 ⇒ **直接问腾讯要**（REST，限速很慢但有效）
+    ⇒ 拿到后写 `md:d:{code}`（TTL 10s）⇒ 下一个请求直接命中。
+    """
     data = await writer.get_order_book(code)
-    return envelope({"bids": data.get("bids", []), "asks": data.get("asks", [])})
+    bids = data.get("bids") or []
+    asks = data.get("asks") or []
+    if bids or asks:
+        return envelope({"bids": bids, "asks": asks})
+
+    # ⚠️ **腾讯兜底**
+    try:
+        tx_map = await tx_enrich.enrich_quotes([code])
+        txq = tx_map.get(code)
+        if txq and (txq.get("bids") or txq.get("asks")):
+            return envelope({"bids": txq.get("bids") or [], "asks": txq.get("asks") or []})
+    except Exception as e:  # noqa: BLE001
+        logger.warning("tx depth fallback failed for %s: %s", code, e)
+
+    return envelope({"bids": bids, "asks": asks})
 
 
 # --------------------------------------------------------------------------

@@ -296,8 +296,37 @@ export function fetchMyPlacements(
   return get<ApiPlacementMine>('/config/placements/my', { query: { status } });
 }
 
+/**
+ * ⭐ **新股列表**（`GET /ipo/list`）
+ *
+ * ⚠️⚠️⚠️ **2026-11-28 P0 —— 必须「不带 Authorization」**（后端缺陷绕行）
+ *
+ * ## 后端缺陷（两套都有，实测）
+ *
+ * `GET /ipo/list` **带 Authorization 头 ⇒ HTTP 500**（耗时 13~34 秒）：
+ *
+ * ```
+ * SQLSTATE[42S22]: Column not found: 1054 Unknown column 'price' in 'field list'
+ * SELECT `id`,`code`,`name`,`price`,`lot`,...
+ *   FROM `part_ipo_order` WHERE `user_id` = 253 AND `code` IN (...)
+ * ```
+ *
+ * 即：后端 `Service::ipoList()` 会**顺带查用户的新股认购记录**（`myIpo()`），
+ * 而 `part_ipo_order` 表**没有 `price` 列** ⇒ 整条 SQL 报错 ⇒ 500。
+ *
+ * ⇒ **不带 token 时不查 `myIpo()` ⇒ 200 正常返回 8 条新股 + stats**（耗时 1.4s）。
+ *
+ * ## 为什么前端可以绕过
+ *
+ * 新股列表是**公共数据**（跟用户无关）⇒ 不带 token 也能拿到全部内容。
+ * 用户自己的认购记录另有 `GET /ipo/my`（该接口**带 token 正常 200**）。
+ *
+ * ⇒ 本接口固定 `auth: false`。
+ *
+ * ⚠️ **后端修好后可以改回 `auth: true`**（`myIpo()` 的字段要加 `price`）。
+ */
 export function fetchIpoList(): Promise<ApiIpoList> {
-  return get<ApiIpoList>('/ipo/list');
+  return get<ApiIpoList>('/ipo/list', { auth: false });
 }
 
 export function subscribeIpo(code: string, lots: number) {

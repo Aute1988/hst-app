@@ -1,7 +1,7 @@
 // 遍历 RN 应用的所有主要页面，收集运行时错误
 import { spawn } from 'node:child_process';
 
-const APP = process.argv[2] || 'http://localhost:8901';
+const APP = process.argv[2] || 'http://localhost:11113';
 
 const chrome =
   process.env.CHROME_PATH ||

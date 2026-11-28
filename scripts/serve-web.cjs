@@ -1,16 +1,16 @@
-# 本地起服务（Web / H5）
-#
-# ⚠️ **会自动解除「资金页未开户门禁」**（仅本地构建产物，不动 `src/` 源码、不动后端）
-#
-# 用法：
-#   npm run serve:web
-#
-# 流程：
-#   1) expo export（重新构建 web 产物）
-#   2) patch 产物里的 fetchAccountStatus → 永远返回「已开户」
-#   3) 起静态服务器（默认 8901 端口）
-#
-# ⚠️ **每次重新 export 后都要重跑本脚本**（bundle 文件名带 hash，patch 会失效）。
+// 本地起服务（Web / H5）
+//
+// ⚠️ **会自动解除「资金页未开户门禁」**（仅本地构建产物，不动 `src/` 源码、不动后端）
+//
+// 用法：
+//   npm run serve:web
+//
+// 流程：
+//   1) expo export（重新构建 web 产物）
+//   2) patch 产物里的 fetchAccountStatus → 永远返回「已开户」
+//   3) 起静态服务器（默认 11113 端口）
+//
+// ⚠️ **每次重新 export 后都要重跑本脚本**（bundle 文件名带 hash，patch 会失效）。
 
 // eslint-disable-next-line @typescript-eslint/no-var-requires
 const { execFileSync } = require('node:child_process');
@@ -20,7 +20,7 @@ const { spawn } = require('node:child_process');
 
 const ROOT = path.resolve(__dirname, '..');
 const OUT_DIR = path.join(ROOT, '.tmp-prod');
-const PORT = process.env.HST_PORT || '8901';
+const PORT = process.env.HST_PORT || '11113';
 
 function run(cmd, args) {
   execFileSync(cmd, args, { cwd: ROOT, stdio: 'inherit', shell: true });

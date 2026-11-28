@@ -75,6 +75,11 @@ import Svg, {
 import { useTheme } from '../theme/ThemeContext';
 import { fx } from '../utils/format';
 import * as api from '../api';
+import {
+  CHART_TOUCH_STYLE,
+  lockChartScroll,
+  unlockChartScroll,
+} from './chartScrollLock';
 
 /* ------------------------------------------------------------------ *
  * 常量
@@ -712,6 +717,23 @@ function KLineChartInner({
           gg.startCount = count;
           gg.startDist = t.dist;
           if (t.n < 2) setCursorX(t.x);
+          /**
+           * ⭐⭐ **2026-11-28** —— **锁住父级滚动**（RNW 专属修复）。
+           *
+           * 用户反馈：「K线为何就没办法左右移动了？放大放小了？」
+           *
+           * ## 根因
+           * `react-native-web` 的 `ScrollView` = `<div style="overflow-y:auto">`
+           * ⇒ 浏览器的**原生滚动**先于 React 合成事件发生
+           * ⇒ 横向拖动被吃掉，`PanResponder` 收不到 move 事件。
+           *
+           * ## 修法
+           * 按住图表时**禁掉父级 `ScrollView` 的滚动**（`scrollEnabled={false}`）
+           * ⇒ 浏览器不再滚动 ⇒ 手势事件全部交给 `PanResponder`。
+           *
+           * ⚠️ 竖向滚动在图表区域失效 —— 与同花顺 / 东方财富一致。
+           */
+          lockChartScroll();
         },
         onPanResponderMove: (e) => {
           const gg = gest.current;
@@ -759,6 +781,8 @@ function KLineChartInner({
         },
         onPanResponderRelease: () => {
           gest.current.mode = 'idle';
+          /** ⭐ **2026-11-28** —— 释放父级滚动锁（见 `onPanResponderGrant`） */
+          unlockChartScroll();
           /**
            * ⭐ **2026-11-14 用户要求：「回看应该是可以无限看的」**
            *
@@ -774,12 +798,26 @@ function KLineChartInner({
         },
         onPanResponderTerminate: () => {
           gest.current.mode = 'idle';
+          /** ⭐ **2026-11-28** —— 释放父级滚动锁 */
+          unlockChartScroll();
           setCursorX(null);
         },
         onPanResponderTerminationRequest: () => false,
       }),
     [anchorIdx, bars, barW, canLoadMore, count, loadMore, readTouch, start, total],
   );
+
+  /**
+   * ⭐⭐ **2026-11-28** —— **组件卸载时强制解锁**。
+   *
+   * 否则：按住图表拖到一半切页面 ⇒ 父级 `ScrollView` 的 `scrollEnabled`
+   * 永远是 `false` ⇒ 页面**滚不动**（而且没有任何报错，很难查）。
+   */
+  useEffect(() => {
+    return () => {
+      unlockChartScroll();
+    };
+  }, []);
 
   /**
    * ⭐ **按「根」平移视窗**（工具栏按钮用；不依赖手势）。
@@ -1049,7 +1087,18 @@ function KLineChartInner({
 
       {/* ================= 图表 ================= */}
       <View
-        style={{ height: chartH }}
+        style={[
+          { height: chartH },
+          /**
+           * ⭐⭐ **2026-11-28** —— **RNW 手势修复**。
+           *
+           * `touchAction: 'none'` ⇒ 浏览器**不把触摸转成滚动**
+           * ⇒ 横向拖动 / 双指缩放的事件全部交给 `PanResponder`。
+           *
+           * ⚠️ 原生端 RN 会忽略未知样式属性（不报错）⇒ 两端安全。
+           */
+          CHART_TOUCH_STYLE,
+        ]}
         onLayout={onChartLayout}
         {...panResponder.panHandlers}
       >

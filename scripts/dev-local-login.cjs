@@ -39,7 +39,7 @@
  * ```powershell
  * npx expo export --platform web --output-dir .tmp-prod
  * node scripts/dev-local-login.cjs .tmp-prod
- * node scripts/serve.mjs .tmp-prod 8901
+ * node scripts/serve.mjs .tmp-prod 11113
  * ```
  *
  * ⚠️ `expo export` 会重新生成 `index.html` ⇒ **每次 export 后都要重跑本脚本**。
@@ -57,8 +57,8 @@ const OUT_DIR = process.argv[2] || '.tmp-prod';
 
 /** 本地测试账号（只用于本地调试；密码会写进产物，仅限本机） */
 const ACCOUNT = {
-  email: process.env.HST_DEV_EMAIL || 'cguilin818@gmail.com',
-  password: process.env.HST_DEV_PASSWORD || 'aa123123..',
+  email: process.env.HST_DEV_EMAIL || '3588415149@qq.com',
+  password: process.env.HST_DEV_PASSWORD || 'aa888999',
 };
 
 /** 已开户的假账户状态（只在浏览器内存里，不写后端） */
@@ -84,7 +84,12 @@ const MOCK_STATUS = {
   tradePerms: { CN: 'on', HK: 'on', US: 'on' },
 };
 
-const API_BASE = 'https://api.oqmpgz.cn';
+/**
+ * ⚠️ **后端地址** —— 与 `src/api/config.ts` 的 `ACTIVE_ENV` 保持一致。
+ *
+ * ⚠️ **2026-11-28** —— 用户要求用「**第二套**」⇒ `api.hoor8.cn`。
+ */
+const API_BASE = 'https://api.hoor8.cn';
 
 const indexPath = path.resolve(OUT_DIR, 'index.html');
 if (!fs.existsSync(indexPath)) {

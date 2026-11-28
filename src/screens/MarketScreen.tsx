@@ -350,6 +350,22 @@ export function MarketScreen() {
   useEffect(() => {
     if (isAuditMode()) return;
     let alive = true;
+    /**
+     * ⭐⭐⭐ **2026-11-28 P0 修复 —— 「市场页显示 3，点进新股页显示 0」**。
+     *
+     * ## 根因（后端缺陷）
+     *
+     * `GET /ipo/list` **带 Authorization 头 ⇒ HTTP 500**（13~34 秒）：
+     * 后端 `Service::ipoList()` 顺带查 `myIpo()`，
+     * 而 `part_ipo_order` 表**没有 `price` 列** ⇒
+     * `SQLSTATE[42S22]: Unknown column 'price' in 'field list'`。
+     *
+     * ## 修法
+     *
+     * `fetchIpoList()` 已改成 **`auth: false`**（新股列表是公共数据）
+     * ⇒ 不带 token ⇒ 后端不查 `myIpo()` ⇒ **200 正常**。
+     * ⇒ 与新股页拿的是**同一份数据** ⇒ 数字必然一致。
+     */
     api.content.fetchIpoList().then(
       (r) => {
         if (alive) setIpoStats(r?.stats ?? null);
@@ -1231,7 +1247,22 @@ export function MarketScreen() {
               {sectorItems.slice(0, 3).map((sector, si) => (
                 <ScalePressable
                   key={sector.name}
-                  onPress={() => navigation.navigate('Sector')}
+                  /**
+                   * ⭐⭐ **2026-11-28** —— **直接进该板块的详情**。
+                   *
+                   * 原型 `openSector(n, v, lead)` = 点哪个板块就进哪个板块
+                   * ⇒ 之前跳到「板块列表」再点一次（且列表点击在 Web 端
+                   *    经常点不中）⇒ 用户反馈「行业板块点进去是空的」。
+                   */
+                  onPress={() =>
+                    navigation.navigate('Sector', {
+                      sector: {
+                        name: sector.name,
+                        change: sector.change,
+                        leader: sector.leader,
+                      },
+                    })
+                  }
                   scale={0.97}
                   translateY={1}
                   duration={120}
