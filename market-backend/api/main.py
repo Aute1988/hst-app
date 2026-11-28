@@ -487,23 +487,24 @@ async def pre_post(
     return envelope({"session": sess, "list": []})
 
 
-# GET /news/earnings-calendar  —— 美股财报日历（自建，2026-11-29）
+# GET /news/earnings-calendar  —— 美股 / 港股财报日历（自建，2026-11-29）
 # --------------------------------------------------------------------------
 
 @app.get("/news/earnings-calendar")
 async def earnings_calendar(
-    market: str = Query("US", description="US（目前只支持美股）"),
+    market: str = Query("US", description="US / HK"),
     limit: int = Query(300, ge=1, le=1000),
 ):
     """
-    美股财报日历 —— **老后端接口的等价实现**（自己爬 Yahoo）。
+    美股 / 港股财报日历 —— **老后端接口的等价实现**（自己爬 Yahoo）。
 
     ⚠️ **口径对齐**（`ApiEarnings`）：
        `{ dayOffset, date, name, code, slot, eps, rev }`
        - `dayOffset` = 距今天数
-       - `date`      = `YYYY-MM-DD`（**美东**）
-       - `code`      = **纯代码**（`AAPL`）⇒ 前端 `toFront()` 会转
+       - `date`      = `YYYY-MM-DD`
+       - `code`      = **纯代码**（`AAPL` / `00700`）⇒ 前端 `toFront()` 会转
        - `slot`      = `盘前发布` / `盘后发布`
+       - `rev`       = **预估营收金额**（`11.46B`）⚠️ **不是增速 %**
 
     ## 为什么自己爬（2026-11-29 实测）
 
@@ -519,8 +520,28 @@ async def earnings_calendar(
 
     ⚠️ **缓存**：进程内 5 分钟 + Redis 1 小时（Yahoo 有限流）。
     """
-    if (market or "US").upper() != "US":
-        # 非美股 ⇒ 回落老后端
+    mk = (market or "US").upper()
+
+    if mk == "US":
+        try:
+            symbols, names = await writer.us_symbols_with_names(limit=limit)
+            if not symbols:
+                return envelope({"list": []})
+            rows = await yahoo_earnings.fetch_us_earnings(symbols, names)
+        except Exception as e:  # noqa: BLE001
+            logger.warning("earnings calendar (US) failed: %s", e)
+            rows = []
+    elif mk == "HK":
+        try:
+            symbols, names = await writer.hk_symbols_with_names(limit=limit)
+            if not symbols:
+                return envelope({"list": []})
+            rows = await yahoo_earnings.fetch_hk_earnings(symbols, names)
+        except Exception as e:  # noqa: BLE001
+            logger.warning("earnings calendar (HK) failed: %s", e)
+            rows = []
+    else:
+        # 非美股 / 港股（A 股暂无免费源）⇒ 回落老后端
         try:
             legacy = await _legacy_get(f"/news/earnings-calendar?market={market}")
             if isinstance(legacy, list):
@@ -529,19 +550,10 @@ async def earnings_calendar(
             logger.warning("legacy earnings fallback failed: %s", e)
         return envelope({"list": []})
 
-    try:
-        symbols, names = await writer.us_symbols_with_names(limit=limit)
-        if not symbols:
-            return envelope({"list": []})
-        rows = await yahoo_earnings.fetch_us_earnings(symbols, names)
-    except Exception as e:  # noqa: BLE001
-        logger.warning("earnings calendar failed: %s", e)
-        rows = []
-
     if not rows:
         # ⚠️ 爬不到 ⇒ 回落老后端（万一以后老后端补上数据）
         try:
-            legacy = await _legacy_get("/news/earnings-calendar")
+            legacy = await _legacy_get(f"/news/earnings-calendar?market={market}")
             if isinstance(legacy, list) and legacy:
                 return envelope({"list": legacy})
         except Exception as e:  # noqa: BLE001

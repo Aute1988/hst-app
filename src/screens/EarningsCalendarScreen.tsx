@@ -54,10 +54,8 @@ export function EarningsCalendarScreen() {
   const { colors, fontScale, up, down } = useTheme();
   const { showToast } = useToast();
 
-  const [day, setDay] = useState(0);
   /**
-   * ⚠️ **后端接入（1111 新增）** —— 财报提醒改为**持久化到后端**
-   * （`GET/POST/PUT/DELETE /user/earnings-remind`）。
+   * ⚠️ **后端接入（1111 新增）** —— 财报提醒改为**持久化到后端**   * （`GET/POST/PUT/DELETE /user/earnings-remind`）。
    *
    * ⚠️ 之前是纯本地 `reminded` 数组 ⇒ 重启丢失。
    *
@@ -73,7 +71,12 @@ export function EarningsCalendarScreen() {
   /**
    * ⚠️ **后端接入** —— 财报日历（`GET /news/earnings-calendar`）。
    *
-   * 后端实测当前返回**空数组**（`{list:[]}`）⇒ 回退静态 `EARNINGS_CAL`。
+   * ⚠️⚠️ **2026-11-29** —— 后端现在**真的支持美股 + 港股**了
+   *   （Yahoo `v7/finance/quote`，实测美股 187 条 / 港股也有数据）
+   *   ⇒ 这里**同时拉 US + HK** 并合并（按日期排序）。
+   *
+   * ⚠️ **日期口径**：美股 = ET（美东），港股 = HKT（香港）⇒
+   *   两条数据各自的 `date` 已经是**本地日期**，直接排序即可。
    *
    * 后端结构：`{dayOffset, date, name, code, slot, eps, rev}`
    */
@@ -81,12 +84,16 @@ export function EarningsCalendarScreen() {
   useEffect(() => {
     if (isAuditMode()) return;
     let alive = true;
-    api.content
-      .fetchEarningsCalendar()
-      .then((r) => {
-        if (alive) setRemoteCal(r ?? []);
-      })
-      .catch(() => {});
+    Promise.all([
+      api.content.fetchEarningsCalendar('US').catch(() => []),
+      api.content.fetchEarningsCalendar('HK').catch(() => []),
+    ]).then(([us, hk]) => {
+      if (!alive) return;
+      const merged = [...(us ?? []), ...(hk ?? [])].sort(
+        (a, b) => (a.date ?? '').localeCompare(b.date ?? ''),
+      );
+      setRemoteCal(merged);
+    });
     return () => {
       alive = false;
     };
@@ -134,10 +141,29 @@ export function EarningsCalendarScreen() {
     };
   }, []);
 
-  /** 日期条（今天起 7 天） */
+  /**
+   * ⚠️⚠️ **2026-11-29 改造 —— 日期条改为「按真实数据跨度」生成**。
+   *
+   * ## 为什么
+   *
+   * 原来**固定 7 天**（原型 `index.html` 的 `[...Array(7)]`）⇒ 只能看到
+   * 「今天起一周内」的财报。
+   *
+   * 但现在后端接的是 **Yahoo 真实财报日**（实测 `dayOffset` 跨度 **3 ~ 60+ 天**）
+   * ⇒ 固定 7 天 ⇒ **97% 的数据永远看不到**（用户点进「财报日历」只看到 1~2 条）。
+   *
+   * ## 现在的做法
+   *
+   * - 天数 = `max(7, 数据里最大 dayOffset + 1)`，上限 **30 天**（防止过长）
+   * - 日期条**横向可滚动**（`ScrollView horizontal`），每格固定宽度
+   *   ⇒ 7 天时的观感与原型一致，超过 7 天可滑动查看
+   * - 默认选中**最近一条财报所在的天**（而不是永远「今天」）
+   */
   const days = useMemo(() => {
+    const maxOffset = calendar.reduce((mx, e) => Math.max(mx, e.dayOffset), 0);
+    const span = Math.min(Math.max(7, maxOffset + 1), 30);
     const base = new Date();
-    return Array.from({ length: 7 }).map((_, j) => {
+    return Array.from({ length: span }).map((_, j) => {
       const d = new Date(base.getTime() + j * 86400000);
       return {
         index: j,
@@ -147,6 +173,22 @@ export function EarningsCalendarScreen() {
       };
     });
   }, [calendar]);
+
+  /**
+   * ⚠️ **默认选中「最近一条财报的那天」** —— 否则默认「今天」大概率是空的。
+   *
+   * ⚠️ 用「派生默认值」而不是 `useEffect + setState` ⇒
+   *   避免 `react-hooks/set-state-in-effect` lint 错误 + 少一次重渲染。
+   *
+   * `dayOverride = null` ⇒ 用派生的默认值；用户点过 ⇒ 用用户选的。
+   */
+  const [dayOverride, setDayOverride] = useState<number | null>(null);
+  const defaultDay = useMemo(() => {
+    if (!calendar.length) return 0;
+    return calendar.reduce((mn, e) => Math.min(mn, e.dayOffset), 999);
+  }, [calendar]);
+  const day = dayOverride ?? (defaultDay < 999 ? defaultDay : 0);
+  const setDay = setDayOverride;
 
   const list = calendar.filter((e) => e.dayOffset === day);
 
@@ -210,6 +252,12 @@ export function EarningsCalendarScreen() {
       >
         {/* `.dstrip` —— 在 `.fbody` 内 */}
         <View style={st.dstrip}>
+          {/* ⚠️⚠️ **2026-11-29** —— 天数可能 > 7（真实财报日跨度 3~60 天）⇒ 横向可滚动 */}
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            contentContainerStyle={st.dstripRow}
+          >
           {days.map((d) => {
             const active = d.index === day;
             return (
@@ -286,6 +334,7 @@ export function EarningsCalendarScreen() {
               </ScalePressable>
             );
           })}
+          </ScrollView>
         </View>
 
         {list.length ? (
@@ -294,8 +343,17 @@ export function EarningsCalendarScreen() {
             {list.map((e, idx) => {
               /** ⚠️ **后端接入** —— 后端以**标的代码**为键 */
               const on = !!e.code && reminded.includes(e.code);
-              /** `cl(1, e.rev)` = `<b class="u">` —— 700 字重 + 涨跌色 */
-              const c = e.rev.startsWith('-') ? down : up;
+              /**
+               * ⚠️⚠️ **2026-11-29** —— `rev` 语义变了：
+               *   - 老后端：`rev` = **增速百分比**（`"+8.2%"`）⇒ 涨/跌色有意义
+               *   - 现在（Yahoo）：`rev` = **预估营收绝对值**（`"11.46B"`）
+               *     ⇒ 是**金额**，没有涨跌方向 ⇒ 统一用中性色 `colors.t1`，
+               *       不再用涨跌色（否则「营收 11.46B」被染成红色，误导）。
+               *
+               * ⚠️ 若后端哪天又返回带 `-` / `%` 的字符串 ⇒ 仍按涨跌色处理。
+               */
+              const isAmount = /^[0-9.]+[BKM]?$/.test(e.rev.trim());
+              const c = !isAmount && e.rev.trim().startsWith('-') ? down : isAmount ? colors.t1 : up;
               return (
                 <View
                   key={e.name}
@@ -383,10 +441,15 @@ const st = StyleSheet.create({
   scroll: { flex: 1 },
 
   /* `.dstrip{ display:flex; gap:6px; padding:12px 12px 0 }` */
-  dstrip: { flexDirection: 'row', gap: 6, paddingHorizontal: 12, paddingTop: 12 },
+  dstrip: { paddingTop: 12 },
+  /**
+   * ⚠️ **2026-11-29** —— 天数可能 > 7 ⇒ 改成**固定宽度 + 横向滚动**。
+   * 7 天时观感与原型一致（`flex:1` 等分），超过 7 天可滑动。
+   */
+  dstripRow: { flexDirection: 'row', gap: 6, paddingHorizontal: 12 },
   /** `.dstrip span{ flex:1; background:#fff; border-radius:12px; padding:8px 0; text-align:center; box-shadow:var(--sh1); position:relative }` */
   dayCell: {
-    flex: 1,
+    width: 58,
     alignItems: 'center',
     paddingVertical: 8,
     borderRadius: 12,

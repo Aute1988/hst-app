@@ -89,13 +89,23 @@ export async function fetchFlash(): Promise<ApiFlash[]> {
  * ⇒ 现在走 `MARKET_API_BASE`（`data.vbkr.app`）的**自建实现**
  *    （Yahoo `v7/finance/quote` 批量爬 ⇒ 缓存 1 小时）。
  *
+ * ⚠️⚠️ **2026-11-29** —— **支持按市场拉取**：
+ *   - `market=US` ⇒ 美股财报（Yahoo 代码 `AAPL` ⇒ 前端代码 `AAPL`）
+ *   - `market=HK` ⇒ 港股财报（Yahoo 代码 `0700.HK` ⇒ 前端代码 `00700`）
+ *
+ * ⚠️ **必须按当前 Tab 传 `market`** —— 否则港股 Tab 会显示**美股**财报（串台）。
+ *
  * ⚠️ 口径不变：`{ dayOffset, date, name, code, slot, eps, rev }`
- *    - `code` 是**纯代码**（`AAPL`）⇒ 详情页跳转要 `toFront()`
- *    - `date` 是**美东**日期
+ *    - `code` 是**纯代码**（`AAPL` / `00700`）⇒ 详情页跳转会自动 `toBack()`
+ *    - `date` 是该市场的本地日期（美股 = ET，港股 = HKT）
+ *    - ⚠️ **`rev` 是「预估营收金额」（`11.46B`），不是增速 %**
  */
-export async function fetchEarningsCalendar(): Promise<ApiEarnings[]> {
+export async function fetchEarningsCalendar(
+  market: 'US' | 'HK' = 'US',
+): Promise<ApiEarnings[]> {
   const data = await get<{ list: ApiEarnings[] }>('/news/earnings-calendar', {
     base: MARKET_API_BASE,
+    query: { market },
   });
   return data?.list ?? [];
 }

@@ -72,8 +72,10 @@ _UA = (
     "(KHTML, like Gecko) Chrome/131.0 Safari/537.36"
 )
 
-# 美东时区（财报时间戳用的就是 ET）
+# 美东时区（美股财报时间戳用的就是 ET）
 ET_TZ = timezone(timedelta(hours=-5))
+# 香港时区（港股财报时间戳实际是港股本地时间）
+HKT_TZ = timezone(timedelta(hours=8))
 
 _BATCH = 50
 
@@ -81,8 +83,8 @@ _crumb = ""
 _crumb_at = 0.0
 _CRUMB_TTL = 1800  # 30 分钟
 
-# 进程内缓存
-_cache: tuple[float, list[dict]] | None = None
+# 进程内缓存 —— `(cache_key, ts, rows)`
+_cache: tuple[str, float, list[dict]] | None = None
 _CACHE_TTL = 300  # 5 分钟
 
 # 并发去重
@@ -97,14 +99,18 @@ def set_redis(r) -> None:
     _redis = r
 
 
-_REDIS_KEY = "md:earnings:us"
+_REDIS_PREFIX = "md:earnings"
 
 
-async def _redis_get() -> list[dict] | None:
+def _redis_key(cache_key: str) -> str:
+    return f"{_REDIS_PREFIX}:{cache_key}"
+
+
+async def _redis_get(cache_key: str) -> list[dict] | None:
     if _redis is None:
         return None
     try:
-        raw = await _redis.get(_REDIS_KEY)
+        raw = await _redis.get(_redis_key(cache_key))
     except Exception as e:  # noqa: BLE001
         log.debug("earnings redis get failed: %s", e)
         return None
@@ -116,12 +122,12 @@ async def _redis_get() -> list[dict] | None:
         return None
 
 
-async def _redis_set(rows: list[dict]) -> None:
+async def _redis_set(cache_key: str, rows: list[dict]) -> None:
     if _redis is None or not rows:
         return
     try:
         await _redis.set(
-            _REDIS_KEY,
+            _redis_key(cache_key),
             json.dumps(rows, separators=(",", ":"), ensure_ascii=False),
             ex=3600,
         )
@@ -187,7 +193,7 @@ def _fmt_rev(v: float | None) -> str:
 async def fetch_us_earnings(
     symbols: list[str], names: dict[str, str] | None = None
 ) -> list[dict]:
-    """抓美股财报日历。
+    """抓**美股**财报日历。
 
     @param symbols Yahoo 代码（大写，如 `AAPL`）
     @param names   代码 → 中文名（可选，用于前端显示）
@@ -199,16 +205,44 @@ async def fetch_us_earnings(
        "eps": "2.91", "rev": "156.43B" }]
     ```
     """
+    return await _fetch_earnings("US", symbols, names)
+
+
+async def fetch_hk_earnings(
+    symbols: list[str], names: dict[str, str] | None = None
+) -> list[dict]:
+    """抓**港股**财报日历。
+
+    ⚠️ Yahoo 港股代码 = `0700.HK`（4 位数字 + `.HK`），
+       我们库里是 `hk00700` ⇒ 需在 `writer.hk_symbols_with_names` 里转换。
+
+    @param symbols Yahoo 港股代码（如 `0700.HK`）
+    @param names   Yahoo 代码 → 中文名（`{'0700.HK': '腾讯控股'}`）
+    """
+    return await _fetch_earnings("HK", symbols, names)
+
+
+async def _fetch_earnings(
+    market: str,
+    symbols: list[str],
+    names: dict[str, str] | None,
+) -> list[dict]:
+    """通用财报抓取（进程内 + Redis 缓存 + 并发去重）。"""
     global _cache, _inflight
 
+    if not symbols:
+        return []
+
+    cache_key = f"{market}:{len(symbols)}:{symbols[0]}"
+
     # ---- ① 进程内缓存 ----
-    if _cache and (time.time() - _cache[0]) < _CACHE_TTL:
-        return _cache[1]
+    if _cache and _cache[0] == cache_key and (time.time() - _cache[1]) < _CACHE_TTL:
+        return _cache[2]
 
     # ---- ② Redis 缓存 ----
-    rb = await _redis_get()
+    rb = await _redis_get(cache_key)
     if rb:
-        _cache = (time.time(), rb)
+        _cache = (cache_key, time.time(), rb)
         return rb
 
     # ---- ③ 并发去重 ----
@@ -224,7 +258,7 @@ async def fetch_us_earnings(
     fut: asyncio.Future = loop.create_future()
     _inflight = fut
     try:
-        rows = await _fetch(symbols, names)
+        rows = await _fetch(symbols, names, market)
         if not fut.done():
             fut.set_result(rows)
     except Exception as e:  # noqa: BLE001
@@ -234,12 +268,14 @@ async def fetch_us_earnings(
     finally:
         _inflight = None
 
-    _cache = (time.time(), rows)
-    await _redis_set(rows)
+    _cache = (cache_key, time.time(), rows)
+    await _redis_set(cache_key, rows)
     return rows
 
 
-async def _fetch(symbols: list[str], names: dict[str, str] | None) -> list[dict]:
+async def _fetch(
+    symbols: list[str], names: dict[str, str] | None, market: str
+) -> list[dict]:
     """真正去 Yahoo 爬（批量 `v7/finance/quote`）。"""
     if not symbols:
         return []
@@ -297,7 +333,7 @@ async def _fetch(symbols: list[str], names: dict[str, str] | None) -> list[dict]
                 continue
 
             for q in res:
-                row = _row_from_quote(q, names or {})
+                row = _row_from_quote(q, names or {}, market)
                 if row:
                     out.append(row)
 
@@ -310,6 +346,9 @@ async def _fetch(symbols: list[str], names: dict[str, str] | None) -> list[dict]
 
     # ⚠️ 按日期升序（前端「财报日历」按时间排）
     out.sort(key=lambda x: (x["date"], x["code"]))
+    # ⚠️ 去掉内部字段 `_y`（前端不需要）
+    for r in out:
+        r.pop("_y", None)
     return out
 
 
@@ -338,7 +377,8 @@ async def _enrich_estimates(
     sem = asyncio.Semaphore(_ENRICH_CONC)
 
     async def one(r: dict) -> None:
-        sym = r["code"]
+        # ⚠️ 用 **Yahoo 原始代码**（`_y`）⇒ 港股是 `0700.HK`，不是前端代码 `00700`
+        sym = r.get("_y") or r["code"]
         async with sem:
             try:
                 resp = await c.get(
@@ -361,10 +401,23 @@ async def _enrich_estimates(
     await asyncio.gather(*(one(r) for r in todo), return_exceptions=True)
 
 
-def _row_from_quote(q: dict, names: dict[str, str]) -> dict | None:
-    """把一条 Yahoo quote 转成前端 `ApiEarnings`。"""
-    sym = str(q.get("symbol") or "").upper()
-    if not sym:
+def _row_from_quote(q: dict, names: dict[str, str], market: str) -> dict | None:
+    """把一条 Yahoo quote 转成前端 `ApiEarnings`。
+
+    ⚠️ **市场差异**（2026-11-29 实测）：
+
+    | | 美股 | 港股 |
+    |---|---|---|
+    | Yahoo 代码 | `AAPL` | `0700.HK` |
+    | 前端 `code` | `AAPL`（纯代码） | `00700`（5 位纯代码） |
+    | 时间戳时区 | **ET**（美东） | 实际是**港股本地时间**（Yahoo 仍按 ET 存储） |
+    | 财报时段 | 盘前 / 盘后 | **盘后**（港股一律收盘后公布） |
+
+    ⚠️ 港股时间戳实测：`0700.HK` → `ET 03:10` = `HKT 16:10`
+       ⇒ 按 **HKT** 解读才是对的日期（否则日期会错一天）。
+    """
+    ysym = str(q.get("symbol") or "").upper()
+    if not ysym:
         return None
 
     # ⭐ **下次财报日**（不是 `earningsTimestamp`，那是上一个季度）
@@ -373,20 +426,35 @@ def _row_from_quote(q: dict, names: dict[str, str]) -> dict | None:
         return None
     ts = int(ts)
 
-    today = datetime.now(tz=ET_TZ).date()
-    day = datetime.fromtimestamp(ts, tz=ET_TZ).date()
+    if market == "HK":
+        tz = HKT_TZ
+        # `0700.HK` ⇒ `00700`（前端纯代码，5 位补零）
+        # ⚠️ Yahoo 港股代码是 **4 位**（`0700.HK`），我们库里是 `hk00700`
+        digits = ysym.split(".")[0]
+        front = digits.zfill(5) if digits.isdigit() else digits
+        # ⚠️ 港股一律「盘后发布」（收盘 16:00 后公布）
+        slot = "盘后发布"
+    else:
+        tz = ET_TZ
+        front = ysym
+        slot = _slot_from_ts(ts)
+
+    today = datetime.now(tz=tz).date()
+    day = datetime.fromtimestamp(ts, tz=tz).date()
     # ⚠️ 过期财报（已发布）⇒ 不展示
     if day < today:
         return None
 
-    name = names.get(sym) or q.get("shortName") or q.get("longName") or sym
+    name = names.get(ysym) or q.get("shortName") or q.get("longName") or front
 
     return {
         "dayOffset": (day - today).days,
         "date": day.strftime("%Y-%m-%d"),
         "name": name,
-        "code": sym,
-        "slot": _slot_from_ts(ts),
+        "code": front,
+        "slot": slot,
         "eps": "",
         "rev": "",
+        # ⚠️ **内部字段** —— Yahoo 原始代码（补 EPS/营收时要用）
+        "_y": ysym,
     }

@@ -57,15 +57,26 @@ const CHANNELS = ['要闻', '财报站', '美股', '港股', '新股'];
 const LIVE_MKT_TAGS = ['A股', '港股', '美股', '宏观'] as const;
 
 /**
- * ⚠️ **后端接入** —— 把财报日历的 `rev`（字符串 `"+8.2%"`）转成数字。
+ * ⚠️ **后端接入** —— 把财报日历的 `rev` 转成展示值。
  *
- * 后端 `/news/earnings-calendar` 的 `rev` 是**字符串**（`"+8.2%"`），
- * 而财报卡要 `toFixed(2)` ⇒ 必须先转数字。
+ * ⚠️⚠️ **2026-11-29 —— `rev` 语义变了（两种口径都要兼容）**：
+ * | 来源 | `rev` 形态 | 展示 |
+ * |---|---|---|
+ * | 老后端 `/news/earnings-preview` | `"+8.2"`（**增速 %**） | `+8.20%⬆` |
+ * | 自建 Yahoo 财报日历 | `"11.46B"`（**营收金额**） | `11.46B` |
+ *
+ * ⇒ 金额形态**不能**加 `%` / `⬆` ⇒ 必须区分。
  */
-function parseRev(v: string | number | undefined): number {
-  if (typeof v === 'number') return Number.isFinite(v) ? v : 0;
-  const n = Number(String(v ?? '').replace(/[^0-9.-]/g, ''));
-  return Number.isFinite(n) ? n : 0;
+function fmtRev(v: string | number | undefined): { text: string; isAmount: boolean } {
+  const s = String(v ?? '').trim();
+  if (!s) return { text: '—', isAmount: false };
+  /** 金额形态：纯数字 + 可选单位后缀（`B` / `M` / `K`） */
+  if (/^-?[0-9.]+[BMK]?$/.test(s)) {
+    return { text: s, isAmount: true };
+  }
+  const n = Number(s.replace(/[^0-9.-]/g, ''));
+  if (!Number.isFinite(n)) return { text: s, isAmount: false };
+  return { text: `${n >= 0 ? '+' : ''}${n.toFixed(2)}%⬆`, isAmount: false };
 }
 
 /**
@@ -77,8 +88,11 @@ type EarningsRow = {
   code: string;
   name: string;
   when: string;
-  rev: number;
-  profit: number;
+  /**
+   * ⚠️⚠️ **2026-11-29** —— `rev` 现在**可能是金额**（`"11.46B"`）而不是百分比。
+   * ⇒ 存**原始字符串**，渲染时用 `fmtRev()` 决定要不要加 `%` / `⬆`。
+   */
+  rev: string;
   logoText?: string;
   logo?: React.ComponentType<{ size?: number; color?: string }>;
 };
@@ -432,21 +446,27 @@ export function NewsScreen() {
       },
       () => {},
     );
-    api.content.fetchEarningsCalendar().then(
-      (r) => {
-        if (!alive) return;
-        const list = (r ?? []).map((e) => ({
-          code: e.code,
-          name: e.name,
-          when: `${e.date?.slice(5) ?? ''} ${e.slot ?? ''}`.trim(),
-          rev: parseRev(e.rev),
-          profit: parseRev(e.rev),
-          logoText: e.code,
-        }));
-        if (list.length) setRemoteEarnings(list);
-      },
-      () => {},
-    );
+    /**
+     * ⚠️ **2026-11-29** —— 财报日历改拉**自建后端**（`MARKET_API_BASE`）
+     *   并**同时取 US + HK**（后端现在两个市场都有真实数据）。
+     */
+    Promise.all([
+      api.content.fetchEarningsCalendar('US').catch(() => []),
+      api.content.fetchEarningsCalendar('HK').catch(() => []),
+    ]).then(([us, hk]) => {
+      if (!alive) return;
+      const merged = [...(us ?? []), ...(hk ?? [])].sort(
+        (a, b) => (a.date ?? '').localeCompare(b.date ?? ''),
+      );
+      const list = merged.map((e) => ({
+        code: e.code,
+        name: e.name,
+        when: `${e.date?.slice(5) ?? ''} ${e.slot ?? ''}`.trim(),
+        rev: String(e.rev ?? ''),
+        logoText: e.code,
+      }));
+      if (list.length) setRemoteEarnings(list);
+    });
     return () => {
       alive = false;
     };
@@ -1082,14 +1102,90 @@ export function NewsScreen() {
                       </View>
                       <Text style={{ color: colors.t2, fontSize: FONT_SIZE.caption * fontScale }}>
                         预估营收{' '}
-                        <Text style={{ color: up, fontWeight: '600' }}>+{e.rev.toFixed(2)}%⬆</Text>
-                        {'\n'}预估净利润{' '}
-                        <Text style={{ color: up, fontWeight: '600' }}>+{e.profit.toFixed(2)}%⬆</Text>
+                        <Text style={{ color: colors.t1, fontWeight: '600' }}>
+                          {fmtRev(e.rev).text}
+                        </Text>
                       </Text>
                     </ScalePressable>
                   ))}
                 </View>
               ) : null}
+            </View>
+          ) : earningsList.length ? (
+            /**
+             * ⚠️⚠️ **2026-11-29 新增** —— **没有前瞻卡时的「财报日历列表」兜底**。
+             *
+             * ## 为什么
+             *
+             * 原来财报列表**嵌在前瞻大卡里面**
+             * ⇒ `preview` 为 `null`（`/news/earnings-preview` 后端无数据）
+             * ⇒ **整个列表都不渲染** ⇒ 财报站频道只能看到新闻列表。
+             *
+             * 而现在**财报日历接口已有真实数据**（Yahoo，187 条）
+             * ⇒ 必须**独立渲染**，不能被 `preview` 卡住。
+             */
+            <View style={[st.erp, { backgroundColor: colors.card, boxShadow: cardShadowCss(colors.isDark) }]}>
+              <View style={st.erpHead}>
+                <View style={[st.erpLogo, { backgroundColor: colors.card, borderColor: colors.line }]}>
+                  <Text style={{ color: colors.t1, fontWeight: '700', fontSize: 11 }}>
+                    财报
+                  </Text>
+                </View>
+                <View style={{ flex: 1 }}>
+                  <Text style={[st.erpName, { color: colors.t1, fontSize: FONT_SIZE.title * fontScale }]}>
+                    美股财报日历
+                  </Text>
+                  <Text style={{ color: colors.t2, fontSize: FONT_SIZE.caption * fontScale }}>
+                    未来 30 天 · 共 {earningsList.length} 家
+                  </Text>
+                </View>
+                <ScalePressable
+                  onPress={() => navigation.navigate('EarningsCalendar')}
+                  scale={0.94}
+                  duration={120}
+                  style={[
+                    st.remind,
+                    {
+                      backgroundColor: 'transparent',
+                      borderColor: colors.line,
+                    },
+                  ]}
+                >
+                  <Text style={{ color: colors.t2, fontSize: 12 * fontScale }}>全部 ›</Text>
+                </ScalePressable>
+              </View>
+
+              <View style={[st.erpMore, { borderTopColor: colors.line }]}>
+                {earningsList.slice(0, 6).map((e) => (
+                  <ScalePressable
+                    key={e.code}
+                    onPress={() => navigation.navigate('Detail', { code: e.code })}
+                    scale={0.98}
+                    duration={120}
+                    style={st.erpMoreRow}
+                  >
+                    <View style={st.earnLogo}>
+                      <Text style={{ color: colors.t1, fontWeight: '700', fontSize: 10 }}>
+                        {e.logoText}
+                      </Text>
+                    </View>
+                    <View style={{ flex: 1 }}>
+                      <Text style={{ color: colors.t1, fontSize: 13.5 * fontScale, fontWeight: '500' }}>
+                        {e.name}
+                      </Text>
+                      <Text style={{ color: colors.t2, fontSize: FONT_SIZE.caption * fontScale }}>
+                        {e.when}
+                      </Text>
+                    </View>
+                    <Text style={{ color: colors.t2, fontSize: FONT_SIZE.caption * fontScale }}>
+                      预估营收{' '}
+                      <Text style={{ color: colors.t1, fontWeight: '600' }}>
+                        {fmtRev(e.rev).text}
+                      </Text>
+                    </Text>
+                  </ScalePressable>
+                ))}
+              </View>
             </View>
           ) : null)}
 

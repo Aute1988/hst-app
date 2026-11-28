@@ -1388,6 +1388,56 @@ async def us_symbols_with_names(
         return [], {}
 
 
+async def hk_symbols_with_names(
+    limit: int = 200,
+) -> tuple[list[str], dict[str, str]]:
+    """取港股代码 + 中文名（**给 Yahoo 财报日历用**）。
+
+    @return `(symbols, names)`
+       - `symbols` = **Yahoo 港股代码**（`0700.HK` / `9988.HK`）
+       - `names`   = `{'0700.HK': '腾讯控股', ...}`
+
+    ⚠️ **我们库里的代码是 `hk00700`** ⇒ 要转成 Yahoo 的 `0700.HK`。
+    ⚠️ **按成交额倒序**取 ⇒ 优先覆盖**活跃股**（活跃股才有财报日）。
+    """
+    conn = await _pg_conn()
+    try:
+        async with conn.cursor() as cur:
+            await cur.execute(
+                """
+                SELECT s.code, s.name
+                FROM md_symbol s
+                LEFT JOIN md_tick t ON t.code = s.code
+                WHERE s.market = 'HK'
+                GROUP BY s.code, s.name
+                ORDER BY max(COALESCE(t.amount, 0)) DESC
+                LIMIT %s
+                """,
+                (limit,),
+            )
+            rows = await cur.fetchall()
+        symbols: list[str] = []
+        names: dict[str, str] = {}
+        for r in rows:
+            code = str(r.get("code") or "").strip().lower()
+            if not code.startswith("hk"):
+                continue
+            digits = code[2:]
+            if not digits.isdigit():
+                continue
+            # `hk00700` → `0700.HK`（Yahoo 港股代码：**4 位** + `.HK`）
+            # ⚠️ **5 位会 404 / 返回空**（实测 `00700.HK` ⇒ count=0）
+            yahoo = f"{digits[-4:].zfill(4)}.HK"
+            symbols.append(yahoo)
+            nm = str(r.get("name") or "").strip()
+            if nm:
+                names[yahoo] = nm
+        return symbols, names
+    except Exception as e:  # noqa: BLE001
+        log.warning("hk_symbols_with_names failed: %s", e)
+        return [], {}
+
+
 async def ticks_for_day(market: str, day: str) -> list[dict]:
     """取某市场某天的**1 分钟 K 线**（`md_kline` period='1m'）。
     ⚠️⚠️ **为什么用 1m K 线而不是 `md_tick`** ——

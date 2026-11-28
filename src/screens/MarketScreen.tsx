@@ -143,7 +143,7 @@ export function MarketScreen() {
   const navigation = useNavigation<Nav>();
   const insets = useSafeAreaInsets();
   const { width: winW } = useWindowDimensions();
-  const { colors, fontScale, cycleTheme, up, headerFg } = useTheme();
+  const { colors, fontScale, cycleTheme, headerFg } = useTheme();
   const [tab, setTab] = useState('A股');
   const [refreshing, setRefreshing] = useState(false);
 
@@ -429,12 +429,24 @@ export function MarketScreen() {
    *
    * 市场页底部的「财报日历」小卡之前用静态 `EARNINGS_LIST`（假数据），
    * 现在一律用后端返回（实测 6 条真实财报）。
+   *
+   * ⚠️⚠️ **2026-11-29** —— **按当前市场 Tab 分别拉取**：
+   *   - 美股 Tab ⇒ `?market=US`
+   *   - 港股 Tab ⇒ `?market=HK`
+   *
+   * ## 为什么必须分开拉
+   *
+   * 之前**不管哪个 Tab 都拉同一份数据** ⇒ 切到「港股」Tab 时，
+   * 「财报日历」区块显示的却是**美股**财报（串台）。
+   * 而现在后端**真的同时支持 US / HK** ⇒ 必须按 Tab 传 `market`。
    */
   const [remoteEarnings, setRemoteEarnings] = useState<ApiEarnings[]>([]);
   useEffect(() => {
     if (isAuditMode()) return;
     let alive = true;
-    api.content.fetchEarningsCalendar().then(
+    // ⚠️ 只有 HK / US 两个 Tab 有「财报日历」区块
+    if (mkt !== 'HK' && mkt !== 'US') return;
+    api.content.fetchEarningsCalendar(mkt).then(
       (r) => {
         if (alive) setRemoteEarnings(r ?? []);
       },
@@ -443,7 +455,7 @@ export function MarketScreen() {
     return () => {
       alive = false;
     };
-  }, []);
+  }, [mkt]);
 
   /**
    * ⚠️ **纯后端数据**（2026-11-12）—— 不再回退静态 `SECTOR_DEFS`。
@@ -991,13 +1003,26 @@ export function MarketScreen() {
                   {e.name}
                 </Text>
                 <Text style={{ color: colors.t3, fontSize: 12 * fontScale, marginTop: 2 }}>
-                  {(e.slot ?? '').replace('发布', '')}
+                  {/**
+                   * ⚠️ **2026-11-29** —— 原型是 `10-28 盘后`（**日期 + 盘前盘后**）
+                   *   （`20261102.html` L1515：`<small>10-28 盘后</small>`）
+                   * ⇒ 之前只显示「盘后」⇒ 少了日期，看不出是哪天的财报。
+                   */}
+                  {[
+                    e.date?.slice(5) ?? '',
+                    (e.slot ?? '').replace('发布', ''),
+                  ]
+                    .filter(Boolean)
+                    .join(' ')}
                 </Text>
               </View>
             </View>
             <Text style={{ color: colors.t2, fontSize: 12 * fontScale }}>
               预估营收{' '}
-              <Text style={{ color: up, fontWeight: '600' }}>
+              {/**
+               * ⚠️ **2026-11-29** —— `rev` 现在是**金额**（`11.46B`）不是增速 % ⇒ 用中性色。
+               */}
+              <Text style={{ color: colors.t1, fontWeight: '600' }}>
                 {e.rev ? String(e.rev) : '—'}
               </Text>
             </Text>
