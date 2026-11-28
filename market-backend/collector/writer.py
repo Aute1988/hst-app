@@ -1342,6 +1342,52 @@ async def us_symbols(limit: int = 50) -> list[str]:
         return []
 
 
+async def us_symbols_with_names(
+    limit: int = 300,
+) -> tuple[list[str], dict[str, str]]:
+    """取美股代码 + 中文名（**给 Yahoo 财报日历用**）。
+
+    @return `(symbols, names)`
+       - `symbols` = `['AAPL', 'MSFT', ...]`（大写纯代码，Yahoo 用）
+       - `names`   = `{'AAPL': '苹果', ...}`
+
+    ⚠️ **按成交额倒序**取 ⇒ 优先覆盖**活跃股**（活跃股才有财报日）。
+    """
+    conn = await _pg_conn()
+    try:
+        async with conn.cursor() as cur:
+            await cur.execute(
+                """
+                SELECT s.code, s.name
+                FROM md_symbol s
+                LEFT JOIN md_tick t ON t.code = s.code
+                WHERE s.market = 'US'
+                GROUP BY s.code, s.name
+                ORDER BY max(COALESCE(t.amount, 0)) DESC
+                LIMIT %s
+                """,
+                (limit,),
+            )
+            rows = await cur.fetchall()
+        symbols: list[str] = []
+        names: dict[str, str] = {}
+        for r in rows:
+            code = str(r.get("code") or "")
+            if code.startswith("gb_"):
+                code = code[3:]
+            code = code.upper()
+            if not code:
+                continue
+            symbols.append(code)
+            nm = str(r.get("name") or "").strip()
+            if nm:
+                names[code] = nm
+        return symbols, names
+    except Exception as e:  # noqa: BLE001
+        log.warning("us_symbols_with_names failed: %s", e)
+        return [], {}
+
+
 async def ticks_for_day(market: str, day: str) -> list[dict]:
     """取某市场某天的**1 分钟 K 线**（`md_kline` period='1m'）。
     ⚠️⚠️ **为什么用 1m K 线而不是 `md_tick`** ——

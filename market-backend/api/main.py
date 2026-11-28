@@ -36,6 +36,12 @@ try:
 except ImportError:  # pragma: no cover
     import yahoo_index_kline  # type: ignore[no-redef]
 
+# ⚠️ **美股财报日历**（2026-11-29）—— 老后端两套都返回空数组 ⇒ 自己爬 Yahoo
+try:
+    from collector import yahoo_earnings
+except ImportError:  # pragma: no cover
+    import yahoo_earnings  # type: ignore[no-redef]
+
 # ⚠️ **腾讯增强层** —— 补市值 / 换手率 / 主动买卖 / 五档
 #   （tickflow 不提供这些字段，见 `api/tx_enrich.py` 顶部说明）
 try:
@@ -241,6 +247,8 @@ async def _startup():
         index_kline.set_redis(r)
         # ⚠️ **Yahoo 指数 K 线也要 Redis 缓存**（TTL 5 分钟 ⇒ 避开 Yahoo 限流）
         yahoo_index_kline.set_redis(r)
+        # ⚠️ **美股财报日历也要 Redis 缓存**（TTL 1 小时）
+        yahoo_earnings.set_redis(r)
         logger.info("tx enrich + index kline cache ready")
     except Exception as e:  # noqa: BLE001
         logger.warning("tx enrich init failed: %s", e)
@@ -479,6 +487,70 @@ async def pre_post(
     return envelope({"session": sess, "list": []})
 
 
+# GET /news/earnings-calendar  —— 美股财报日历（自建，2026-11-29）
+# --------------------------------------------------------------------------
+
+@app.get("/news/earnings-calendar")
+async def earnings_calendar(
+    market: str = Query("US", description="US（目前只支持美股）"),
+    limit: int = Query(300, ge=1, le=1000),
+):
+    """
+    美股财报日历 —— **老后端接口的等价实现**（自己爬 Yahoo）。
+
+    ⚠️ **口径对齐**（`ApiEarnings`）：
+       `{ dayOffset, date, name, code, slot, eps, rev }`
+       - `dayOffset` = 距今天数
+       - `date`      = `YYYY-MM-DD`（**美东**）
+       - `code`      = **纯代码**（`AAPL`）⇒ 前端 `toFront()` 会转
+       - `slot`      = `盘前发布` / `盘后发布`
+
+    ## 为什么自己爬（2026-11-29 实测）
+
+    老后端（`api.hoor8.cn` / `api.oqmpgz.cn`）**两套都返回空数组**：
+    ```
+    GET /news/earnings-calendar            → {"code":0,"data":{"list":[]}}
+    GET /news/earnings-calendar?market=US  → 同样空
+    ```
+    ⚠️ **登录后（Bearer token）依然空** ⇒ 是后端本身没数据。
+
+    ⇒ 改用 **Yahoo `v7/finance/quote`**（批量 50 只/次）
+       ⇒ `earningsTimestampStart` = **下次财报日**。
+
+    ⚠️ **缓存**：进程内 5 分钟 + Redis 1 小时（Yahoo 有限流）。
+    """
+    if (market or "US").upper() != "US":
+        # 非美股 ⇒ 回落老后端
+        try:
+            legacy = await _legacy_get(f"/news/earnings-calendar?market={market}")
+            if isinstance(legacy, list):
+                return envelope({"list": legacy})
+        except Exception as e:  # noqa: BLE001
+            logger.warning("legacy earnings fallback failed: %s", e)
+        return envelope({"list": []})
+
+    try:
+        symbols, names = await writer.us_symbols_with_names(limit=limit)
+        if not symbols:
+            return envelope({"list": []})
+        rows = await yahoo_earnings.fetch_us_earnings(symbols, names)
+    except Exception as e:  # noqa: BLE001
+        logger.warning("earnings calendar failed: %s", e)
+        rows = []
+
+    if not rows:
+        # ⚠️ 爬不到 ⇒ 回落老后端（万一以后老后端补上数据）
+        try:
+            legacy = await _legacy_get("/news/earnings-calendar")
+            if isinstance(legacy, list) and legacy:
+                return envelope({"list": legacy})
+        except Exception as e:  # noqa: BLE001
+            logger.warning("legacy earnings fallback failed: %s", e)
+
+    return envelope({"list": rows})
+
+
+# --------------------------------------------------------------------------
 # --------------------------------------------------------------------------
 # GET /market/indices/{code}/constituents  —— 指数成分股（自建，2026-11-28）
 # --------------------------------------------------------------------------

@@ -2,6 +2,7 @@
  * 资讯 / 活动 / 客服 / 配置
  */
 import { get, post } from './client';
+import { MARKET_API_BASE } from './config';
 import type {
   ApiActivity,
   ApiBanner,
@@ -74,8 +75,28 @@ export async function fetchFlash(): Promise<ApiFlash[]> {
  * 7.5 / 7.6 财报
  * ------------------------------------------------------------------ */
 
+/**
+ * 财报日历（`GET /news/earnings-calendar`）。
+ *
+ * ⚠️⚠️ **2026-11-29 改走自建行情后端** —— 老后端**两套环境都返回空数组**：
+ * ```
+ * GET https://api.hoor8.cn/news/earnings-calendar → {"code":0,"data":{"list":[]}}
+ * GET https://api.oqmpgz.cn/news/earnings-calendar → 同样空
+ * ```
+ * ⚠️ **登录后（Bearer token）依然空** ⇒ 是后端本身没数据，
+ *    不是权限 / 前端解析问题。
+ *
+ * ⇒ 现在走 `MARKET_API_BASE`（`data.vbkr.app`）的**自建实现**
+ *    （Yahoo `v7/finance/quote` 批量爬 ⇒ 缓存 1 小时）。
+ *
+ * ⚠️ 口径不变：`{ dayOffset, date, name, code, slot, eps, rev }`
+ *    - `code` 是**纯代码**（`AAPL`）⇒ 详情页跳转要 `toFront()`
+ *    - `date` 是**美东**日期
+ */
 export async function fetchEarningsCalendar(): Promise<ApiEarnings[]> {
-  const data = await get<{ list: ApiEarnings[] }>('/news/earnings-calendar');
+  const data = await get<{ list: ApiEarnings[] }>('/news/earnings-calendar', {
+    base: MARKET_API_BASE,
+  });
   return data?.list ?? [];
 }
 
