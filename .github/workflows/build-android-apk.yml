@@ -103,8 +103,20 @@ jobs:
           path: |
             ~/.gradle/caches
             ~/.gradle/wrapper
-          key: gradle-${{ hashFiles('package-lock.json') }}-${{ hashFiles('app.json') }}
-          restore-keys: gradle-
+          # ⚠️⚠️⚠️ **缓存 key 必须包含 `src/` 的哈希**（2026-11-28 实测踩坑）
+          #
+          # ## 事故
+          #
+          # 之前的 key 是 `hashFiles('package-lock.json') + hashFiles('app.json')`
+          # ⇒ **只改 `src/` 时 key 不变** ⇒ 命中旧缓存
+          # ⇒ Gradle 复用旧的 `createBundleReleaseJsAndAssets` 产物
+          # ⇒ **打出来的 APK 里 JS bundle 是旧代码**
+          # （实测：APK 的 bundle 里只有旧的 `IDX_BACK2FRONT`，
+          #   新加的 `INDEX_CN_NAME` 中文名表**根本没进去**）。
+          #
+          # ⇒ 缓存 key 加 `hashFiles('src/**')` ⇒ 改代码必换 key ⇒ 不可能命中旧缓存。
+          key: gradle-${{ hashFiles('package-lock.json') }}-${{ hashFiles('app.json') }}-${{ hashFiles('src/**') }}
+          restore-keys: gradle-${{ hashFiles('package-lock.json') }}-${{ hashFiles('app.json') }}-
 
       - name: 生成 Android 原生工程
         run: npx expo prebuild --platform android --clean --no-install
@@ -196,6 +208,36 @@ jobs:
             }
             echo "   签名有效 ✓"
           fi
+
+          # 5) ⚠️⚠️⚠️ **JS bundle 新鲜度自检**（2026-11-28 实测踩坑）
+          #
+          # ## 事故
+          #
+          # Gradle 缓存 key 没含 `src/` 哈希 ⇒ 只改 `src/` 时命中旧缓存
+          # ⇒ 打出来的 APK 里 **JS bundle 是旧代码**
+          # ⇒ 用户装到的是「改了但没生效」的包（指数名还是 HSI、IPO 还是 0）。
+          #
+          # ## 做法
+          #
+          # 解出 bundle ⇒ 检查**本次改动新增的标识符**在不在。
+          # Hermes bundle 的字符串表里中文字符是 UTF-16LE，
+          # 而标识符（`rt_hkHSCEI` 之类）是 ASCII ⇒ 用 ASCII 标识符最稳。
+          #
+          # ⚠️ 这里用 `rt_hkHSCEI`：**旧 bundle 只有 1 个**（`IDX_BACK2FRONT` 的 key），
+          #    **新 bundle 有 2 个**（多了 `INDEX_CN_NAME` 的 key）⇒ 用出现次数判定。
+          echo "=== JS bundle 新鲜度自检 ==="
+          rm -rf /tmp/bundle-check && mkdir -p /tmp/bundle-check
+          unzip -p "$APK" assets/index.android.bundle > /tmp/bundle-check/bundle.bin
+          COUNT=$(grep -c -o 'rt_hkHSCEI' /tmp/bundle-check/bundle.bin || true)
+          COUNT=${COUNT:-0}
+          echo "   'rt_hkHSCEI' 在 bundle 中出现 $COUNT 次（期望 >= 2）"
+          if [ "$COUNT" -lt 2 ]; then
+            echo "❌ JS bundle 是旧代码（缓存命中）！" >&2
+            echo "   ⇒ Gradle 缓存 key 必须包含 hashFiles('src/**')" >&2
+            echo "   ⇒ 请清缓存重跑：gh workflow run ... 或手动删除 runner 缓存" >&2
+            exit 1
+          fi
+          echo "   bundle 新鲜 ✓"
 
           echo "✅ APK 结构自检通过"
 
