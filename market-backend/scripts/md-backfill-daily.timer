@@ -1,0 +1,14 @@
+[Unit]
+Description=MD market data daily incremental backfill (HK/US minute klines)
+
+[Timer]
+# ⚠️ 每天 06:05 触发（避开美股/港股开盘，纯粹补历史缺口）
+OnCalendar=*-*-* 06:05:00
+# ⚠️ 开机后若错过了触发点，立刻补跑一次
+Persistent=true
+# 随机延迟 0~300 秒，避免多机同时打上游
+RandomizedDelaySec=300
+Unit=md-backfill-daily.service
+
+[Install]
+WantedBy=timers.target

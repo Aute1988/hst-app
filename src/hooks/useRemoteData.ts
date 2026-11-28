@@ -36,7 +36,7 @@ import {
   getUniverseVersion,
 } from '../data/backendUniverse';
 import { subscribeFunds, getFundsVersion } from '../data/funds';
-import { toMs } from '../utils/format';
+import { toMs, normalizeDigits } from '../utils/format';
 import { isAuditMode } from '../utils/audit';
 import { waitForToken } from '../api/tokenReady';
 import { fetchQuotesShared } from '../api/quoteCache';
@@ -324,6 +324,12 @@ export interface RemoteIndex {
   change?: number;
   /** ⚠️ **涨跌额**（后端仅美股指数填了；A/港股恒为 0） */
   change_price?: number;
+  /**
+   * ⭐⭐ **2026-11-28** —— **数据时刻**（Unix **秒**）。
+   *
+   * ⇒ 休市日用它算「快照截止日」（见 `src/utils/marketHoliday.ts`）。
+   */
+  t?: number;
 }
 
 /**
@@ -427,7 +433,8 @@ async function loadIndices(): Promise<void> {
             mkt: i.mkt,
             p: i.p,
             prev: i.prev,
-            d: i.d ?? 2,
+            // ⚠️ `d` = **小数位数**（契约字段）⇒ 夹紧，防后端口径错误导致 `toFixed` 抛错
+            d: normalizeDigits(i.d, 2),
             idx: true,
             change: i.change,
           }),
@@ -1410,7 +1417,19 @@ export interface BookLevel {
   volume: number;
 }
 
-/** 拉取五档盘口 */
+/**
+ * 拉取五档盘口。
+ *
+ * ⭐⭐ **2026-11-28 —— 页面打开才订阅盘口**。
+ *
+ * ## 为什么
+ *
+ * TickFlow WS 硬上限 200 标的、盘口上限 15 只
+ * ⇒ 之前后端按「成交额最大」挑 15 只 ⇒ **和用户看的股票无关** ⇒ 盘口永远空。
+ *
+ * ⇒ 现在：**页面挂载 ⇒ 订阅该标的；页面卸载 ⇒ 退订**。
+ *   后端 collector 3 秒内读到 ⇒ 重连 WS 并订阅 ⇒ 盘口开始推送。
+ */
 export function useRemoteOrderBook(
   code: string,
 ): { bids: BookLevel[]; asks: BookLevel[]; loading: boolean } {
@@ -1423,6 +1442,10 @@ export function useRemoteOrderBook(
   useEffect(() => {
     let alive = true;
     if (!code || AUDIT) return;
+
+    // ⚠️ 先订阅 ⇒ 让后端开始推该标的的盘口
+    void api.market.subscribeDepth([code]);
+
     api.market.fetchOrderBook(code).then(
       (r) => {
         if (!alive) return;
@@ -1440,6 +1463,8 @@ export function useRemoteOrderBook(
     );
     return () => {
       alive = false;
+      // ⚠️ 页面关闭 ⇒ 退订（否则一直占着 15 个名额）
+      void api.market.unsubscribeDepth([code]);
     };
   }, [code]);
 

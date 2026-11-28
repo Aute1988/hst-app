@@ -1,0 +1,211 @@
+/**
+ * ⭐⭐ **自建行情后端的推送 Socket**（2026-11-28 新增）
+ *
+ * ## 为什么和 `socket.ts` 分开
+ *
+ * `src/api/socket.ts` 连的是**老后端**的 Socket 网关（`api.oqmpgz.cn:2348`），
+ * 负责**账户/交易/消息**类推送（订单状态、用户消息…）。
+ *
+ * 而**行情推送**（价格、五档盘口）现在来自**我们自建的后端**：
+ * ```
+ * data.vbkr.app:2348  ← 我们的 WS 网关（market-backend/ws/main.py）
+ * ```
+ *
+ * ⇒ 两者**协议不同**、**服务器不同** ⇒ 必须分开连。
+ *
+ * ## 协议
+ *
+ * 我们的网关**复刻了老后端的 `globevent` 格式** ⇒
+ * 前端 `src/api/pushParser.ts` 的解析逻辑**一行不用改**。
+ *
+ * 订阅（与老后端一致，前端 `socket.ts` 的 `rpc('/user/sub')` 形式）：
+ * ```json
+ * { "actions": "/user/sub", "method": "POST", "code": "1-usersub",
+ *   "data": { "action": "sub", "codes": ["sh600519"] } }
+ * ```
+ *
+ * ⚠️ **不需要 token** —— 我们的网关不做鉴权（只推公开行情）。
+ */
+import { toBack } from './codeAdapter';
+import { MARKET_SOCKET_HOST } from './config';
+
+const SOCKET_PORT = 2348;
+
+/** 从 `MARKET_API_BASE` 推导 WS 地址（https ⇒ wss） */
+function marketSocketBase(): string {
+  const scheme = MARKET_SOCKET_HOST.startsWith('http')
+    ? (MARKET_SOCKET_HOST.startsWith('https') ? 'wss' : 'ws')
+    : 'wss';
+  return `${scheme}://${MARKET_SOCKET_HOST}:${SOCKET_PORT}/api`;
+}
+
+/** 推送消息结构（与 `src/api/socket.ts` 的 `SocketMessage` 同构） */
+export interface MarketSocketMessage {
+  actions?: string;
+  data?: unknown;
+  code?: string;
+  message?: string;
+  type?: string;
+}
+
+type PushHandler = (m: MarketSocketMessage) => void;
+
+let sock: WebSocket | null = null;
+let connecting = false;
+let manuallyClosed = false;
+let reconnectAttempts = 0;
+let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+const handlers = new Set<PushHandler>();
+const subscribed = new Set<string>();
+let seq = 0;
+
+/**
+ * 连接（幂等）。
+ *
+ * ⚠️ **不探端口** —— 我们的网关跟 API 同机、必然可用；
+ *    探针反而会让弱网下首屏多等 2.5 秒。
+ */
+export function connectMarketSocket(): void {
+  if (sock && (sock.readyState === 0 || sock.readyState === 1)) return;
+  if (connecting) return;
+  manuallyClosed = false;
+  connecting = true;
+
+  let ws: WebSocket;
+  try {
+    ws = new WebSocket(marketSocketBase());
+  } catch {
+    connecting = false;
+    scheduleReconnect();
+    return;
+  }
+  sock = ws;
+
+  ws.onopen = () => {
+    connecting = false;
+    reconnectAttempts = 0;
+    /** 重连后补发订阅 */
+    if (subscribed.size) {
+      void sendSub(Array.from(subscribed));
+    }
+  };
+
+  ws.onmessage = (ev) => {
+    let m: MarketSocketMessage;
+    try {
+      m = JSON.parse(String(ev.data)) as MarketSocketMessage;
+    } catch {
+      return;
+    }
+    /** 协议级心跳 */
+    if (m.type === 'ping') {
+      try {
+        ws.send(JSON.stringify({ type: 'pong' }));
+      } catch {
+        /* ignore */
+      }
+      return;
+    }
+    handlers.forEach((h) => {
+      try {
+        h(m);
+      } catch {
+        /* 忽略单个回调异常 */
+      }
+    });
+  };
+
+  ws.onerror = () => {
+    /* onclose 会紧随其后 */
+  };
+
+  ws.onclose = () => {
+    sock = null;
+    if (!manuallyClosed) scheduleReconnect();
+  };
+}
+
+function scheduleReconnect(): void {
+  if (manuallyClosed || reconnectTimer) return;
+  const delay = Math.min(5000 * 2 ** reconnectAttempts, 60000);
+  reconnectAttempts += 1;
+  reconnectTimer = setTimeout(() => {
+    reconnectTimer = null;
+    connectMarketSocket();
+  }, delay);
+}
+
+async function sendSub(codes: string[]): Promise<void> {
+  if (!codes.length || !sock || sock.readyState !== 1) return;
+  seq += 1;
+  try {
+    sock.send(
+      JSON.stringify({
+        actions: '/user/sub',
+        method: 'POST',
+        code: `${seq}-usersub`,
+        data: { action: 'sub', codes },
+      }),
+    );
+  } catch {
+    /* ignore —— 会在 onopen 时补发 */
+  }
+}
+
+/** 订阅行情推送（页面/详情页用） */
+export async function subscribeMarketPush(codes: string[]): Promise<void> {
+  if (!codes.length) return;
+  const back = codes.map((c) => toBack(c));
+  back.forEach((c) => subscribed.add(c));
+  connectMarketSocket();
+  await sendSub(back);
+}
+
+/** 退订 */
+export async function unsubscribeMarketPush(codes: string[]): Promise<void> {
+  if (!codes.length) return;
+  const back = codes.map((c) => toBack(c));
+  back.forEach((c) => subscribed.delete(c));
+  if (!sock || sock.readyState !== 1) return;
+  seq += 1;
+  try {
+    sock.send(
+      JSON.stringify({
+        actions: '/user/unsub',
+        method: 'POST',
+        code: `${seq}-userunsub`,
+        data: { action: 'unsub', codes: back },
+      }),
+    );
+  } catch {
+    /* ignore */
+  }
+}
+
+/** 注册推送回调 */
+export function onMarketPush(h: PushHandler): () => void {
+  handlers.add(h);
+  return () => handlers.delete(h);
+}
+
+/** 当前是否已连接 */
+export function isMarketSocketOpen(): boolean {
+  return !!sock && sock.readyState === 1;
+}
+
+/** 关闭（不再自动重连） */
+export function closeMarketSocket(): void {
+  manuallyClosed = true;
+  if (reconnectTimer) {
+    clearTimeout(reconnectTimer);
+    reconnectTimer = null;
+  }
+  if (sock) {
+    try {
+      sock.close();
+    } catch {
+      /* ignore */
+    }
+    sock = null;
+  }
+}

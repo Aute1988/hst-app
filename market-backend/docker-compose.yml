@@ -1,0 +1,228 @@
+# =============================================================================
+# 华盛通 · 自建行情后端
+# =============================================================================
+# collector  采集：数据源 → 归一化 → Redis → PG
+# api        HTTP ：读 Redis/PG，对外 5 个行情接口
+# ws         WS   ：行情推送网关（复刻老后端 globevent 格式）
+# redis      热缓存
+# postgres   时序库（TimescaleDB）
+# =============================================================================
+
+name: hst-market
+
+services:
+  postgres:
+    image: timescale/timescaledb:latest-pg16
+    container_name: md-postgres
+    restart: always
+    environment:
+      POSTGRES_USER: md
+      POSTGRES_PASSWORD: ${PG_PASSWORD:-md}
+      POSTGRES_DB: market
+      TZ: Asia/Shanghai
+    volumes:
+      - pg-data:/var/lib/postgresql/data
+      - ./db/schema.sql:/docker-entrypoint-initdb.d/01-schema.sql:ro
+    command:
+      - postgres
+      - -c
+      - shared_preload_libraries=timescaledb
+      - -c
+      - max_connections=200
+      - -c
+      - work_mem=32MB
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U md -d market"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    shm_size: 512mb
+
+  redis:
+    image: redis:7-alpine
+    container_name: md-redis
+    restart: always
+    command: >
+      redis-server
+      --appendonly yes
+      --maxmemory 4gb
+      --maxmemory-policy allkeys-lru
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  collector:
+    build:
+      context: ./collector
+    container_name: md-collector
+    restart: always
+    depends_on:
+      redis:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
+    environment:
+      TICKFLOW_API_KEY: ${TICKFLOW_API_KEY}
+      TICKFLOW_BASE_URL: ${TICKFLOW_BASE_URL:-https://api.tickflow.org}
+      REDIS_URL: redis://redis:6379/0
+      PG_URL: postgresql://md:${PG_PASSWORD:-md}@postgres:5432/market
+      POLL_INTERVAL_CN: ${POLL_INTERVAL_CN:-5}
+      POLL_INTERVAL_HK: ${POLL_INTERVAL_HK:-10}
+      POLL_INTERVAL_US: ${POLL_INTERVAL_US:-10}
+      # ⚠️⚠️ **2026-11-28 实测（真实代码）**：TickFlow WS 限额是
+      #   **每连接 200 个 unique symbol**（quotes + depth 共享配额）
+      #   ⇒ **多条连接可线性扩容** ⇒ 多个用户看不同的股完全能满足
+      #   ⇒ collector 用**连接池**实现，深度分片按 WS_DEPTH_PER_CONN
+      DEPTH_MAX_SYMBOLS: ${DEPTH_MAX_SYMBOLS:-1000}
+      WS_SYMBOLS_PER_CONN: ${WS_SYMBOLS_PER_CONN:-200}
+      WS_DEPTH_PER_CONN: ${WS_DEPTH_PER_CONN:-50}
+      WS_MAX_CONNS: ${WS_MAX_CONNS:-20}
+      TZ: Asia/Shanghai
+    volumes:
+      - ./collector:/app:ro
+    logging:
+      driver: json-file
+      options: { max-size: "50m", max-file: "5" }
+
+  api:
+    build:
+      context: .
+      dockerfile: api/Dockerfile
+    container_name: md-api
+    restart: always
+    depends_on:
+      redis:
+        condition: service_healthy
+    environment:
+      REDIS_URL: redis://redis:6379/0
+      PG_URL: postgresql://md:${PG_PASSWORD:-md}@postgres:5432/market
+      # ⚠️ 2026-11-28 —— 行业板块要拉 tickflow 的「申万行业 universe」清单
+      TICKFLOW_API_KEY: ${TICKFLOW_API_KEY}
+      TICKFLOW_BASE_URL: ${TICKFLOW_BASE_URL:-https://api.tickflow.org}
+      TZ: Asia/Shanghai
+    ports:
+      - "8000:8000"
+    volumes:
+      - ./api:/app:ro
+      # ⚠️ `api/main.py` 用 `from collector import writer`
+      #    ⇒ collector 挂在 `/collector`，且 `/` 要在 PYTHONPATH（见 Dockerfile）
+      - ./collector:/collector:ro
+    logging:
+      driver: json-file
+      options: { max-size: "50m", max-file: "5" }
+
+  ws:
+    build:
+      context: .
+      dockerfile: ws/Dockerfile
+    container_name: md-ws
+    restart: always
+    depends_on:
+      redis:
+        condition: service_healthy
+    environment:
+      REDIS_URL: redis://redis:6379/0
+      TZ: Asia/Shanghai
+    ports:
+      - "2348:2348"
+    volumes:
+      - ./ws:/app:ro
+    logging:
+      driver: json-file
+      options: { max-size: "50m", max-file: "5" }
+
+  # ------------------------------------------------------------------------
+  # 历史 K 线回填（一次性任务，用 `docker compose run --rm backfill` 触发）
+  # ------------------------------------------------------------------------
+  backfill:
+    build:
+      context: ./collector
+      dockerfile: Dockerfile
+    container_name: md-backfill
+    profiles: ["tools"]
+    depends_on:
+      redis:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
+    environment:
+      TICKFLOW_API_KEY: ${TICKFLOW_API_KEY}
+      TICKFLOW_BASE_URL: ${TICKFLOW_BASE_URL:-https://api.tickflow.org}
+      REDIS_URL: redis://redis:6379/0
+      PG_URL: postgresql://md:${PG_PASSWORD:-md}@postgres:5432/market
+      TZ: Asia/Shanghai
+    volumes:
+      - ./collector:/app:ro
+    entrypoint: ["python", "backfill.py"]
+    command: ["--years", "2", "--period", "1d", "--concurrency", "20"]
+
+  # ------------------------------------------------------------------------
+  # 分钟 K 线回填（一次性任务）
+  #   docker compose run --rm --entrypoint python backfill backfill_minutes.py \
+  #       --period 15m --concurrency 8 --rate 6
+  #
+  # ⚠️ 用 **batch** 端点（100 标的/请求）⇒ 比单标的快约 100 倍
+  # ⚠️ 数据源历史下限 2025-09-12 ⇒ 拿不到更早的分钟线
+  # ------------------------------------------------------------------------
+  backfill_minutes:
+    build:
+      context: ./collector
+      dockerfile: Dockerfile
+    container_name: md-backfill-min
+    profiles: ["tools"]
+    depends_on:
+      redis:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
+    environment:
+      TICKFLOW_API_KEY: ${TICKFLOW_API_KEY}
+      TICKFLOW_BASE_URL: ${TICKFLOW_BASE_URL:-https://api.tickflow.org}
+      REDIS_URL: redis://redis:6379/0
+      PG_URL: postgresql://md:${PG_PASSWORD:-md}@postgres:5432/market
+      TZ: Asia/Shanghai
+    volumes:
+      - ./collector:/app:ro
+    entrypoint: ["python", "backfill_minutes.py"]
+    # ⚠️ 限流实测：conc=3 / rate=1.5 ⇒ ~170 sym/s，全 200
+    # ⚠️ **只回填 A 股**（港股/美股无分钟 K 权限 ⇒ 403 NO_KLINE_PERMISSION）
+    command: ["--period", "15m", "--concurrency", "3", "--rate", "1.0"]
+
+  # ------------------------------------------------------------------------
+  # 港股 / 美股 分钟 K 线回填（一次性任务）
+  #
+  # ⚠️⚠️ 数据源的分钟 K 权限**只覆盖 A 股**（港美股 403 NO_KLINE_PERMISSION）
+  #   ⇒ 港美股分钟线改用 **东方财富** 公开接口（push2his.eastmoney.com）
+  #   —— 唯一同时覆盖港股 + 美股 + 全分钟周期（1/5/15/30/60m）的免费源
+  # ⚠️ 东财只保留近期数据（5m ≈ 1450 根 ≈ 1 个月）⇒ 靠**每日增量**累积
+  # ------------------------------------------------------------------------
+  backfill_hkus_minutes:
+    build:
+      context: ./collector
+      dockerfile: Dockerfile
+    container_name: md-backfill-hkus
+    profiles: ["tools"]
+    depends_on:
+      redis:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
+    environment:
+      REDIS_URL: redis://redis:6379/0
+      PG_URL: postgresql://md:${PG_PASSWORD:-md}@postgres:5432/market
+      TZ: Asia/Shanghai
+    volumes:
+      - ./collector:/app:ro
+    entrypoint: ["python", "backfill_hkus_minutes.py"]
+    # ⚠️ 主力源 = **Yahoo**（免费源里唯一能给 2 年的：1h/2y = 3486 根）
+    #    5m/15m/30m = 85 天；东财 / 新浪只做兜底
+    # ⚠️ Yahoo 实测 9~10 req/s 稳定 ⇒ rate 6 / conc 8
+    command: ["--period", "5m", "--markets", "HK,US", "--concurrency", "8", "--rate", "6.0"]
+
+volumes:
+  pg-data:
+  redis-data:

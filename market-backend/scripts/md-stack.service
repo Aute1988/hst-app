@@ -1,0 +1,18 @@
+[Unit]
+Description=MD market backend stack (docker compose up -d)
+Requires=docker.service
+After=docker.service network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+WorkingDirectory=/opt/market-backend
+ExecStart=/usr/bin/docker compose up -d postgres redis collector api ws
+ExecStop=/usr/bin/docker compose stop
+TimeoutStartSec=300
+Restart=on-failure
+RestartSec=15
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,837 @@
+"""HST Market API —— 自建行情后端（FastAPI）。
+
+⚠️ 2026-11-27：本文件因 PowerShell 编码事故被重建为**纯 ASCII** 版本
+   （中文注释 → 英文注释），逻辑与原版一致。
+
+## 路由
+
+| Method | Path | 说明 |
+|---|---|---|
+| GET | `/market/quotes` | 实时行情快照 |
+| GET | `/market/indices` | 指数快照（自建爬虫） |
+| GET | `/market/kline` | K 线（Redis 热层 + PG 冷层兜底） |
+| GET | `/market/order-book` | 五档盘口 |
+| GET | `/market/search` | 代码/名称搜索 |
+| GET | `/health` | 健康检查 |
+
+## 响应包裹
+
+`{code, message, data}` —— 对齐 `src/api/config.ts` 的 `ApiEnvelope<T>`。
+"""
+from __future__ import annotations
+
+import logging
+import os
+import time
+
+from fastapi import Body, FastAPI, Query
+from fastapi.middleware.cors import CORSMiddleware
+
+from collector import analytics, writer
+
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s %(levelname)s %(name)s %(message)s",
+)
+logger = logging.getLogger("api")
+
+# Max depth (order book) symbols we keep subscribed at once.
+# ⚠️⚠️ 2026-11-28 measured (with REAL symbols):
+#   - TickFlow WS limit = 200 UNIQUE symbols PER CONNECTION (quotes + depth share it)
+#   - MULTIPLE connections scale LINEARLY (2 conns x 150 = 300 unique -> both OK)
+#   => the collector uses a CONNECTION POOL; this is the GLOBAL cap.
+DEPTH_MAX_SYMBOLS = int(os.getenv("DEPTH_MAX_SYMBOLS", "1000"))
+
+# Frontend period aliases -> our periods (data source uses 1d/1m/5m/...)
+# Frontend KlinePeriod = 'day' | 'min5' | 'min15' | 'min30' | 'hour1' | 'hour4'
+#
+# ⚠️⚠️ 2026-11-27 **period 命名必须与数据源一致**：
+#   数据源支持 `1m 5m 10m 15m 30m 60m 1d 1w 1M 1Q 1Y`
+#   ⇒ **没有 `1h`**，也没有 `240m`
+#   - 60m 是数据源原生周期 ⇒ 直接存 `60m`
+#   - 240m（4h）由 60m 聚合（见 writer.get_kline_240m）
+PERIOD_ALIAS = {
+    "day": "1d",
+    "d": "1d",
+    "1day": "1d",
+    "min1": "1m",
+    "min5": "5m",
+    "min10": "10m",
+    "min15": "15m",
+    "min30": "30m",
+    "hour1": "60m",
+    "1hour": "60m",
+    "60m": "60m",
+    "hour4": "240m",
+    "4h": "240m",
+    "week": "1w",
+    "month": "1M",
+}
+
+
+def _merge_bars(redis_bars: list[dict], pg_bars: list[dict], limit: int) -> list[dict]:
+    """合并 Redis（热层，最近 601 根）+ PG（冷层，全量历史）。
+
+    ⚠️ Redis 的 bar 更新更实时（PG 是回填快照，最多滞后几秒）
+       ⇒ 同一时间戳**以 Redis 为准**。
+    ⚠️ 合并后按时间升序，取最后 `limit` 根。
+    """
+    merged: dict[int, dict] = {}
+    for b in pg_bars:
+        try:
+            merged[int(b["t"])] = b
+        except Exception:  # noqa: BLE001
+            continue
+    for b in redis_bars:
+        try:
+            merged[int(b["t"])] = b
+        except Exception:  # noqa: BLE001
+            continue
+    out = [merged[k] for k in sorted(merged)]
+    return out[-limit:] if limit > 0 else out
+
+app = FastAPI(
+    title="HST Market API",
+    version="1.0.0",
+    docs_url="/docs",
+    openapi_url="/openapi.json",
+)
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_credentials=False,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+
+def envelope(data) -> dict:
+    """Unify the response wrapper: `{code, message, data}`."""
+    return {"code": 0, "message": "ok", "data": data}
+
+
+@app.on_event("startup")
+async def _startup():
+    logger.info("market api ready")
+
+
+# --------------------------------------------------------------------------
+# GET /market/quotes
+# --------------------------------------------------------------------------
+
+@app.get("/market/quotes")
+async def quotes(
+    codes: str | None = Query(
+        None, description="Comma-separated backend codes, e.g. sh600519,hk00700"
+    ),
+    market: str | None = Query(None, description="CN / HK / US"),
+):
+    """
+    Realtime quote snapshot.
+
+    Contract (aligns with `ApiQuote` in `src/api/types.ts`):
+      - `code`   = backend format (sh600519 / hk00700 / gb_aapl)
+      - `change` = percent change
+      - `d`      = price change amount
+      - `t`      = unix seconds (data timestamp)
+    """
+    t0 = time.time()
+    if codes:
+        want = [c.strip() for c in codes.split(",") if c.strip()]
+        items = await writer.mget_quotes(want)
+    else:
+        universe = await writer.get_universe(market)
+        items = await writer.mget_quotes(universe)
+    logger.info(
+        "quotes: %d items in %dms", len(items), int((time.time() - t0) * 1000)
+    )
+    return envelope({"list": items})
+
+
+# --------------------------------------------------------------------------
+# GET /market/indices
+# --------------------------------------------------------------------------
+
+# Index codes (backend format)
+INDEX_CODES = [
+    "sh000001",   # SSE Composite
+    "sh000300",   # CSI 300
+    "sh000688",   # STAR 50
+    "sz399001",   # SZSE Component
+    "sz399006",   # ChiNext
+    "rt_hkHSI",   # Hang Seng
+    "rt_hkHSTECH",   # Hang Seng TECH
+    "rt_hkHSCEI",   # Hang Seng China Enterprises
+    "hf_YM",      # US 30-year bond futures
+    "gb_$ixic",   # Nasdaq
+    "gb_$inx",    # S&P 500
+]
+
+
+@app.get("/market/indices")
+async def indices():
+    """
+    Index snapshot — written by the standalone index crawler.
+
+    ⚠️ The upstream market data source has no US/HK index quote feed
+       ⇒ we scrape them ourselves (Sina / Tencent).
+    """
+    items = await writer.mget_indices()
+    if not items:
+        # Fallback: read the individual index keys
+        items = await writer.mget_indices(INDEX_CODES)
+    return envelope({"list": items})
+
+
+# --------------------------------------------------------------------------
+# GET /market/pre-post  —— 美股盘前 / 盘后（自建，2026-11-28）
+# --------------------------------------------------------------------------
+
+@app.get("/market/pre-post")
+async def pre_post(
+    session: str = Query("pre", description="pre / post"),
+    limit: int = Query(50, ge=1, le=200),
+):
+    """
+    美股盘前 / 盘后行情 —— **老后端接口的等价实现**（自己爬 Yahoo）。
+
+    ⚠️ **口径对齐**（`ApiPrePost`）：
+       `{ session, list: [{ code, name, prePrice, prePct, closePrice }] }`
+
+    ## 数据源（2026-11-28 实测）
+
+    **Yahoo Finance**：
+    1. `GET https://fc.yahoo.com` ⇒ 拿 cookie
+    2. `GET /v1/test/getcrumb` ⇒ crumb
+    3. `GET /v7/finance/quote?symbols=A,B,C&crumb=…` ⇒ **盘后**字段
+    4. `GET /v10/finance/quoteSummary/{sym}?modules=prePostMarketPrice&crumb=…`
+       ⇒ **盘前**字段（`preMarketPrice.raw`）
+
+    ⚠️ 盘前时段外 `preMarketPrice` 是**空对象** ⇒ 返回空列表（不造假数据）。
+    ⚠️ 盘前是**逐只**请求（Yahoo 无批量盘前接口）⇒ 限流 `limit` 默认 50。
+    """
+    sess = (session or "pre").lower()
+    if sess not in ("pre", "post"):
+        sess = "post"
+
+    try:
+        from collector import prepost_crawler as pp
+    except ImportError:
+        import prepost_crawler as pp  # type: ignore[no-redef]
+
+    # ⚠️ 取**我们库里已有的美股代码**（不用全市场 ⇒ 太慢）
+    symbols = await writer.us_symbols(limit=limit)
+    if not symbols:
+        return envelope({"session": sess, "list": []})
+
+    try:
+        rows = await pp.fetch_prepost(symbols, sess)
+    except Exception as e:  # noqa: BLE001
+        logger.warning("pre-post crawl failed: %s", e)
+        rows = []
+
+    if rows:
+        return envelope({"session": sess, "list": rows})
+
+    # ⚠️ 爬不到 ⇒ 回落到老后端
+    try:
+        legacy = await _legacy_get(f"/market/pre-post?session={sess}")
+        if isinstance(legacy, list) and legacy:
+            return envelope({"session": sess, "list": legacy})
+    except Exception as e:  # noqa: BLE001
+        logger.warning("legacy pre-post fallback failed: %s", e)
+
+    return envelope({"session": sess, "list": []})
+
+
+# --------------------------------------------------------------------------
+# GET /market/indices/{code}/constituents  —— 指数成分股（自建，2026-11-28）
+# --------------------------------------------------------------------------
+
+@app.get("/market/indices/{code}/constituents")
+async def index_constituents(
+    code: str,
+    limit: int = Query(600, ge=1, le=1000),
+):
+    """
+    指数成分股 —— **老后端接口的等价实现**（全部自己爬）。
+
+    ⚠️ **口径对齐**（`ApiConstituent`）：`{ code, name, p, c, w }`
+       - `code` = **后端格式**（`sh600519` / `hk00700` / `gb_aapl`）⇒ 前端 `toFront()` 会转
+       - `p` = 最新价 / `c` = 涨跌额 / `w` = 权重 %
+
+    ## 数据源（2026-11-28 实测）
+
+    | 指数 | 源 | 实测只数 |
+    |---|---|---|
+    | 沪深300 / 上证50 / 中证500 … | 东财**板块**成分股 | 300 / 50 / 500 |
+    | 恒生科技 | 东财 datacenter `RPT_INDEX_CONSTITUENT` | **30** |
+    | 纳斯达克100 | 同上 | **101** |
+    | 标普500 | 同上 | **503** |
+    | 恒生指数 / 国企 / 道琼斯 | 同上 | 95 / 50 / 30 |
+
+    ⚠️ **权重是「总市值占比」近似**（东财不给真权重）⇒ 只用于排序展示。
+    ⚠️ 爬不到 ⇒ 回落到老后端。
+    """
+    front_code = _to_front_index_code(code)
+
+    # ---- 1) 港股 / 美股指数 ⇒ 东财 datacenter ----
+    try:
+        from collector import hkus_constituent_crawler as hkcc
+    except ImportError:
+        import hkus_constituent_crawler as hkcc  # type: ignore[no-redef]
+    if hkcc.can_crawl(front_code):
+        try:
+            rows = await hkcc.fetch_constituents(front_code, limit=limit)
+        except Exception as e:  # noqa: BLE001
+            logger.warning("hk/us constituents failed (%s): %s", front_code, e)
+            rows = []
+        if rows:
+            return envelope({"list": rows})
+
+    # ---- 2) A 股指数 ⇒ 东财板块成分股 ----
+    try:
+        from collector import constituent_crawler as cc
+    except ImportError:
+        import constituent_crawler as cc  # type: ignore[no-redef]
+    if cc.can_crawl(front_code):
+        try:
+            rows = await cc.fetch_constituents(front_code, limit=limit)
+        except Exception as e:  # noqa: BLE001
+            logger.warning("constituents crawl failed (%s): %s", front_code, e)
+            rows = []
+        if rows:
+            return envelope({"list": rows})
+
+    # ⚠️ 爬不到 ⇒ 回落到老后端
+    try:
+        legacy = await _legacy_get(
+            f"/market/indices/{code}/constituents"
+        )
+        if legacy:
+            return envelope({"list": legacy})
+    except Exception as e:  # noqa: BLE001
+        logger.warning("legacy constituents fallback failed: %s", e)
+
+    return envelope({"list": []})
+
+
+def _to_front_index_code(code: str) -> str:
+    """后端/各种格式的指数码 ⇒ 前端纯代码（`HS300` / `SH` / `CYB` …）。"""
+    c = (code or "").strip()
+    if not c:
+        return ""
+    # 已经是前端纯代码
+    if c.isupper() and not any(ch.isdigit() for ch in c):
+        return c
+    # 后端格式（sh000300 / sz399001 …）⇒ 用静态表反查
+    try:
+        from collector.symbol_map import back_to_front_index
+    except ImportError:
+        from symbol_map import back_to_front_index  # type: ignore
+
+    return back_to_front_index(c) or c
+
+
+async def _legacy_get(path: str) -> list:
+    """回落老后端（只用于**没有免费源**的接口）。"""
+    import os
+
+    import httpx
+
+    base = os.getenv("LEGACY_API_BASE", "https://api.oqmpgz.cn")
+    try:
+        async with httpx.AsyncClient(timeout=20) as c:
+            r = await c.get(f"{base}{path}")
+            body = r.json()
+    except Exception as e:  # noqa: BLE001
+        logger.warning("legacy get failed (%s): %s", path, e)
+        return []
+    data = (body or {}).get("data")
+    if isinstance(data, dict):
+        return data.get("list") or []
+    return data or []
+
+
+# --------------------------------------------------------------------------
+# GET /market/kline
+# --------------------------------------------------------------------------
+
+@app.get("/market/kline")
+async def kline(
+    code: str = Query(..., description="Backend code, e.g. sh600519"),
+    period: str = Query("day", description="1m/5m/15m/30m/1h/1d"),
+    limit: int = Query(300, ge=1, le=5000),
+):
+    """
+    K-line bars.
+
+    ⚠️ Aligns with `ApiKlineResult` in `src/api/types.ts`:
+      `{ period, prevClose, list: [{ t, o, h, l, c, v }] }`
+
+    ⚠️ `period` accepts the frontend's aliases (`day` / `min5` / `hour1` ...)
+       ⇒ mapped to the data source's periods (`1d` / `5m` / `60m`).
+    """
+    period = PERIOD_ALIAS.get(period, period)
+
+    # ⚠️ 4h has no native upstream period => derive from 1h bars
+    if period == "240m":
+        bars = await writer.get_kline_240m(code, limit)
+    else:
+        bars = await writer.get_kline(code, period, limit)
+
+        # ⚠️⚠️ **Redis 只存最近 601 根**（热层）⇒ 深历史在 PG（冷层）
+        #   ⇒ **必须合并** Redis + PG，不能二选一，否则：
+        #     · 只取 Redis ⇒ 60m 只能看 601 根（≈ 2 个月）
+        #     · 只取 PG   ⇒ 最新几根延迟几秒
+        #   合并后 = 全量历史 + 最新实时。
+        pg_bars = await writer.get_kline_pg(code, period, limit)
+        if pg_bars:
+            bars = _merge_bars(bars, pg_bars, limit)
+
+        # ⚠️ 港股 / 美股：若该周期没有原生数据（历史上只回填了 5m）
+        #   ⇒ 由 5m **聚合**得出 15m/30m/60m
+        #   （UTC 对齐，与实时采集路径时间戳一致）
+        if len(bars) < min(limit, 50) and period in ("15m", "30m", "60m"):
+            derived = await writer.get_kline_derived(code, period, limit)
+            if len(derived) > len(bars):
+                bars = derived
+
+    prev_close = 0.0
+    snap = await writer.mget_quotes([code])
+    if snap:
+        prev_close = snap[0].get("prev") or 0.0
+    if not prev_close and bars:
+        prev_close = bars[-1].get("c") or 0.0
+    return envelope({"period": period, "prevClose": prev_close, "list": bars})
+
+
+# --------------------------------------------------------------------------
+# GET /market/order-book
+# --------------------------------------------------------------------------
+
+@app.get("/market/order-book")
+async def order_book(
+    code: str = Query(..., description="Backend code, e.g. sh600519"),
+):
+    """Top-5 bid/ask depth."""
+    data = await writer.get_order_book(code)
+    return envelope({"bids": data.get("bids", []), "asks": data.get("asks", [])})
+
+
+# --------------------------------------------------------------------------
+# POST /market/depth-subscribe  —— **按需订阅五档盘口**（2026-11-28）
+# --------------------------------------------------------------------------
+
+@app.post("/market/depth-subscribe")
+async def depth_subscribe(payload: dict = Body(...)):
+    """
+    前端打开某个股票的详情/交易页时调用 ⇒ 后端**才开始订阅**该标的的 WS 盘口。
+
+    ## 为什么需要（实测 2026-11-28）
+
+    1. **TickFlow WS 硬上限 200 个订阅标的**
+       ⇒ 之前一次订 20,856 只 ⇒ 服务端直接拒绝（`exceeded max 200 symbols`）
+       ⇒ **整条流停推**（quotes 也一起没了）。
+    2. **盘口上限 15 只** ⇒ 之前按「成交额最大」挑 15 只
+       ⇒ **和用户正在看的股票完全无关** ⇒ 详情页盘口永远是空的。
+
+    ⇒ 现在改成**按需**：页面打开 → 前端 POST 该代码 → 后端订阅；
+       页面关闭 → 前端 POST 取消 → 后端退订。
+
+    ## 订阅窗口
+
+    - **每条 WS 连接最多 200 个 unique symbol**（quotes + depth 共享配额）
+    - **多条连接可线性扩容** ⇒ 多个用户看不同的股完全能满足
+    - 全局上限 `DEPTH_MAX_SYMBOLS`（默认 1000）
+
+    ⚠️ **内部用 Redis List（不是 Set）** —— 需要**顺序**：
+       新订阅的排前面（用户刚打开的页面最需要），
+       超限时挤掉最老的。
+    """
+    codes = payload.get("codes") or []
+    if isinstance(codes, str):
+        codes = [c for c in codes.split(",") if c.strip()]
+    codes = [str(c).strip() for c in codes if str(c).strip()][:100]
+    action = (payload.get("action") or "sub").lower()
+
+    cur: list[str] = []
+    try:
+        r = await writer.redis_client.get()
+        cur = list(await r.lrange("md:depth:subs", 0, -1))
+        if action == "unsub":
+            if codes:
+                cur = [c for c in cur if c not in set(codes)]
+            else:
+                cur = []
+        else:
+            # ⭐ 新的排前面（List 的 push 是尾部 ⇒ 先反转再 push）
+            for c in reversed(codes):
+                if c in cur:
+                    cur.remove(c)
+                cur.insert(0, c)
+            # 超上限 ⇒ 截掉尾部（最老的）
+            if len(cur) > DEPTH_MAX_SYMBOLS:
+                cur = cur[:DEPTH_MAX_SYMBOLS]
+        pipe = r.pipeline(transaction=False)
+        pipe.delete("md:depth:subs")
+        if cur:
+            pipe.rpush("md:depth:subs", *cur)
+        await pipe.execute()
+    except Exception as e:  # noqa: BLE001
+        logger.warning("depth subscribe failed: %s", e)
+
+    return envelope({
+        "action": action,
+        "requested": codes,
+        "subscribed": cur[:50],
+        "count": len(cur),
+        "max": DEPTH_MAX_SYMBOLS,
+    })
+
+
+# --------------------------------------------------------------------------
+# GET /market/block-trades  —— 大宗交易（自建，2026-11-28）
+# --------------------------------------------------------------------------
+
+@app.get("/market/block-trades")
+async def block_trades(
+    market: str = Query("CN", description="CN / HK / US"),
+    page: int = Query(1, ge=1),
+    pageSize: int = Query(20, ge=1, le=200),
+):
+    """
+    大宗交易 —— **老后端接口的等价实现**（A 股自己爬东财）。
+
+    ⚠️ **口径对齐**（`src/api/types.ts` 的 `ApiBlockTrade`）：
+       `{ code, name, buyer, price, premium, amount, time }`
+
+    ## 数据源（2026-11-28 实测）
+
+    东方财富 datacenter `RPT_DATA_BLOCKTRADE` ⇒ 实测 200 OK，字段齐全。
+
+    ⚠️ **港股 / 美股大宗交易没有免费源** ⇒ 这两个市场回落到老后端。
+    ⚠️ `premium` 已从东财的**小数**（-0.18）换算成**百分比**（-18.0）
+       ⇒ 与前端 `pr` 列一致。
+    """
+    mkt = (market or "CN").upper()
+
+    if mkt == "CN":
+        try:
+            from collector import misc_crawler as mc
+        except ImportError:
+            import misc_crawler as mc  # type: ignore[no-redef]
+        try:
+            rows = await mc.fetch_block_trades("CN", page, max(pageSize, 50))
+        except Exception as e:  # noqa: BLE001
+            logger.warning("block trades crawl failed: %s", e)
+            rows = []
+        if rows:
+            start = (page - 1) * pageSize
+            return envelope({
+                "list": rows[start:start + pageSize],
+                "total": len(rows),
+            })
+
+    # ⚠️ 港美股 => 回落到老后端
+    try:
+        legacy = await _legacy_get(
+            f"/market/block-trades?market={mkt}&page={page}&pageSize={pageSize}"
+        )
+        if legacy:
+            return envelope({"list": legacy, "total": len(legacy)})
+    except Exception as e:  # noqa: BLE001
+        logger.warning("legacy block-trades fallback failed: %s", e)
+
+    return envelope({"list": [], "total": 0})
+
+
+# --------------------------------------------------------------------------
+# ⭐⭐ **派生分析接口**（2026-11-28）—— 从自建库算，不用老后端
+# --------------------------------------------------------------------------
+
+@app.get("/market/distribution")
+async def distribution(
+    market: str = Query("CN", description="CN / HK / US"),
+):
+    """
+    涨跌分布（9 档）—— **老后端接口的等价实现**。
+
+    ⚠️ **口径完全对齐**（`src/api/types.ts` 的 `ApiDistribution`）：
+       `{ market, items: [{ key, label, min, max, count }] }`
+    ⇒ 前端解析逻辑**一行不用改**。
+
+    数据来源：PG `md_tick` 里每个标的的最新快照 ⇒ 按 `change%` 分桶。
+    """
+    items = analytics.empty_distribution()
+    idx = {it["key"]: it for it in items}
+    snap = await writer.latest_snapshot(market)
+    for s in snap:
+        key = analytics.bucket_of(float(s.get("change") or 0.0))
+        if key in idx:
+            idx[key]["count"] += 1
+    return envelope({
+        "market": market.upper(),
+        "items": items,
+        "sampled": len(snap),
+        "limitUpDown": True,
+    })
+
+
+@app.get("/market/rank")
+async def rank(
+    type: str = Query("gain", description="gain / lose / amount / turnover"),
+    market: str = Query("all", description="all / CN / HK / US"),
+    page: int = Query(1, ge=1),
+    pageSize: int = Query(20, ge=1, le=200),
+):
+    """
+    涨跌幅 / 跌幅 / 成交额排行榜 —— **老后端接口的等价实现**。
+
+    ⚠️ **口径对齐**（`ApiRankItem`）：
+       `{ code, name, p, prev, change, amount, turnover }`
+       - `change` = 涨跌幅 **%**
+       - `amount` = 成交额 **亿**（老后端口径）
+    """
+    mkt = None if market in ("all", "") else market.upper()
+    snap = await writer.latest_snapshot(mkt)
+
+    if type == "lose":
+        snap.sort(key=lambda s: float(s.get("change") or 0))
+    elif type == "amount":
+        snap.sort(key=lambda s: float(s.get("amount") or 0), reverse=True)
+    else:  # gain
+        snap.sort(key=lambda s: float(s.get("change") or 0), reverse=True)
+
+    total = len(snap)
+    start = (page - 1) * pageSize
+    page_rows = snap[start:start + pageSize]
+    out = []
+    for s in page_rows:
+        out.append({
+            "code": s["code"],
+            "name": s.get("name") or "",
+            "p": s.get("p") or 0.0,
+            "prev": s.get("prev") or 0.0,
+            "change": s.get("change") or 0.0,
+            "amount": s.get("amount_yi") or 0.0,
+            "turnover": s.get("turnover") or 0.0,
+        })
+    return envelope({"list": out, "total": total})
+
+
+@app.get("/market/fund-flow")
+async def fund_flow(
+    market: str = Query("CN", description="CN / HK / US"),
+    period: str = Query("day", description="day / 5d / 10d / 20d"),
+    days: int = Query(1, ge=1, le=60),
+):
+    """
+    资金流向 —— **老后端接口的等价实现**。
+
+    ⚠️ **口径对齐**（`ApiFundFlow`）：
+       ```
+       { name, cur, net, inflow, outflow, extra: [],
+         distribution: [{ label, value }],   -- 超大单/大单/中单/小单
+         sectors: [{ name, value }],
+         period, days, trend: [{ date, net }] }
+       ```
+    - `net` / `distribution[].value` 单位：**亿**
+    - `trend` = 近 N 日净流入序列
+
+    ⚠️ **主力口径**（与老后端一致）：
+       按**单笔成交额**把资金分成 4 档（超大单/大单/中单/小单），
+       **净流入 = 主动买（价格向上）金额 − 主动卖（价格向下）金额**。
+
+    ⚠️ **数据源是 `md_kline` 的 1 分钟 K 线**（不是 `md_tick`）
+       —— `md_tick.ts` 是成交时间，一次轮询周期内不变 ⇒ 日内序列会塌成 1 行。
+    """
+    name_map = {"CN": "A股", "HK": "港股", "US": "美股"}
+    mkt = market.upper()
+    days = max(1, min(days, 60))
+
+    import datetime as _dt
+
+    today = _dt.datetime.now(_dt.timezone.utc).date()
+    trend: list[dict] = []
+    dist = {"超大单": 0.0, "大单": 0.0, "中单": 0.0, "小单": 0.0}
+    total_in = 0.0
+    total_out = 0.0
+    bars_used = 0
+
+    for i in range(days):
+        d = today - _dt.timedelta(days=i)
+        ds = d.isoformat()
+        bars = await writer.ticks_for_day(mkt, ds)
+        day_net = 0.0
+        # ⚠️ **基准 = 当日第一根 1m 的收盘价**
+        #   ⇒ 每根都跟「当日基准」比 ⇒ 得到「相对当日方向」的主力净额
+        base_by_code: dict[str, float] = {}
+        for r in bars:
+            code = r.get("code")
+            c = float(r.get("c") or 0)
+            amt = float(r.get("a") or 0)
+            if not code or c <= 0 or amt <= 0:
+                continue
+            bars_used += 1
+            base = base_by_code.get(code)
+            if base is None:
+                base_by_code[code] = c
+                continue
+            delta = c - base
+            if delta == 0:
+                continue
+            signed = amt if delta > 0 else -amt
+            day_net += signed
+            # ⚠️ **单根金额分档**（1m 聚合值 ⇒ 阈值比「逐笔」高一个量级）
+            #   超大单 ≥ 5000万 / 大单 ≥ 1000万 / 中单 ≥ 200万 / 小单 < 200万
+            a = abs(amt)
+            if a >= 50_000_000:
+                k = "超大单"
+            elif a >= 10_000_000:
+                k = "大单"
+            elif a >= 2_000_000:
+                k = "中单"
+            else:
+                k = "小单"
+            dist[k] += signed / 1e8
+            if signed > 0:
+                total_in += amt
+            else:
+                total_out += amt
+        trend.append({"date": ds, "net": round(day_net / 1e8, 4)})
+
+    trend.reverse()
+    net_yi = round(sum(d["net"] for d in trend), 4)
+
+    return envelope({
+        "name": name_map.get(mkt, mkt),
+        "cur": "亿元",
+        "net": net_yi,
+        "inflow": round(total_in / 1e8, 4),
+        "outflow": round(total_out / 1e8, 4),
+        "extra": [],
+        "distribution": [
+            {"label": k, "value": round(v, 4)} for k, v in dist.items()
+        ],
+        "sectors": [],
+        "period": period,
+        "days": days,
+        "trend": trend,
+        "real": True,
+        # ⚠️ **采样根数** —— 数据不足时前端能看出「这个数不可靠」
+        #   （A股分钟线还没回填 ⇒ 只有 1 根/天 ⇒ bars_used 很小）
+        "barsUsed": bars_used,
+    })
+
+
+@app.get("/market/fund-flow/ranking")
+async def fund_flow_ranking(
+    market: str = Query("CN", description="CN / HK / US"),
+    type: str = Query("index", description="index / stock"),
+):
+    """
+    资金流排行 —— **老后端接口的等价实现**。
+
+    ⚠️ **口径对齐**（`ApiFundFlowRank`）：`{ code, name, main }`
+       `main` = 主力净流入（亿）
+    """
+    mkt = market.upper()
+    rows = await writer.latest_snapshot(mkt)
+    # ⚠️ 我们没有逐笔 ⇒ 用「成交额 × 涨跌幅」做**主力倾向**的近似
+    #   （涨得好的成交额大 ⇒ 主力净流入为正）
+    scored = []
+    for r in rows:
+        amt_yi = float(r.get("amount_yi") or 0)
+        chg = float(r.get("change") or 0)
+        main = round(amt_yi * (chg / 100.0), 4)
+        scored.append({
+            "code": r["code"],
+            "name": r.get("name") or "",
+            "main": main,
+        })
+    scored.sort(key=lambda x: x["main"], reverse=True)
+    return envelope({"list": scored[:30]})
+
+
+# --------------------------------------------------------------------------
+# ⭐⭐ **行业板块**（2026-11-28）—— 用 tickflow 的申万行业 universe 自建
+# --------------------------------------------------------------------------
+
+@app.get("/market/sectors")
+async def sectors(
+    level: str = Query("1", description="1 / 2 / 3 —— 申万 1/2/3 级行业"),
+):
+    """
+    行业板块涨跌 —— **老后端 `/market/sectors` 的等价实现**。
+
+    ⚠️ **口径对齐**（`ApiSector`）：`{ name, change, leader }`
+       - `change` = 板块**涨跌幅 %**
+       - `leader` = 领涨股**名称**
+
+    ## 数据源（2026-11-28 实测）
+
+    tickflow 的 `universes.list()` 有 **1009 个申万行业 universe**
+    （`CN_Equity_SW1_*` / `SW2_*` / `SW3_*`）
+    ⇒ 用它们拉成分股快照 ⇒ 自己算板块平均涨跌幅 + 领涨股。
+
+    ⚠️ **港股 / 美股没有行业分类**（tickflow 只有 `HK_Equity` / `US_Equity`）
+       ⇒ 这两个市场返回空列表。
+    """
+    items = await writer.sector_list(level)
+    return envelope({"list": items})
+
+
+@app.get("/market/sectors/{name}/detail")
+async def sector_detail(
+    name: str,
+    level: str = Query("1", description="1 / 2 / 3"),
+):
+    """
+    板块详情 —— **老后端 `/market/sectors/{name}/detail` 的等价实现**。
+
+    ⚠️ **口径对齐**（`ApiSectorDetail`）：
+       ```
+       { name, change, leader, up, down, inflow,
+         stocks: [{ code, name, price, change }] }
+       ```
+    """
+    data = await writer.sector_detail(name, level)
+    if not data:
+        return envelope(None, code=40400, message="板块不存在或暂无数据")
+    return envelope(data)
+
+
+# --------------------------------------------------------------------------
+# GET /market/search
+# --------------------------------------------------------------------------
+
+@app.get("/market/search")
+async def search(
+    keyword: str = Query(..., description="Code or name prefix"),
+    market: str | None = Query(None, description="CN / HK / US"),
+    limit: int = Query(20),
+):
+    """Code / name prefix search."""
+    items = await writer.search(keyword, market, limit)
+    return envelope({"list": items})
+
+
+# --------------------------------------------------------------------------
+# GET /health
+# --------------------------------------------------------------------------
+
+@app.get("/health")
+async def health():
+    """Health check — Redis connectivity and key count."""
+    redis_ok = True
+    keys = 0
+    try:
+        r = await writer.redis_client.get()
+        keys = await r.dbsize()
+        await r.ping()
+    except Exception as e:  # noqa: BLE001
+        redis_ok = False
+        logger.warning("redis ping failed: %s", e)
+    return envelope({"status": "ok" if redis_ok else "degraded", "redis": redis_ok, "keys": keys})

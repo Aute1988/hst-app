@@ -151,6 +151,57 @@ function SocketGate({ children }: { children: React.ReactNode }) {
   }, []);
 
   /**
+   * ⭐⭐ **2026-11-28 —— 自建行情后端的推送 Socket**。
+   *
+   * ## 为什么单独一个 Socket
+   *
+   * `api.socket` 连的是**老后端**（`api.oqmpgz.cn:2348`）⇒ 账户/交易/消息推送。
+   * 而**行情推送**（价格、五档盘口）现在来自**我们自建的后端**
+   * （`data.vbkr.app:2348`）⇒ 必须**单独连**。
+   *
+   * ## 协议完全兼容
+   *
+   * 我们的 WS 网关**复刻了老后端的 `globevent` 格式**
+   * ⇒ 复用 `pushParser.parsePushQuotes()` ⇒ **解析逻辑一行不改**。
+   *
+   * ⚠️ 我们的网关**不需要 token**（只推公开行情）⇒ 登录态无关，
+   *    连上就能订阅。
+   */
+  useEffect(() => {
+    if (isAuditMode()) return;
+    let alive = true;
+
+    const offPush = api.marketSocket.onMarketPush((m) => {
+      if (!alive) return;
+      const map = pushParser.parsePushQuotes(m);
+      if (map) setLiveQuotes(map);
+    });
+
+    const cancel = afterFirstFrame(() => {
+      if (!alive) return;
+      api.marketSocket.connectMarketSocket();
+    }, 150);
+
+    return () => {
+      alive = false;
+      cancel();
+      offPush();
+    };
+  }, []);
+
+  /**
+   * 清单就绪 ⇒ 订阅行情推送（自建后端）。
+   *
+   * ⚠️ **不依赖登录态** —— 我们的网关不鉴权。
+   */
+  useEffect(() => {
+    if (isAuditMode()) return;
+    const codes = pushCodes();
+    if (!codes.length) return;
+    void api.marketSocket.subscribeMarketPush(codes).catch(() => {});
+  }, [universeVersion]);
+
+  /**
    * 清单就绪 / 登录态变化 ⇒ 重新订阅（补上之前漏掉的标的）。
    *
    * ⭐ **2026-11-16 P0 修复** —— 登录态变化时**必须重新订阅**。

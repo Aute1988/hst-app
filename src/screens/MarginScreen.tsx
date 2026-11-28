@@ -38,6 +38,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useNavigation } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { useTheme } from '../theme/ThemeContext';
+import { normalizeDigits } from '../utils/format';
 import { NavBar } from '../components/ui';
 import {
   KeyValueRow,
@@ -727,7 +728,8 @@ export function MarginScreen() {
                   </View>
 
                   {/* `pb(k)` = `<b class="num">` */}
-                  <TblNum>{(q?.p ?? 0).toFixed(q?.d ?? 2)}</TblNum>
+                  {/* ⚠️ `q.d` 来自后端 ⇒ 夹紧（否则 `toFixed(2640)` 抛错崩页） */}
+                  <TblNum>{(q?.p ?? 0).toFixed(normalizeDigits(q?.d, 2))}</TblNum>
 
                   {/* 普通文本 */}
                   <TblText>{row.value}</TblText>

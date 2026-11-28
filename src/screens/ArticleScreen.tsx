@@ -27,7 +27,7 @@ import { useToast } from '../components/toast';
 import { useWatchToggle } from '../hooks/useWatchToggle';
 import { useRemoteWatchlist } from '../hooks/useRemoteData';
 import { ALL_QUOTES } from '../data/quotes';
-import { fx, fxOrDash, fmtPercent, calcChange } from '../utils/format';
+import { fx, fxOrDash, fmtPercent, calcChange, normalizeDigits } from '../utils/format';
 import { isAuditMode } from '../utils/audit';
 import * as api from '../api';
 import type { ApiNewsItem } from '../api/types';
@@ -120,9 +120,9 @@ export function ArticleScreen() {
       const q = ALL_QUOTES[r.code];
       const price =
         typeof r.price === 'number' && r.price > 0
-          ? fx(r.price, q?.d ?? 2)
+          ? fx(r.price, normalizeDigits(q?.d, 2))
           : q
-            ? fxOrDash(q.p, q.d)
+            ? fxOrDash(q.p, normalizeDigits(q.d, 2))
             : '--';
       const pctNum =
         typeof r.changePct === 'number' && r.changePct !== 0

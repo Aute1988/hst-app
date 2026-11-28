@@ -47,6 +47,8 @@ import { ALL_QUOTES } from '../data/quotes';
 import { marketStatusText, marketClockText, useTradeTimeVersion } from '../utils/marketSession';
 import { calcChange } from '../utils/format';
 import { useRemoteWatchlist, useRemoteMarket, useRemoteIndices } from '../hooks/useRemoteData';
+import { useMarketHolidayNotice } from '../hooks/useMarketHoliday';
+import { HolidayBanner } from '../components/HolidayBanner';
 import { useAccountGuard } from '../hooks/useAccountGuard';
 import { useWatchToggle } from '../hooks/useWatchToggle';
 import { isAuditMode } from '../utils/audit';
@@ -251,6 +253,16 @@ export function MarketScreen() {
     HK: marketStatusText('HK', marketClockText('HK')),
     US: marketStatusText('US', marketClockText('US')),
   };
+
+  /**
+   * ⭐⭐ **2026-11-28** —— **休市日提示**（用户需求）。
+   *
+   * 周末 / 节假日时行情是**最后一个交易日**的收盘快照 ⇒
+   * 顶部要明确提示「今日 X 股休市 · 展示的是 YYYYMMDD 收盘快照」。
+   *
+   * ⚠️ **按当前 Tab 的市场**判定（A股 Tab 只提示 A股休市）。
+   */
+  const holidayNotice = useMarketHolidayNotice(mkt);
 
   /**
    * ⚠️ **后端指数清单** —— `GET /market/indices`。
@@ -1034,6 +1046,13 @@ export function MarketScreen() {
           <RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={colors.ac} />
         }
       >
+        {/**
+         * ⭐⭐ **2026-11-28** —— **休市日提示横幅**。
+         *
+         * 放在指数卡区块**上方**，让用户第一眼看到「今天休市、数据是旧的」。
+         */}
+        <HolidayBanner notice={holidayNotice} />
+
         {/* ---------------- head：市场名 + 状态 + 指数卡 + 功能宫格 ---------------- */}
         <Block style={st.blockNoMargin}>
           <SectionHeader title={MK_NAME[mkt]} sub={MKT_STATUS[mkt]} />

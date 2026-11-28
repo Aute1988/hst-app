@@ -4,7 +4,9 @@
  * ⚠️ **代码格式**：后端返回**带前缀**代码（`sh600519`），
  * 本模块统一转成前端**纯代码**（`600519`）后再返回。
  */
-import { get } from './client';
+import { get, post } from './client';
+import { MARKET_API_BASE } from './config';
+import type { RequestOptions } from './client';
 import {
   exchToFront,
   guessExch,
@@ -14,6 +16,7 @@ import {
   isIndexCode,
 } from './codeAdapter';
 import { QUOTES } from '../data/quotes';
+import { normalizeDigits } from '../utils/format';
 import type {
   ApiAdr,
   ApiBlockTrade,
@@ -38,9 +41,36 @@ import type {
 import type { Quote } from '../types/market';
 
 /* ------------------------------------------------------------------ *
- * 内部：把后端 quote 转成前端 `Quote`
+ * 🆕 行情后端请求（2026-11-27）
  * ------------------------------------------------------------------ */
 
+/**
+ * ⭐ **自建行情后端的 GET**。
+ *
+ * ## 为什么
+ *
+ * 行情数据（快照 / K 线 / 盘口 / 指数 / 搜索）现在来自**我们自己写的后端**
+ * （`MARKET_API_BASE`），不再来自老后端。
+ *
+ * ## 接口契约
+ *
+ * 我们的后端**原样复刻**了老后端的响应结构（`{code, message, data}`），
+ * 字段也严格对齐 `src/api/types.ts` ⇒ **前端解析逻辑一行不用改**。
+ *
+ * ⚠️ 老后端的其它行情接口（`/market/rank` `/market/fund-flow`
+ *    `/market/sectors` `/market/distribution` …）**没有数据源**，
+ *    仍走老后端 ⇒ 那些函数里继续用 `get<>`，不改成 `mget<>`。
+ */
+function mget<T>(
+  path: string,
+  opts: Omit<RequestOptions, 'method' | 'body'> = {},
+) {
+  return get<T>(path, { ...opts, base: MARKET_API_BASE });
+}
+
+/* ------------------------------------------------------------------ *
+ * 内部：把后端 quote 转成前端 `Quote`
+ * ------------------------------------------------------------------ */
 /**
  * ⭐ **成交额单位归一 + 均价推导**（2026-11-16 实测修复）。
  *
@@ -190,7 +220,10 @@ function toQuote(q: ApiQuote): Quote {
      *    （美股走 `prev` 分支、CN/HK 走 `%` 分支）⇒ 页面不要直接用此字段。
      */
     change: typeof q.change === 'number' && Number.isFinite(q.change) ? q.change : undefined,
-    d: q.d,
+    // ⚠️ `d` = **小数位数**（契约字段）。
+    //    自建后端第一版误传「涨跌额」⇒ `toFixed(2640)` 抛 RangeError ⇒ 整页崩。
+    //    ⇒ 这里统一夹紧（详见 `src/utils/format.ts` 的 `normalizeDigits`）。
+    d: normalizeDigits(q.d),
     idx,
     live: q.live,
     open: q.open,
@@ -222,6 +255,12 @@ function toQuote(q: ApiQuote): Quote {
     activeBuy: q.activeBuy,
     activeSell: q.activeSell,
     activeNet: q.activeNet,
+    /**
+     * ⭐⭐ **2026-11-28** —— **数据时刻**（Unix 秒）。
+     *
+     * ⇒ 休市日用它算「快照截止日」（见 `src/utils/marketHoliday.ts`）。
+     */
+    t: typeof q.t === 'number' && Number.isFinite(q.t) && q.t > 0 ? q.t : undefined,
     marketCap: q.marketCap,
     mktCap: q.mktCap,
     pe: q.pe,
@@ -245,7 +284,7 @@ export async function fetchQuotes(
   market?: 'CN' | 'HK' | 'US',
   codes?: string[],
 ): Promise<Quote[]> {
-  const data = await get<{ list: ApiQuote[] }>('/market/quotes', {
+  const data = await mget<{ list: ApiQuote[] }>('/market/quotes', {
     query: {
       market,
       codes: codes?.length ? codes.map((c) => toBack(c)).join(',') : undefined,
@@ -290,7 +329,12 @@ export async function safeQuotesByCodes(
 ): Promise<Quote[]> {
   if (!codes?.length) return [];
   try {
-    const data = await get<{ list: ApiQuote[] }>('/market/quotes', {
+    // ⚠️⚠️ **2026-11-28 修复 —— 必须走 `mget`（自建行情后端）**
+    //   原来这里用的是 `get<>` ⇒ 打的是**老后端** `api.oqmpgz.cn`
+    //   ⇒ `fetchQuotesShared`（所有页面的行情源）优先调用本函数
+    //   ⇒ **我们自建的库/采集器完全没被前端用上**。
+    //   ⇒ 现在统一走 `MARKET_API_BASE`（`data.vbkr.app`）。
+    const data = await mget<{ list: ApiQuote[] }>('/market/quotes', {
       query: {
         market,
         codes: codes.map((c) => toBack(c, market)).join(','),
@@ -319,10 +363,16 @@ export interface IndexQuote {
   change?: number;
   /** ⚠️ **涨跌额**（后端仅美股指数填了；A/港股恒为 0） */
   change_price?: number;
+  /**
+   * ⭐⭐ **2026-11-28** —— **数据时刻**（Unix **秒**）。
+   *
+   * ⇒ 休市日用它算「快照截止日」（见 `src/utils/marketHoliday.ts`）。
+   */
+  t?: number;
 }
 
 export async function fetchIndices(): Promise<IndexQuote[]> {
-  const data = await get<{ list: ApiIndex[] }>('/market/indices');
+  const data = await mget<{ list: ApiIndex[] }>('/market/indices');
   return (data?.list ?? []).map((i) => {
     /**
      * ⚠️ **2026-11-12** —— 后端指数清单返回的是**纯代码**：
@@ -382,7 +432,9 @@ export async function fetchConstituents(
   for (const c of candidates) {
     if (!c) continue;
     try {
-      const data = await get<{ list: ApiConstituent[] }>(
+      // ⭐ 2026-11-28 —— 迁到自建后端
+      //   （A 股指数我们自己爬东财板块成分；港美股指数后端内部回落老后端）
+      const data = await mget<{ list: ApiConstituent[] }>(
         `/market/indices/${encodeURIComponent(c)}/constituents`,
       );
       const list = data?.list ?? [];
@@ -471,7 +523,7 @@ export async function fetchKline(
   period: KlinePeriod = 'day',
   limit?: number,
 ): Promise<ApiKlineResult> {
-  const data = await get<ApiKlineResult>('/market/kline', {
+  const data = await mget<ApiKlineResult>('/market/kline', {
     query: { code: toBack(code), period, limit },
   });
   /**
@@ -530,10 +582,65 @@ export async function fetchKline(
  * ------------------------------------------------------------------ */
 
 export async function fetchOrderBook(code: string): Promise<ApiOrderBookResult> {
-  const data = await get<ApiOrderBookResult>('/market/order-book', {
+  const data = await mget<ApiOrderBookResult>('/market/order-book', {
     query: { code: toBack(code) },
   });
   return { bids: data?.bids ?? [], asks: data?.asks ?? [] };
+}
+
+/* ------------------------------------------------------------------ *
+ * 3.5b ⭐ **按需订阅五档盘口**（2026-11-28）
+ * ------------------------------------------------------------------ */
+
+/**
+ * ⭐⭐ **页面打开才订阅盘口**（2026-11-28 新增）。
+ *
+ * ## 背景（实测）
+ *
+ * 1. **TickFlow WS 硬上限 200 个订阅标的**
+ *    ⇒ 之前一次订 20,856 只 ⇒ 服务端直接拒绝
+ *    ⇒ `exceeded max 200 symbols` ⇒ **整条流停推**（quotes 也一起没了）。
+ * 2. **盘口上限 15 只**
+ *    ⇒ 之前按「成交额最大」挑 15 只 ⇒ **和用户正在看的股票完全无关**
+ *    ⇒ 详情页 / 交易页的五档盘口**永远是空的**。
+ *
+ * ## 新机制
+ *
+ * ```
+ * 页面挂载 → subscribeDepth([code])  → POST /market/depth-subscribe
+ *          → 后端写入 Redis md:depth:subs → collector 3 秒内读到
+ *          → WS 重连并订阅该标的的 depth ⇒ 盘口开始推送
+ * 页面卸载 → unsubscribeDepth([code])
+ * ```
+ *
+ * ⚠️ 后端最多同时保留 **15 只**（数据源上限）⇒ 超了挤掉最早的。
+ *
+ * @param action `'sub'` 订阅 / `'unsub'` 退订
+ */
+export async function updateDepthSubscription(
+  codes: string[],
+  action: 'sub' | 'unsub' = 'sub',
+): Promise<void> {
+  if (!codes.length) return;
+  try {
+    await post(
+      '/market/depth-subscribe',
+      { action, codes: codes.map((c) => toBack(c)) },
+      { base: MARKET_API_BASE },
+    );
+  } catch {
+    /* 盘口是增强功能 ⇒ 失败不影响页面 */
+  }
+}
+
+/** 订阅盘口（页面打开时） */
+export function subscribeDepth(codes: string[]): Promise<void> {
+  return updateDepthSubscription(codes, 'sub');
+}
+
+/** 退订盘口（页面关闭时） */
+export function unsubscribeDepth(codes: string[]): Promise<void> {
+  return updateDepthSubscription(codes, 'unsub');
 }
 
 /* ------------------------------------------------------------------ *
@@ -554,7 +661,7 @@ export async function fetchSearch(
   market?: 'CN' | 'HK' | 'US',
   limit = 20,
 ): Promise<SearchItem[]> {
-  const data = await get<{ list: ApiSearchItem[] }>('/market/search', {
+  const data = await mget<{ list: ApiSearchItem[] }>('/market/search', {
     query: { keyword, market, limit },
   });
   return (data?.list ?? []).map((s) => {
@@ -620,7 +727,8 @@ export async function fetchSearchQuotes(
 export async function fetchDistribution(
   market: 'CN' | 'HK' | 'US',
 ): Promise<ApiDistribution> {
-  return get<ApiDistribution>('/market/distribution', { query: { market } });
+  // ⭐ 2026-11-28 —— 迁到自建后端（从 `md_tick` 最新快照分桶算出来）
+  return mget<ApiDistribution>('/market/distribution', { query: { market } });
 }
 
 /* ------------------------------------------------------------------ *
@@ -628,14 +736,16 @@ export async function fetchDistribution(
  * ------------------------------------------------------------------ */
 
 export async function fetchSectors(): Promise<ApiSector[]> {
-  const data = await get<{ list: ApiSector[] }>('/market/sectors');
+  // ⭐ 2026-11-28 —— 迁到自建后端（用 tickflow 的申万行业 universe 自己算）
+  const data = await mget<{ list: ApiSector[] }>('/market/sectors');
   return data?.list ?? [];
 }
 
 export async function fetchSectorDetail(
   name: string,
 ): Promise<ApiSectorDetail> {
-  const data = await get<ApiSectorDetail>(
+  // ⭐ 2026-11-28 —— 迁到自建后端
+  const data = await mget<ApiSectorDetail>(
     `/market/sectors/${encodeURIComponent(name)}/detail`,
   );
   return {
@@ -660,7 +770,7 @@ export async function fetchRank(
   page = 1,
   pageSize = 20,
 ): Promise<{ list: ApiRankItem[]; total: number }> {
-  const data = await get<{ list: ApiRankItem[]; total: number }>('/market/rank', {
+  const data = await mget<{ list: ApiRankItem[]; total: number }>('/market/rank', {
     query: { type, market, page, pageSize },
   });
   return {
@@ -691,7 +801,8 @@ export async function fetchFundFlow(
   period?: string,
   days?: number,
 ): Promise<ApiFundFlow> {
-  return get<ApiFundFlow>('/market/fund-flow', {
+  // ⭐ 2026-11-28 —— 迁到自建后端（从 `md_tick` 逐笔算主力净流入）
+  return mget<ApiFundFlow>('/market/fund-flow', {
     query: { market, period, days },
   });
 }
@@ -700,7 +811,7 @@ export async function fetchFundFlowRanking(
   market: 'CN' | 'HK' | 'US',
   type: 'index' | 'stock',
 ): Promise<ApiFundFlowRank[]> {
-  const data = await get<{ list: ApiFundFlowRank[] }>('/market/fund-flow/ranking', {
+  const data = await mget<{ list: ApiFundFlowRank[] }>('/market/fund-flow/ranking', {
     query: { market, type },
   });
   return data?.list ?? [];
@@ -736,7 +847,8 @@ export async function fetchBlockTrades(
   page = 1,
   pageSize = 20,
 ): Promise<{ list: BlockTrade[]; total: number }> {
-  const data = await get<{ list: ApiBlockTrade[]; total: number }>(
+  // ⭐ 2026-11-28 —— 迁到自建后端（A 股自己爬东财 datacenter）
+  const data = await mget<{ list: ApiBlockTrade[]; total: number }>(
     '/market/block-trades',
     { query: { market, page, pageSize } },
   );
@@ -761,7 +873,8 @@ export async function fetchBlockTrades(
 export async function fetchPrePost(
   session: 'pre' | 'post',
 ): Promise<ApiPrePost> {
-  return get<ApiPrePost>('/market/pre-post', { query: { session } });
+  // ⭐ 2026-11-28 —— 迁到自建后端（自己爬 Yahoo 盘前/盘后）
+  return mget<ApiPrePost>('/market/pre-post', { query: { session } });
 }
 
 /* ------------------------------------------------------------------ *

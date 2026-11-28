@@ -46,6 +46,15 @@ export interface Quote {
   /** 均价 */
   avg?: number;
   /**
+   * ⭐⭐ **2026-11-28** —— **数据时刻**（Unix **秒**）。
+   *
+   * 后端 `/market/quotes` 每条都带 `t`（数据源产生这条快照的时刻）。
+   *
+   * ⇒ **休市日用它算「数据截止日」**（见 `src/utils/marketHoliday.ts`）：
+   *    休市时行情是最后一个交易日的收盘快照 ⇒ 用户需要知道数据停在哪天。
+   */
+  t?: number;
+  /**
    * ⭐ **2026-11-14 后端新增** —— 主动买入 / 主动卖出 / 主动净额。
    *
    * 实测（美股 AAPL）：`activeBuy: 15015044, activeSell: 25012423, activeNet: -9997379`

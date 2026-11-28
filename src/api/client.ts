@@ -210,6 +210,15 @@ export interface RequestOptions {
   /** 额外请求头 */
   headers?: Record<string, string>;
   /**
+   * 🆕 **覆盖本次请求的基地址**（2026-11-27）。
+   *
+   * 用途：行情类请求走**自建行情后端**（`MARKET_API_BASE`），
+   *   其它接口仍走老后端（`API_BASE`）。
+   *
+   * ⚠️ 不传 ⇒ 用默认 `API_BASE`（行为与之前完全一致）。
+   */
+  base?: string;
+  /**
    * ⚠️ **内部** —— 是否已重试过（防止 401 无限续期）。
    *
    * 不对外暴露语义，调用方不需要传。
@@ -298,6 +307,7 @@ export async function request<T>(
     auth = true,
     timeout = API_TIMEOUT,
     headers: extra,
+    base: baseOverride,
     _retried = false,
   } = opts;
 
@@ -314,9 +324,12 @@ export async function request<T>(
    */
 
   /**
-   * ⚠️ **本次请求使用的地址** —— 快照到局部变量（单地址，恒等于 `API_BASE`）。
+   * ⚠️ **本次请求使用的地址** —— 快照到局部变量。
+   *
+   * 🆕 2026-11-27：`baseOverride` 存在时用**自建行情后端**，
+   *    否则用默认 `API_BASE`（老后端）⇒ 其它接口行为完全不变。
    */
-  const base = currentBase();
+  const base = baseOverride ?? currentBase();
   const url = `${base}${path}${buildQuery(query)}`;
 
   const headers: Record<string, string> = {

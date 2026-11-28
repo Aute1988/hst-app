@@ -34,7 +34,7 @@ import { SegRow, FCard } from '../components/forms';
 import { TblHead, TblRow, TblText, TblNum, TblBold, TblSub } from '../components/table';
 import { ALL_QUOTES } from '../data/quotes';
 import { useQuotesVersion } from '../hooks/useLiveQuotes';
-import { fmtPercent } from '../utils/format';
+import { fmtPercent, normalizeDigits } from '../utils/format';
 import { isAuditMode } from '../utils/audit';
 import * as api from '../api';
 import type { ApiPrePost } from '../api/types';
@@ -153,7 +153,7 @@ export function PrePostMarketScreen() {
                 <TblBold color={c}>{fmtPercent(row.change)}</TblBold>
 
                 {/* `pTxt(k)` —— 普通文本 */}
-                <TblText>{closePrice.toFixed(q?.d ?? 2)}</TblText>
+                <TblText>{closePrice.toFixed(normalizeDigits(q?.d, 2))}</TblText>
               </TblRow>
             );
           })}

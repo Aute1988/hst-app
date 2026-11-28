@@ -51,7 +51,7 @@ import {
   walletPendingSettle,
 } from '../data/funds';
 import { useAppStore } from '../store/useAppStore';
-import { fx, fmtMoney, fmtPercent } from '../utils/format';
+import { fx, fmtMoney, fmtPercent, normalizeDigits } from '../utils/format';
 import { permOk, permDeniedText } from '../utils/tradePerm';
 import { getMarketSessionByServerTime } from '../utils/marketSession';
 import { useLiveQuote } from '../hooks/useLiveQuotes';
@@ -724,7 +724,7 @@ export function TradeScreen() {
     const p = livePrice;
     const st = p >= 100 ? 0.1 : p >= 10 ? 0.01 : 0.001;
     const next = Math.max(st, (Number(price) || p) + delta * st);
-    setPrice(next.toFixed(q?.d ?? 2));
+    setPrice(next.toFixed(normalizeDigits(q?.d, 2)));
   };
 
   /**
@@ -751,7 +751,7 @@ export function TradeScreen() {
       return;
     }
     if (!isLimit) setOrderType('limit');
-    setPrice(v.toFixed(q?.d ?? 2));
+    setPrice(v.toFixed(normalizeDigits(q?.d, 2)));
   };
   return (
     <Modal transparent animationType="none" visible onRequestClose={() => navigation.goBack()}>

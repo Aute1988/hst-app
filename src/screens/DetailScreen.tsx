@@ -98,6 +98,8 @@ import { useWatchToggle } from '../hooks/useWatchToggle';
 import { fx, fxOrDash, sign, fmtPercent } from '../utils/format';
 import { useLiveQuote, useMarketClock } from '../hooks/useLiveQuotes';
 import { marketStatusText, marketClockText, useTradeTimeVersion } from '../utils/marketSession';
+import { useMarketHolidayNotice } from '../hooks/useMarketHoliday';
+import { HolidayBanner } from '../components/HolidayBanner';
 import { useRemoteKline, useRemoteOrderBook } from '../hooks/useRemoteData';
 import { KLineChart } from '../components/KLineChart';
 import { FiveDayChart } from '../components/FiveDayChart';
@@ -414,6 +416,16 @@ export function DetailScreen() {
    */
   useTradeTimeVersion();
 
+  /**
+   * ⭐⭐ **2026-11-28** —— **休市日提示**（用户需求）。
+   *
+   * 详情页也提示「今日 X 股休市 · 展示的是 YYYYMMDD 收盘快照」，
+   * 因为用户在这里看 K 线 / 价格，更容易疑惑「为什么数据不动」。
+   */
+  const holidayNotice = useMarketHolidayNotice(
+    qView.mkt === 'US' ? 'US' : qView.mkt === 'HK' ? 'HK' : 'CN',
+  );
+
   const watchlist = useAppStore((s) => s.watchlist);
   /**
    * ⭐ **纯本地自选**（2026-11-16）—— 后端确认「自选不需要接口」。
@@ -622,6 +634,13 @@ export function DetailScreen() {
         showsVerticalScrollIndicator={false}
         removeClippedSubviews={Platform.OS === 'android'}
       >
+        {/**
+         * ⭐⭐ **2026-11-28** —— **休市日提示横幅**。
+         *
+         * 放在价格区**上方**，让用户第一眼知道「今天休市，数据是收盘快照」。
+         */}
+        <HolidayBanner notice={holidayNotice} />
+
         {/* ---------- `.dt-top` ---------- */}
         <View style={[st.dtTop, { backgroundColor: colors.card }]}>
           <View style={st.dtP}>

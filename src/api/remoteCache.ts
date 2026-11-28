@@ -61,6 +61,8 @@ import {
 } from '../hooks/useLiveQuotes';
 import type { Quote } from '../types/market';
 import type { ApiWalletPnl } from './types';
+import { normalizeDigits } from '../utils/format';
+import { recordSnapshotTs } from './snapshotClock';
 
 /* ------------------------------------------------------------------ *
  * 远程行情覆盖
@@ -217,6 +219,13 @@ export function applyRemoteQuotes(list: Quote[]): number {
   for (const q of list) {
     if (!q?.code) continue;
     /**
+     * ⭐⭐ **2026-11-28** —— **记录「快照截止时刻」**。
+     *
+     * 后端 `/market/quotes` 的 `t` 是**数据产生时刻**（实测稳定不变）
+     * ⇒ 休市日用它算「数据截止日」（见 `src/utils/marketHoliday.ts`）。
+     */
+    if (q.mkt) recordSnapshotTs(q.mkt, q.t);
+    /**
      * ⚠️ 登记到后端标的清单（含指数判定）。
      *
      * 后端 `/market/quotes` **不返回 `idx` 标记**
@@ -304,7 +313,8 @@ export function applyRemoteQuotes(list: Quote[]): number {
        * 涨跌幅只能靠 `change` ⇒ 漏了它页面涨跌幅会恒为 0（灰色）。
        */
       change: q.change,
-      d: q.d ?? base.d,
+      // ⚠️ `d` = **小数位数**（契约字段）⇒ 夹紧，防后端口径错误导致 `toFixed` 抛错
+      d: normalizeDigits(q.d ?? base.d),
       idx: q.idx ?? base.idx,
       live: q.live ?? base.live,
     };

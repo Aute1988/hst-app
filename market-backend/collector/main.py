@@ -1,0 +1,721 @@
+"""
+采集进程 —— 数据源 → 归一化 → Redis → PG。
+
+## 两条通道
+
+| 通道 | 频率 | 作用 |
+|---|---|---|
+| ① **WS 推送** | 秒级 | 用户实际看到的实时性 |
+| ② **REST 全市场快照** | 每 `POLL_INTERVAL` 秒 | 补漏 + 校正 + **保证「5 秒一更新」** |
+
+⚠️ **实测约束**（2026-11-27）：
+`GET /v1/quotes?universes=CN_Equity_A,CN_ETF,HK_Equity,US_Equity`
+→ **38 秒 / 22503 行 / 8MB**。
+
+⇒ **全市场轮询不可能 5 秒一轮**（数据源侧就来不及）。
+⇒ 策略：
+   - **主通道 = WS 推送**（秒级，覆盖全部标的）
+   - **轮询兜底 = 分市场分批**（CN / HK / US 各自一轮，CN 约 3~5 秒）
+   - 每轮**只写变化的 tick**（比对 Redis 里的 `last`）
+
+## 进程结构
+
+```
+main()
+ ├── _sync_universe_loop()    每日刷新标的池
+ ├── _ws_loop()               WS 订阅（独立线程，阻塞）
+ └── _poll_loop()             REST 分市场轮询兜底
+```
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import os
+import signal
+import sys
+import threading
+import time
+from collections import defaultdict
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+import datasource as ds  # noqa: E402
+import index_crawler as idxc  # noqa: E402
+import kline_builder as kb  # noqa: E402
+import normalizer as nz  # noqa: E402
+import writer  # noqa: E402
+from pg_writer import pg_writer  # noqa: E402
+from symbol_map import is_index_code, keep_symbol, src_to_back  # noqa: E402
+
+# --------------------------------------------------------------------------
+# 指数白名单 —— 指数不落在「主板/科创/创业/北交」四个代码前缀里
+# ⇒ 必须单独保，否则会被范围过滤误删。
+# --------------------------------------------------------------------------
+INDEX_WHITELIST = {
+    # 沪市
+    "000001.SH",   # 上证指数
+    "000300.SH",   # 沪深300
+    "000905.SH",   # 中证500
+    "000016.SH",   # 上证50
+    "000688.SH",   # 科创50
+    # 深市
+    "399001.SZ",   # 深证成指
+    "399006.SZ",   # 创业板指
+    "399005.SZ",   # 中小100
+    "399106.SZ",   # 深证综指
+}
+
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s %(levelname)s [%(name)s] %(message)s",
+)
+log = logging.getLogger("collector")
+
+# 分市场轮询间隔（秒）—— 实测 CN 一轮约 3~5 秒
+POLL_INTERVAL = {
+    "CN": int(os.getenv("POLL_INTERVAL_CN", "5")),
+    "HK": int(os.getenv("POLL_INTERVAL_HK", "10")),
+    "US": int(os.getenv("POLL_INTERVAL_US", "10")),
+}
+
+# --------------------------------------------------------------------------
+# ⭐⭐ **TickFlow WS 订阅限额**（2026-11-28 精确实测）
+# --------------------------------------------------------------------------
+#
+# ## 实测结论（用**真实存在**的 15,157 只股票代码）
+#
+# | 场景 | 结果 |
+# |---|---|
+# | 1 连接，quotes 200 + depth 0（unique 200） | ✅ 收到 200 |
+# | 1 连接，quotes 100 + depth 100（unique 200） | ✅ 收到 100 |
+# | 1 连接，quotes 150 + depth 50（unique 200） | ✅ 收到 150 |
+# | 1 连接，quotes 200 + depth 200（**同一批**，unique 200） | ✅ 收到 200 |
+# | 1 连接，quotes 100 + depth 101（**unique 201**） | ❌ `exceeded max 200 symbols (total unique: 201)` |
+# | 1 连接，quotes 200 + depth 1（unique 201） | ❌ 同上 |
+# | 1 连接，quotes 300 | ❌ `exceeded max 200 symbols (total unique: 300)` |
+# | **2 连接，各 150（合计 300 unique）** | ✅ **两个都收到 150，零报错** |
+# | **2 连接，各 200 + 各自 depth 40（合计 400 unique）** | ✅ **两个都收到 200** |
+# | **3 连接，各 100 + depth 20（合计 300 unique）** | ✅ **三个都收到 100** |
+#
+# ## ⇒ 两条关键结论
+#
+# 1. **限额是「每连接 200 个 unique symbol」，不是「每账户 200」。**
+#    ⇒ **开多条连接就能线性扩容** ⇒ 多个用户看不同的股**完全可以满足**。
+# 2. **quotes 和 depth 共享同一个 200 配额**（按 union 计）。
+#    ⇒ 一个连接里：quotes 200 只 ⇒ depth 只能订这 200 只里的。
+#
+# ## ⚠️ 之前「depth 上限 15」的结论是**错的**
+#
+# 当时用的是**假代码**（`000001.US` / `00700.HK` 这种不存在于数据源的代码），
+# 数据源对无效 depth 代码的响应是「静默停推整条流」⇒ 被误判成 15 的上限。
+# ⇒ 现在用真实代码实测：**单连接 200 个 depth 完全正常**。
+#
+# ## 架构决策（2026-11-28）
+#
+# ⇒ 用**连接池**（多条 WS 连接）承载按需订阅：
+#    - 每条连接最多 200 个 unique symbol（内部再分 quotes / depth 配额）
+#    - 需要更多 ⇒ **自动加连接**
+#    - 连接空闲 ⇒ **自动回收**
+WS_SYMBOLS_PER_CONN = int(os.getenv("WS_SYMBOLS_PER_CONN", "200"))
+# 单连接内 quotes / depth 的分配（两者共享 200 配额）
+WS_QUOTES_PER_CONN = int(os.getenv("WS_QUOTES_PER_CONN", "150"))
+WS_DEPTH_PER_CONN = int(os.getenv("WS_DEPTH_PER_CONN", "50"))
+# 连接池上限（防御性）
+WS_MAX_CONNS = int(os.getenv("WS_MAX_CONNS", "20"))
+# 空闲连接回收（秒）
+WS_CONN_IDLE_TTL = int(os.getenv("WS_CONN_IDLE_TTL", "120"))
+
+# 全局状态
+_state = {
+    "last_values": {},       # code -> last_price（用于判断变化）
+    "klines": defaultdict(dict),   # code -> {period: (o,h,l,c,v,a)}
+    "universe": defaultdict(set),  # market -> set(code)
+    "symbols": {},           # code -> meta
+    "last_quotes": {},       # code -> 最新快照（算成交额，挑选盘口标的）
+    "depth_subs": set(),     # ⭐ 按需盘口订阅（前端打开页面才加进来）
+    "ws_alive": False,
+    "ws_last_msg": 0.0,
+    "poll_last": 0.0,
+    "ws_reconnect": False,   # ⭐ 按需盘口列表变化 ⇒ WS 线程重连
+}
+
+_stop = threading.Event()
+
+
+# --------------------------------------------------------------------------
+# 标的池
+# --------------------------------------------------------------------------
+
+async def sync_universe():
+    """拉标的清单 → 写 Redis / PG。"""
+    log.info("syncing universe ...")
+    try:
+        rows = ds.Datasource().fetch_universe_symbols()
+    except Exception as e:  # noqa: BLE001
+        log.exception("fetch_universe_symbols failed: %s", e)
+        return
+
+    by_market: dict[str, set[str]] = defaultdict(set)
+    meta_rows: list[dict] = []
+
+    for it in rows:
+        sym = it.get("symbol") or ""
+        if not sym:
+            continue
+        region = (it.get("region") or "CN").upper()
+        # ⚠️ 范围过滤：A 股只要主板 + 科创板 + 创业板 + 北交所 四个板块
+        #    （指数单独由 INDEX_WHITELIST 兜底 —— 它们不在这四个前缀里）
+        if not keep_symbol(sym, region) and sym not in INDEX_WHITELIST:
+            continue
+        code = src_to_back(sym)
+        market = region
+        by_market[market].add(code)
+        meta_rows.append(
+            {
+                "code": code,
+                "src_symbol": sym,
+                "name": it.get("name") or "",
+                "market": market,
+                "exch": None,
+                "type": it.get("type") or "",
+                "is_index": is_index_code(code),
+            }
+        )
+        _state["symbols"][code] = meta_rows[-1]
+
+    for market, codes in by_market.items():
+        await writer.set_universe(market, codes)
+        # ⚠️ 必须同时写进 _state —— WS 线程靠它来订阅
+        _state["universe"][market] = set(codes)
+        log.info("universe %s: %d codes", market, len(codes))
+
+    await writer.cache_symbol_meta(meta_rows)
+    await pg_writer.upsert_symbols(meta_rows)
+    log.info("universe synced: %d symbols total", len(meta_rows))
+
+    # ⚠️⚠️ **必须先拉一次快照** —— WS 线程要用成交额挑「最活跃的 15 只」订阅盘口
+    #   （深度订阅上限 15 个；`last_quotes` 为空 ⇒ depth 订阅 0 个 ⇒ 盘口全空）
+    try:
+        snap = ds.Datasource().fetch_universe_quotes()
+        seeded = 0
+        for t in snap:
+            sym = t.get("symbol") or ""
+            if not sym or not keep_symbol(sym, (t.get("region") or "CN").upper()):
+                continue
+            q = nz.normalize_quote(t)
+            if not q.get("code"):
+                continue
+            _state["last_quotes"][q["code"]] = q
+            seeded += 1
+        log.info("seeded %d quotes for depth ranking", seeded)
+    except Exception as e:  # noqa: BLE001
+        log.warning("seed quotes for depth ranking failed: %s", e)
+
+
+async def sync_universe_loop():
+    while not _stop.is_set():
+        await sync_universe()
+        # 每日一次（标的池变化不频繁）
+        for _ in range(6 * 3600):
+            if _stop.is_set():
+                return
+            await asyncio.sleep(600)
+
+
+# --------------------------------------------------------------------------
+# K 线聚合
+# --------------------------------------------------------------------------
+
+def _agg_klines(quotes: list[dict]) -> list[tuple]:
+    """把 tick 并入各周期 K 线，返回待写的行。
+
+    ⚠️ 港股 / 美股的 volume/amount 是**当日累计值** ⇒ 桶内取最新；
+       A 股是**增量** ⇒ 桶内求和。（见 kline_builder.merge_into）
+    """
+    rows: list[tuple] = []
+    for q in quotes:
+        code = q.get("code")
+        ts = q.get("t") or 0
+        price = q.get("p") or 0.0
+        vol = q.get("volume") or 0
+        amt = q.get("amount") or 0.0
+        if not code or ts <= 0 or price <= 0:
+            continue
+
+        # ⚠️ 只有 A 股是增量口径；港美股是累计口径
+        cumulative = (q.get("mkt") or "CN").upper() in ("HK", "US")
+
+        buckets = _state["klines"][code]
+        for period, sec in kb.PERIOD_SECONDS.items():
+            bts = kb.bucket_ts(ts, period)
+            key = str(bts)
+            prev = buckets.get(key)
+            new = kb.merge_into(prev, (bts, price, vol, amt), cumulative=cumulative)
+            buckets[key] = new
+            o, h, l, c, v, a = new
+            rows.append((code, period, bts, o, h, l, c, v, a))
+
+            # 只保留最近 600 个桶
+            if len(buckets) > kb.KEEP_BARS[period] + 50:
+                for old in sorted(buckets.keys())[: len(buckets) - kb.KEEP_BARS[period]]:
+                    buckets.pop(old, None)
+
+    return rows
+
+
+# --------------------------------------------------------------------------
+# 处理一批 quote
+# --------------------------------------------------------------------------
+
+async def handle_quotes(raw: list[dict], source: str) -> tuple[int, int]:
+    """处理一批原始 quote → 写 Redis / PubSub / PG。返回 (总数, 变化数)。"""
+    t0 = time.time()
+    normalized: list[dict] = []
+    changed: list[dict] = []
+
+    for t in raw:
+        sym = t.get("symbol") or ""
+        region = (t.get("region") or "CN").upper()
+        # ⚠️ 与 sync_universe 同一套范围过滤
+        if sym and not keep_symbol(sym, region) and sym not in INDEX_WHITELIST:
+            continue
+        q = nz.normalize_quote(t)
+        if not q["code"]:
+            continue
+        normalized.append(q)
+
+        code = q["code"]
+        prev_last = _state["last_values"].get(code)
+        # 只写变化的（首帧全写）
+        if prev_last is None or prev_last != q["p"]:
+            changed.append(q)
+            _state["last_values"][code] = q["p"]
+
+    if normalized:
+        await writer.write_quotes(normalized)
+        # ⚠️ 记住最新快照 —— 用来按成交额挑「最活跃」的盘口订阅标的
+        for q in normalized:
+            _state["last_quotes"][q["code"]] = q
+    if changed:
+        await writer.publish_quotes(changed)
+
+    # K 线聚合
+    if changed:
+        krows = _agg_klines(changed)
+        if krows:
+            await writer.write_klines(krows)
+            await pg_writer.enqueue_kline(krows)
+
+    if changed:
+        await pg_writer.enqueue_tick(changed)
+
+    elapsed = int((time.time() - t0) * 1000)
+    log.info(
+        "%s: %d rows, %d changed, %dms", source, len(normalized), len(changed), elapsed
+    )
+    await pg_writer.log_ingest(source, len(normalized), len(changed), elapsed)
+    return len(normalized), len(changed)
+
+
+async def handle_depth(raw: list[dict]):
+    """处理盘口 → 写 Redis + PubSub。"""
+    for d in raw:
+        dep = nz.normalize_depth(d)
+        if not dep["code"]:
+            continue
+        await writer.write_depth(dep)
+        await writer.publish_depth(dep)
+
+
+# --------------------------------------------------------------------------
+# 指数（自己爬 —— 数据源没有美股/港股指数）
+# --------------------------------------------------------------------------
+
+async def poll_indices():
+    """爬指数 → 写 Redis（`md:idx:{code}`）+ PubSub。"""
+    try:
+        items = await idxc.fetch_indices()
+    except Exception as e:  # noqa: BLE001
+        log.warning("index crawl failed: %s", e)
+        return
+    if not items:
+        return
+
+    r = await writer.redis_client.get()
+    pipe = r.pipeline(transaction=False)
+    for it in items:
+        pipe.set(
+            f"md:idx:{it['code']}",
+            json.dumps(it, ensure_ascii=False, separators=(",", ":")),
+        )
+        pipe.hset("md:idx:index", it["code"], it["front_code"])
+        pipe.publish(
+            "md:ch:quotes",
+            json.dumps(it, ensure_ascii=False, separators=(",", ":")),
+        )
+    await pipe.execute()
+    log.info("indices crawled: %d", len(items))
+
+
+async def index_loop():
+    """指数轮询（5 秒）。"""
+    while not _stop.is_set():
+        await poll_indices()
+        await asyncio.sleep(5)
+
+
+# --------------------------------------------------------------------------
+# WS 线程
+# --------------------------------------------------------------------------
+
+def _top_active_src(limit: int) -> list[str]:
+    """取成交额最大的 N 个标的（数据源格式）。
+
+    ⚠️ 盘口订阅上限 15 ⇒ 必须挑**最活跃**的（成交额降序），
+       否则拿到的是冷门股（如字母序靠前的 `bj` 北交所票）。
+
+    ⚠️⚠️ **2026-11-28 已不用** —— 改成「按需订阅」（见 `_read_depth_subs`）。
+       保留作**兜底**：按需订阅还没生效时，至少盘口有数据。
+    """
+    from symbol_map import back_to_src
+
+    quotes: dict[str, dict] = _state.get("last_quotes") or {}
+    if not quotes:
+        return []
+
+    def amount_of(code: str) -> float:
+        q = quotes.get(code) or {}
+        try:
+            return float(q.get("amount") or 0.0)
+        except (TypeError, ValueError):
+            return 0.0
+
+    ranked = sorted(quotes.keys(), key=amount_of, reverse=True)
+    return [back_to_src(c) for c in ranked[:limit]]
+
+
+def _read_depth_subs() -> list[str]:
+    """读「按需盘口订阅」列表（Redis `md:depth:subs`）⇒ 数据源格式。
+
+    ⚠️ 保留**顺序**（新的在前）⇒ 分片时优先给用户刚打开的股票。
+    """
+    from symbol_map import back_to_src
+
+    raw = _state.get("depth_subs") or []
+    if not raw:
+        return []
+    out = []
+    for c in raw[:DEPTH_MAX_SYMBOLS]:
+        try:
+            out.append(back_to_src(c))
+        except Exception:  # noqa: BLE001
+            continue
+    return out
+
+
+def _ws_thread():
+    """WS 订阅**协调器**（不直接建连）。
+
+    ⭐⭐ **2026-11-28 重写为「连接池」**。
+
+    ## 为什么
+
+    实测（见 `WS_SYMBOLS_PER_CONN` 上方注释）：
+    - 限额是**每连接 200 个 unique symbol**（quotes + depth 共享配额）
+    - **多条连接可线性扩容** ⇒ 多个用户看不同的股完全能满足
+
+    ⇒ 单连接订阅 20,856 只必然 `exceeded max 200 symbols` ⇒ 整条流停推
+    ⇒ 现在的策略：
+      - **连接 0**：主行情连接（quotes 150 + depth 50）
+      - **连接 1..N**：按需盘口连接（每个专门承载用户正在看的股票）
+
+    ## 为什么每条连接一个线程
+
+    SDK 的 `stream.connect()` 内部用 `asyncio.run()`（**阻塞**）
+    ⇒ 多条连接必须**各占一个线程**才能同时活着。
+    """
+    while not _stop.is_set():
+        try:
+            from symbol_map import back_to_src
+
+            # ⚠️ **按需盘口变化 ⇒ 主动重连**（depth_sub_loop 会置这个标志）
+            _state["ws_reconnect"] = False
+
+            all_codes = sorted(
+                _state["universe"].get("CN", set())
+                | _state["universe"].get("HK", set())
+                | _state["universe"].get("US", set())
+            )
+            if not all_codes:
+                # ⚠️ 标的池还没同步好 ⇒ 等一下再试（否则会订阅 0 个）
+                log.info("universe empty, waiting 5s ...")
+                _stop.wait(5)
+                continue
+
+            # ⚠️ 快照要先到齐（用于盘口兜底排序）
+            waited = 0
+            while not _state["last_quotes"] and waited < 120 and not _stop.is_set():
+                _stop.wait(2)
+                waited += 2
+
+            # ---------- 规划连接分片 ----------
+            # ⚠️ **保留顺序**（新的在前）⇒ 用户刚打开的页面最优先
+            depth_codes = list(_state.get("depth_subs") or [])
+            max_depth = WS_DEPTH_PER_CONN * WS_MAX_CONNS
+            if len(depth_codes) > max_depth:
+                log.warning(
+                    "depth overflow: %d requested, capped at %d",
+                    len(depth_codes), max_depth,
+                )
+                depth_codes = depth_codes[:max_depth]
+
+            shards: list[tuple[list[str], list[str]]] = []
+
+            # ---- 连接 0：主行情（quotes）+ 第一批 depth ----
+            depth_shard_0 = depth_codes[:WS_DEPTH_PER_CONN]
+            # ⚠️ quotes 与 depth 共享 200 配额 ⇒ quotes 数量要减掉 depth
+            n_quotes = max(WS_SYMBOLS_PER_CONN - len(depth_shard_0), 1)
+            main_quotes = [back_to_src(c) for c in all_codes[:n_quotes]]
+            main_depth = [back_to_src(c) for c in depth_shard_0]
+            shards.append((main_quotes, main_depth))
+
+            # ---- 连接 1..N：纯 depth 分片（按需盘口超量时） ----
+            rest = depth_codes[WS_DEPTH_PER_CONN:]
+            for i in range(0, len(rest), WS_DEPTH_PER_CONN):
+                chunk = rest[i:i + WS_DEPTH_PER_CONN]
+                if len(shards) >= WS_MAX_CONNS:
+                    log.warning(
+                        "depth shards truncated: %d extra symbols dropped (max_conns=%d)",
+                        len(rest) - i, WS_MAX_CONNS,
+                    )
+                    break
+                shards.append(([], [back_to_src(c) for c in chunk]))
+
+            log.info(
+                "ws pool plan: %d connection(s), depth_total=%d",
+                len(shards), len(depth_codes),
+            )
+            for i, (q, d) in enumerate(shards):
+                log.info("  conn#%d quotes=%d depth=%d", i, len(q), len(d))
+
+            # ---------- 每条连接一个线程 ----------
+            threads: list[threading.Thread] = []
+            for i, (q, d) in enumerate(shards):
+                t = threading.Thread(
+                    target=_ws_conn_thread,
+                    args=(i, q, d),
+                    daemon=True,
+                    name=f"ws{i}",
+                )
+                t.start()
+                threads.append(t)
+                # ⚠️ **错开启动**（避免被服务端当成突发连接）
+                _stop.wait(1.5)
+
+            # ---------- 等待任一连接断开 ⇒ 重连全部 ----------
+            while not _stop.is_set():
+                alive = [t for t in threads if t.is_alive()]
+                if not alive:
+                    break
+                if _state.get("ws_reconnect"):
+                    log.info("ws pool: on-demand depth list changed, recycling ...")
+                    break
+                _stop.wait(1)
+        except Exception as e:  # noqa: BLE001
+            log.exception("ws pool error: %s", e)
+            _state["ws_alive"] = False
+        if _stop.is_set():
+            break
+        # ⚠️ **按需盘口列表变了 ⇒ 立刻重连**（不等 10 秒退避）
+        if _state.get("ws_reconnect"):
+            log.info("ws pool reconnecting (on-demand depth list changed) ...")
+            _stop.wait(1)
+        else:
+            log.info("ws pool reconnecting in 10s ...")
+            _stop.wait(10)
+
+
+def _ws_conn_thread(idx: int, quotes_src: list[str], depth_src: list[str]):
+    """单条 WS 连接（阻塞直到断开）。
+
+    ⚠️ **每条连接必须用独立的 `Datasource`** ⇒ 独立的 `TickFlow` 实例
+       ⇒ 独立的 WebSocket。
+    """
+    source = ds.Datasource()
+
+    def on_quotes(quotes):
+        _state["ws_alive"] = True
+        _state["ws_last_msg"] = time.time()
+        try:
+            asyncio.run_coroutine_threadsafe(handle_quotes(quotes, "ws"), _main_loop)
+        except Exception as e:  # noqa: BLE001
+            log.error("ws conn#%d quotes handling failed: %s", idx, e)
+
+    def on_depth(depths):
+        try:
+            asyncio.run_coroutine_threadsafe(handle_depth(depths), _main_loop)
+        except Exception as e:  # noqa: BLE001
+            log.error("ws conn#%d depth handling failed: %s", idx, e)
+
+    while not _stop.is_set():
+        try:
+            log.info(
+                "ws conn#%d connecting: %d quotes / %d depth",
+                idx, len(quotes_src), len(depth_src),
+            )
+            source.stream(on_quotes, on_depth, quotes_src, depth_src)
+        except Exception as e:  # noqa: BLE001
+            log.warning("ws conn#%d stream error: %s", idx, e)
+        if _stop.is_set():
+            break
+        log.info("ws conn#%d reconnecting in 5s ...", idx)
+        _stop.wait(5)
+
+
+# --------------------------------------------------------------------------
+# REST 轮询兜底
+# --------------------------------------------------------------------------
+
+async def poll_market(market: str):
+    """拉某市场全量快照（只拉该市场对应的标的池）。"""
+    universes = ds.MARKET_UNIVERSES.get(market)
+    if not universes:
+        return
+    try:
+        rows = ds.rest_universe_quotes(universes=universes)
+        # 保险：再按 region 过滤一次（标的池可能含跨市场）
+        rows = [r for r in rows if (r.get("region") or "").upper() == market]
+    except Exception as e:  # noqa: BLE001
+        log.warning("poll %s failed: %s", market, e)
+        return
+    if rows:
+        await handle_quotes(rows, f"poll-{market}")
+
+
+async def poll_loop():
+    """分市场轮询 —— 每个市场各自节奏，避免全市场 38 秒拖累。"""
+    while not _stop.is_set():
+        tasks = []
+        for market, interval in POLL_INTERVAL.items():
+            tasks.append(asyncio.create_task(_poll_market_forever(market, interval)))
+        await asyncio.gather(*tasks)
+
+
+async def _poll_market_forever(market: str, interval: int):
+    while not _stop.is_set():
+        try:
+            await poll_market(market)
+        except Exception as e:  # noqa: BLE001
+            log.warning("poll %s loop error: %s", market, e)
+        await asyncio.sleep(interval)
+
+
+# --------------------------------------------------------------------------
+# ⭐ **按需盘口订阅**（2026-11-28）
+# --------------------------------------------------------------------------
+
+async def depth_sub_loop():
+    """轮询 Redis `md:depth:subs` ⇒ 同步到 `_state["depth_subs"]`。
+
+    ## 为什么
+
+    前端打开某个股票的详情/交易页时 → `POST /market/depth-subscribe`（写 Redis）
+    ⇒ 这里读到 ⇒ WS 线程**重连**并按新列表订阅盘口。
+
+    ⚠️ **为什么用「重连」而不是「动态 subscribe」** ——
+       TickFlow SDK 的 `subscribe()` 在**已连接**状态下也支持，
+       但实测**盘口动态订阅在收盘时段拿不到数据**、且重连更稳。
+       ⇒ 这里检测到列表变化就**主动重连**（10 秒内生效）。
+
+    ⚠️ 频率：每 3 秒查一次 Redis（开销极小）。
+    """
+    last: frozenset[str] = frozenset()
+    while not _stop.is_set():
+        try:
+            r = await writer.redis_client.get()
+            # ⚠️ **List（不是 Set）** —— 顺序有意义：
+            #    新的排前面（用户刚打开的页面最需要）⇒ 超限时挤掉最老的
+            cur = list(await r.lrange("md:depth:subs", 0, -1))
+        except Exception as e:  # noqa: BLE001
+            log.debug("depth sub read failed: %s", e)
+            cur = list(last)
+        if set(cur) != last:
+            _state["depth_subs"] = list(cur)
+            log.info(
+                "depth subs changed: %d -> %d (%s)",
+                len(last),
+                len(cur),
+                ",".join(cur[:8])[:120] or "-",
+            )
+            last = frozenset(cur)
+            # ⭐ 让 WS 线程**重连**（它会读到新的 `_state["depth_subs"]`）
+            _state["ws_reconnect"] = True
+        await asyncio.sleep(3)
+
+
+# --------------------------------------------------------------------------
+# 主入口
+# --------------------------------------------------------------------------
+
+_main_loop: asyncio.AbstractEventLoop | None = None
+
+
+async def main():
+    global _main_loop
+    _main_loop = asyncio.get_running_loop()
+
+    log.info("collector starting ...")
+    await pg_writer.connect()
+    await pg_writer.start()
+    await writer.redis_client.get()
+
+    # 先同步标的池（WS 订阅需要清单）
+    await sync_universe()
+
+    # 启动 WS 线程
+    threading.Thread(target=_ws_thread, daemon=True, name="ws").start()
+
+    # 启动轮询兜底
+    asyncio.create_task(poll_loop())
+
+    # ⭐ 启动「按需盘口订阅」监听（2026-11-28）
+    asyncio.create_task(depth_sub_loop())
+
+    # 启动指数爬虫
+    asyncio.create_task(index_loop())
+
+    # 指标输出
+    async def metrics_loop():
+        while not _stop.is_set():
+            await asyncio.sleep(60)
+            log.info(
+                "metrics: symbols=%d ws_alive=%s ws_age=%ds",
+                len(_state["symbols"]),
+                _state["ws_alive"],
+                int(time.time() - _state["ws_last_msg"]),
+            )
+
+    asyncio.create_task(metrics_loop())
+
+    # 等停止信号
+    loop = asyncio.get_running_loop()
+    ev = asyncio.Event()
+    for sig in (signal.SIGINT, signal.SIGTERM):
+        try:
+            loop.add_signal_handler(sig, ev.set)
+        except NotImplementedError:
+            pass
+    await ev.wait()
+    log.info("shutting down ...")
+    _stop.set()
+    await pg_writer.close()
+    await writer.redis_client.close()
+
+
+if __name__ == "__main__":
+    try:
+        asyncio.run(main())
+    except KeyboardInterrupt:
+        pass

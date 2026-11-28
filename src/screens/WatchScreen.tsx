@@ -39,6 +39,8 @@ import { useAppStore } from '../store/useAppStore';
 import { useToast } from '../components/toast';
 import { useMarketClock, useQuotesVersion } from '../hooks/useLiveQuotes';
 import { marketStatusText, marketClockText, useTradeTimeVersion } from '../utils/marketSession';
+import { useMarketHolidayNotice, useMarketsHolidayNotice } from '../hooks/useMarketHoliday';
+import { HolidayBanner } from '../components/HolidayBanner';
 import { calcChange } from '../utils/format';
 import { useRemoteWatchlist, useRemoteIndices, useRemoteTrends } from '../hooks/useRemoteData';
 import { isAuditMode } from '../utils/audit';
@@ -287,6 +289,18 @@ export function WatchScreen() {
    *    而不是一直显示上证指数 ⇒ 单市场 Tab 时分页器只渲染该市场一页。
    */
   const pagerMkts = LABEL_TO_MKT[tab] ? [LABEL_TO_MKT[tab] as MarketKey] : PAGER_MKTS;
+
+  /**
+   * ⭐⭐ **2026-11-28** —— **休市日提示**（用户需求）。
+   *
+   * - 单市场 Tab（A股 / 港股 / 美股）⇒ 只提示该市场；
+   * - 「全部」Tab ⇒ 合并所有休市的市场（三市场休市日可能不同）。
+   */
+  const singleNotice = useMarketHolidayNotice(
+    (LABEL_TO_MKT[tab] ?? 'CN') as MarketKey,
+  );
+  const allNotice = useMarketsHolidayNotice(PAGER_MKTS);
+  const holidayNotice = LABEL_TO_MKT[tab] ? singleNotice : allNotice;
 
   /**
    * 跑马灯指数 —— **纯后端**（`GET /market/indices`）。
@@ -545,6 +559,13 @@ export function WatchScreen() {
             </ScalePressable>
           </View>
         )}
+
+        {/**
+         * ⭐⭐ **2026-11-28** —— **休市日提示横幅**。
+         *
+         * 放在指数概览上方 —— 自选股列表里的价格同样是收盘快照。
+         */}
+        <HolidayBanner notice={holidayNotice} />
 
         {/* 指数概览 —— 原型 `.pager` + `.dots`（按市场分页，滑动同步指示点） */}
         <Block style={st.pagerBlock}>

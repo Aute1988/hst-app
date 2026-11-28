@@ -1,0 +1,18 @@
+[Unit]
+Description=MD market data daily incremental backfill (HK/US minute klines)
+Documentation=file:///opt/market-backend/scripts/daily_incremental.sh
+Requires=docker.service
+After=docker.service network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+# ⚠️ 开机自启后延迟 3 分钟，等 docker + postgres/redis 完全就绪
+ExecStartPre=/bin/sleep 180
+ExecStart=/bin/bash /opt/market-backend/scripts/daily_incremental.sh
+TimeoutStartSec=7200
+# ⚠️ 失败不重试（下一轮定时会接手）
+Restart=no
+
+[Install]
+WantedBy=multi-user.target

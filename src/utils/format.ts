@@ -39,10 +39,41 @@ export function hasValidTs(ts: number): boolean {
   return toMs(ts) > 0;
 }
 
+/**
+ * ⭐⭐ **2026-11-28** —— **小数位数（`d`）归一化**。
+ *
+ * ## 为什么需要
+ *
+ * `Quote.d` 的**契约是「小数位数」**（老后端 `/market/quotes` 恒为 `2`），
+ * 前端到处用它做 `toFixed(q.d)`。
+ *
+ * ⚠️ 但**自建行情后端**（`data.vbkr.app`）第一版把 `d` 写成了**涨跌额**
+ *   （`0.61` / `2640.0` / `176.14` …）⇒ `toFixed(2640)` 抛
+ *   `RangeError: toFixed() digits argument must be between 0 and 100`
+ *   ⇒ **整页被 ErrorBoundary 接管**（用户看到「页面加载失败」）。
+ *
+ * ## 处理
+ *
+ * 把「疑似小数位数」的非法值统一夹到 `[0, 20]`：
+ * - `0 / 1 / 2 / 3`（整数且 ≤ 20）⇒ 原样保留（真正的位数）
+ * - 其它（浮点 / 负数 / 超过 20）⇒ 视为**后端口径错误** ⇒ 落到 `fallback`
+ *
+ * ⇒ **前端不再因为后端一个字段的语义错误而整页崩掉**。
+ *
+ * @param d       后端返回的 `d`
+ * @param fallback 兜底位数（默认 2）
+ */
+export function normalizeDigits(d: unknown, fallback = 2): number {
+  if (typeof d !== 'number' || !Number.isFinite(d)) return fallback;
+  if (!Number.isInteger(d)) return fallback;
+  if (d < 0 || d > 20) return fallback;
+  return d;
+}
+
 /** 固定小数位（不足补零） */
 export function fx(n: number, d = 2): string {
   if (!Number.isFinite(n)) return '0.00';
-  return n.toFixed(d);
+  return n.toFixed(normalizeDigits(d));
 }
 
 /**
@@ -62,7 +93,7 @@ export function fx(n: number, d = 2): string {
  */
 export function fxOrDash(n: number, d = 2): string {
   if (!Number.isFinite(n) || n <= 0) return '--';
-  return n.toFixed(d);
+  return n.toFixed(normalizeDigits(d));
 }
 
 /** 带千分位的金额显示：两位小数 */

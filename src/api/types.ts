@@ -296,6 +296,12 @@ export interface ApiQuote {
   turnover: number;
   sector: string;
   weight: number;
+  /**
+   * ⭐⭐ **2026-11-28** —— **数据时刻**（Unix **秒**）。
+   *
+   * 后端 `/market/quotes` 每条都带 `t` ⇒ 休市日用它算「快照截止日」。
+   */
+  t?: number;
 }
 
 export interface ApiIndex {
@@ -317,6 +323,12 @@ export interface ApiIndex {
   change?: number;
   /** ⚠️ **涨跌额**（仅美股指数后端填了；A/港股恒为 0） */
   change_price?: number;
+  /**
+   * ⭐⭐ **2026-11-28** —— **数据时刻**（Unix **秒**）。
+   *
+   * ⇒ 休市日用它算「快照截止日」（见 `src/utils/marketHoliday.ts`）。
+   */
+  t?: number;
 }
 
 export interface ApiConstituent {

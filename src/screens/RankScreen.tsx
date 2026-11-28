@@ -38,7 +38,7 @@ import { TblHead, TblRow, TblText, TblNum, TblBold, TblSub } from '../components
 import { ALL_QUOTES } from '../data/quotes';
 import { useQuotesVersion } from '../hooks/useLiveQuotes';
 import { RANK_TYPES, RANK_MARKETS, type RankType, type RankMarket } from '../data/features';
-import { fmtPercent } from '../utils/format';
+import { fmtPercent, normalizeDigits } from '../utils/format';
 import { isAuditMode } from '../utils/audit';
 import * as api from '../api';
 import type { ApiRankItem } from '../api/types';
@@ -244,7 +244,8 @@ export function RankScreen() {
                 </View>
 
                 {/* `pb(k)` = `<b class="num">` */}
-                <TblNum>{dispPrice.toFixed(dispDigits)}</TblNum>
+                {/* ⚠️ `dispDigits` 来自后端 `d` ⇒ 必须夹紧（否则 `toFixed(2640)` 抛错崩页） */}
+                <TblNum>{dispPrice.toFixed(normalizeDigits(dispDigits))}</TblNum>
 
                 {/* `pc()` = `<b class="u|d">` 或普通文本（成交额/换手率） */}
                 {type === '涨幅榜' || type === '跌幅榜' ? (

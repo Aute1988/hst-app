@@ -75,6 +75,8 @@ export * as files from './files';
 export * as margin from './margin';
 export * as limitUp from './limitUp';
 export * as socket from './socket';
+/** ⭐ 自建行情后端的推送 Socket（2026-11-28） */
+export * as marketSocket from './marketSocket';
 export * as appConfig from './appConfig';
 
 // —— 类型 ——

@@ -55,7 +55,7 @@ import { HeroCard } from '../components/hero';
 import { TblHead, TblRow, TblText, TblNum, TblBold, TblSub } from '../components/table';
 import { ALL_QUOTES } from '../data/quotes';
 import { useQuotesVersion } from '../hooks/useLiveQuotes';
-import { fx } from '../utils/format';
+import { fx, normalizeDigits } from '../utils/format';
 import { isAuditMode } from '../utils/audit';
 import * as api from '../api';
 import type { ApiBlockTrade } from '../api/types';
@@ -230,7 +230,9 @@ export function BlockTradeScreen() {
               const q = ALL_QUOTES[x.code];
               /** ⚠️ **后端接入** —— 后端直接给成交价，优先使用 */
               const price =
-                x.price !== undefined ? x.price.toFixed(q?.d ?? 2) : fx((q?.p ?? 0) * (1 + x.pr / 100), q?.d ?? 2);
+                x.price !== undefined
+                  ? x.price.toFixed(normalizeDigits(q?.d, 2))
+                  : fx((q?.p ?? 0) * (1 + x.pr / 100), normalizeDigits(q?.d, 2));
               const isUp = x.pr > 0;
               return (
                 <TblRow

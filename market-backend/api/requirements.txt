@@ -1,0 +1,7 @@
+fastapi==0.115.6
+uvicorn[standard]==0.34.0
+redis==5.2.1
+psycopg[binary,pool]==3.2.3
+websockets==14.1
+# ⚠️ 2026-11-28 —— 行业板块要用 tickflow 的「申万行业 universe」
+tickflow[all]==0.1.25

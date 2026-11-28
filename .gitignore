@@ -59,5 +59,19 @@ yarn-error.*
 # 一次性草稿脚本（scripts/ 下的正式脚本请用有意义的文件名）
 scripts/_tmp-*
 
+# ⚠️⚠️ **2026-11-28** —— 一次性排查脚本（`scripts/_*.py` / `scripts/_*.mjs`）
+#
+# 这些脚本里**硬编码了 tickflow API Key**（`tk_...`）和服务器口令
+# ⇒ 绝不能推到 GitHub（哪怕私有仓库，Actions 日志/缓存也会留痕）。
+#
+# ⇒ 打包脚本 `scripts/android-build-remote.mjs` / `ios-build-remote.mjs`
+#    内部会跑 `git add -A` ⇒ 必须在这里挡住。
+scripts/_*.py
+scripts/_*.mjs
+scripts/_*.sh
+scripts/_*.txt
+scripts/_*.out
+scripts/__pycache__/
+
 # 发布产物
 release/

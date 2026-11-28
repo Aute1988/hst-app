@@ -47,12 +47,40 @@ export const API_ENVIRONMENTS = {
     API_BASE: 'https://api.oqmpgz.cn',
     SOCKET_HOST: 'api.oqmpgz.cn',
     APK_DOWNLOAD_URL: 'https://api.oqmpgz.cn/app/hstapp.apk',
+    /**
+     * 🆕 **自建行情后端**（第一套）—— 我们自己写的 Python 服务，
+     *    对接 tickflow 行情数据源，自己建库、自己 5 秒刷新。
+     *
+     * ⚠️ `data.vbkr.app` 解析到 `191.223.214.11`（DMIT 新服务器），
+     *    nginx 反代到 `api`(8000) 与 `ws`(2348)。
+     */
+    MARKET_API_BASE: 'https://data.vbkr.app',
+    /** 行情推送 WS 主机 */
+    MARKET_SOCKET_HOST: 'data.vbkr.app',
   },
   /** 第二套 */
   secondary: {
     API_BASE: 'https://api.hoor8.cn',
     SOCKET_HOST: 'api.hoor8.cn',
     APK_DOWNLOAD_URL: 'https://api.hoor8.cn/app/hstapp.apk',
+    /**
+     * 🆕 自建行情后端（第二套）。
+     *
+     * ⚠️⚠️ **2026-11-28 实测修正** —— 原来是 `https://md.hoor8.cn`，
+     *   但那台服务器（119.28.140.102）**没部署我们的行情后端**，
+     *   实测：
+     *   ① TLS 证书 SAN 只有 `api.hoor8.cn` / `hst.hoor8.cn`
+     *      ⇒ `md.hoor8.cn` **主机名不匹配** ⇒ HTTPS 握手直接失败；
+     *   ② 忽略证书校验后请求 ⇒ 返回老后端的
+     *      `{"code":500,"msg":"请配置模块绑定"}`（不是我们的行情接口）。
+     *
+     * ⇒ 我们的行情后端（TimescaleDB + Redis + 采集器 + WS 网关）
+     *   **只部署在 DMIT（`data.vbkr.app`）** ⇒ 两套环境共用它。
+     *   （业务接口 `API_BASE` 仍然是各套各的 —— 这才是「两套」的区别。）
+     */
+    MARKET_API_BASE: 'https://data.vbkr.app',
+    /** 行情推送 WS 主机 */
+    MARKET_SOCKET_HOST: 'data.vbkr.app',
   },
 } as const;
 
@@ -64,7 +92,7 @@ export type ApiEnvKey = keyof typeof API_ENVIRONMENTS;
  *
  * ⚠️ 改这里就能整套切环境（用户说「切第一套」/「切第二套」时改这一行）。
  */
-export const ACTIVE_ENV: ApiEnvKey = 'primary';
+export const ACTIVE_ENV: ApiEnvKey = 'secondary';
 
 /** 后端根地址（不含 `/v1`，后端路由直接挂在根上） */
 export const API_BASE = API_ENVIRONMENTS[ACTIVE_ENV].API_BASE;
@@ -110,6 +138,33 @@ export const SOCKET_HOST = API_ENVIRONMENTS[ACTIVE_ENV].SOCKET_HOST;
  *   （后端改成真实地址后，本常量不会被用到，自动失效。）
  */
 export const APK_DOWNLOAD_URL = API_ENVIRONMENTS[ACTIVE_ENV].APK_DOWNLOAD_URL;
+
+/**
+ * 🆕 **自建行情后端地址**（2026-11-27）。
+ *
+ * ## 为什么单独一个地址
+ *
+ * 我们的行情数据**不再来自老后端**，而是：
+ * ```
+ * 我们的 Python 后端（DMIT 191.223.214.11）
+ *   ├─ 采集：tickflow WS 推送 + 5 秒 REST 轮询
+ *   ├─ 建库：TimescaleDB（md_tick / md_kline）+ Redis 热层
+ *   └─ 对外：/market/quotes /market/indices /market/kline
+ *            /market/order-book /market/search
+ * ```
+ *
+ * ⚠️ **老后端的其它接口（账户/交易/资金/新闻…）完全不动**
+ *   ⇒ 前端只有**行情类**请求走 `MARKET_API_BASE`。
+ *
+ * ⚠️ **切环境仍只改 `ACTIVE_ENV` 一行** —— 两套的行情后端地址在
+ *   `API_ENVIRONMENTS` 里成对维护。
+ */
+export const MARKET_API_BASE = API_ENVIRONMENTS[ACTIVE_ENV].MARKET_API_BASE;
+
+/**
+ * 🆕 行情推送 WS 主机（阶段 2 用 —— 前端加行情专用 WS 时启用）。
+ */
+export const MARKET_SOCKET_HOST = API_ENVIRONMENTS[ACTIVE_ENV].MARKET_SOCKET_HOST;
 
 /** 超时（毫秒） */
 export const API_TIMEOUT = 15000;
