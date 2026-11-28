@@ -92,7 +92,7 @@ export type ApiEnvKey = keyof typeof API_ENVIRONMENTS;
  *
  * ⚠️ 改这里就能整套切环境（用户说「切第一套」/「切第二套」时改这一行）。
  */
-export const ACTIVE_ENV: ApiEnvKey = 'primary';
+export const ACTIVE_ENV: ApiEnvKey = 'secondary';
 
 /** 后端根地址（不含 `/v1`，后端路由直接挂在根上） */
 export const API_BASE = API_ENVIRONMENTS[ACTIVE_ENV].API_BASE;
