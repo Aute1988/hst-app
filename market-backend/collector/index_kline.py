@@ -302,21 +302,69 @@ async def _fetch_tx_minute(code: str, period: str, limit: int) -> list[dict]:
 
 
 async def _fetch_tx_daily(code: str, period: str, limit: int) -> list[dict]:
-    """腾讯**日 / 周 / 月线**（`fqkline`）—— 港股 / 美股指数 ✅。"""
+    """腾讯**日 / 周 / 月线**（`kline`）—— 港股 / 美股指数 ✅。
+
+    ⚠️⚠️⚠️ **2026-11-29 修复（P0）—— 必须用「非复权」接口**。
+
+    ## 症状
+    美股 3 指数（道琼斯 / 纳斯达克 / 标普500）**日 K 只有 1 根**（当天），
+    周 K / 月 K **一根都没有** ⇒ 详情页指数 K 线全是空的。
+
+    ## 根因（2026-11-29 实测）
+    之前用的是**复权**接口 `fqkline/get`：
+    ```
+    https://web.ifzq.gtimg.cn/appstock/app/fqkline/get?param=usDJI,day,,,320,qfq
+    → rows=1     ← 只有今天！
+    ```
+    ⚠️ **腾讯对美股指数的复权接口只返回当天 1 根**（复权需要历史，腾讯没给）。
+
+    而**非复权**接口 `kline/kline` 给**完整历史**：
+    ```
+    https://web.ifzq.gtimg.cn/appstock/app/kline/kline?param=usDJI,day,,,320
+    → rows=320   ← 2025-08-21 ~ 2026-11-27 ✅
+    ```
+    | 周期 | 非复权实测 |
+    |---|---|
+    | 日 `day` | 320 根 |
+    | 周 `week` | 320 根（2020-10-16 起） |
+    | 月 `month` | 211~320 根（2000-2009 起） |
+
+    ⚠️ **指数本来就不需要复权**（指数没有分红除权）⇒ 用非复权完全正确。
+
+    ⇒ 改成**先试非复权、失败再回落复权**（兼容 A 股指数等其它标的）。
+    """
     sym = TX_SYMBOL.get(code)
     tp = TX_PERIOD.get(period)
     if not sym or not tp:
         return []
-    url = (
-        "https://web.ifzq.gtimg.cn/appstock/app/fqkline/get"
-        f"?param={sym},{tp},,,{max(1, min(limit, 320))},qfq"
-    )
+
+    count = max(1, min(limit, 320))
+    headers = _TX_HEADERS
+    async with httpx.AsyncClient(timeout=15, headers=headers) as c:
+        # ① ⭐ 非复权（**有完整历史**）
+        bars = await _tx_kline_rows(
+            c, f"https://web.ifzq.gtimg.cn/appstock/app/kline/kline?param={sym},{tp},,,{count}",
+            tp, count,
+        )
+        if bars:
+            return bars
+        # ② 回落：复权接口（部分标的只有它有数据）
+        return await _tx_kline_rows(
+            c,
+            f"https://web.ifzq.gtimg.cn/appstock/app/fqkline/get?param={sym},{tp},,,{count},qfq",
+            tp, count,
+        )
+
+
+async def _tx_kline_rows(
+    c: httpx.AsyncClient, url: str, tp: str, count: int
+) -> list[dict]:
+    """请求腾讯 K 线接口并解析成 bar 列表。"""
     try:
-        async with httpx.AsyncClient(timeout=15, headers=_TX_HEADERS) as c:
-            r = await c.get(url)
-            data = r.json().get("data") or {}
+        r = await c.get(url)
+        data = r.json().get("data") or {}
     except Exception as e:  # noqa: BLE001
-        log.debug("tx fqkline %s %s failed: %s", code, period, e)
+        log.debug("tx kline %s failed: %s", url, e)
         return []
 
     out: list[dict] = []

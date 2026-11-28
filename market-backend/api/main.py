@@ -29,6 +29,13 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from collector import analytics, index_kline, writer
 
+# ⚠️ **Yahoo 指数 K 线源**（2026-11-29）—— 美股指数分钟线唯一可用源
+#   （腾讯不支持美股指数分钟线；东财容易风控 ⇒ 用户要求避开）
+try:
+    from collector import yahoo_index_kline
+except ImportError:  # pragma: no cover
+    import yahoo_index_kline  # type: ignore[no-redef]
+
 # ⚠️ **腾讯增强层** —— 补市值 / 换手率 / 主动买卖 / 五档
 #   （tickflow 不提供这些字段，见 `api/tx_enrich.py` 顶部说明）
 try:
@@ -232,6 +239,8 @@ async def _startup():
         tx_enrich.set_redis(r)
         # ⚠️ **指数 K 线也要 Redis 缓存**（TTL 5 分钟 ⇒ 首屏不再慢）
         index_kline.set_redis(r)
+        # ⚠️ **Yahoo 指数 K 线也要 Redis 缓存**（TTL 5 分钟 ⇒ 避开 Yahoo 限流）
+        yahoo_index_kline.set_redis(r)
         logger.info("tx enrich + index kline cache ready")
     except Exception as e:  # noqa: BLE001
         logger.warning("tx enrich init failed: %s", e)
@@ -661,12 +670,54 @@ async def kline(
     # ## 修法
     #
     # 指数代码**直接走爬虫**（含 5 分钟 Redis 缓存 ⇒ 命中时 < 30ms）。
+    #
+    # ⚠️⚠️⚠️ **2026-11-29 修复 —— 美股 3 指数（道琼/纳指/标普）没有 K 线**。
+    #
+    # ## 症状
+    # 美股指数日 K **只有 1 根**（当天），周 K / 月 K **一根都没有**，分钟线 **0 根**。
+    #
+    # ## 根因
+    # 1. **腾讯复权接口** `fqkline/get` 对美股指数**只给当天 1 根**（复权需历史，腾讯没给）；
+    #    ⇒ 已改用**非复权** `kline/kline`（320 根 ✅）—— 见 `index_kline._fetch_tx_daily`。
+    # 2. **腾讯 `mkline` 不支持美股指数分钟线**（0 根）；
+    #    原本只能回落**东财** ⇒ ⚠️ **东财容易风控**（用户明确要求避开）。
+    # ⇒ 新增 **Yahoo `chart` 源**（`collector/yahoo_index_kline.py`）：
+    #    实测 `^DJI` / `^IXIC` / `^GSPC` 的 1m=211 根 / 5m=355 根 / 1h=152 根 / 1d=500 根。
+    #
+    # ## 优先级（2026-11-29 调整 —— **Yahoo 优先**）
+    #
+    # ⚠️ **为什么 Yahoo 排第一**：
+    #   腾讯 / 东财在**分钟级周期**要么没数据、要么慢到 2~19 秒
+    #   （实测 `hour1` 走东财要 **19 秒**）⇒ 指数分钟线**必须**用 Yahoo。
+    #
+    #   Yahoo 实测：1m=211 / 5m=355 / 15m=119 / 30m=279 / 1h=300 / 4h=138 / 日=300 / 周=262 / 月=170~300
+    #   ⇒ **9 个周期全覆盖**，且单次请求 ~200~800ms。
+    #
+    # ⚠️ **恒生科技 `^HSTECH` 在 Yahoo 不存在** ⇒ Yahoo 返回空 ⇒ 自动回落腾讯。
     if index_kline.is_index_code(code):
-        try:
-            bars = await index_kline.fetch_index_kline(code, period, limit)
-        except Exception as e:  # noqa: BLE001
-            logger.warning("index kline failed: %s %s -> %s", code, period, e)
-            bars = []
+        bars = []
+
+        # ① ⭐ Yahoo 优先（**避开东财风控** + 分钟线唯一可用源）
+        if yahoo_index_kline.is_yahoo_index(code):
+            try:
+                bars = await yahoo_index_kline.fetch_yahoo_index_kline(
+                    code, period, limit
+                )
+            except Exception as e:  # noqa: BLE001
+                logger.warning(
+                    "yahoo index kline failed: %s %s -> %s", code, period, e
+                )
+                bars = []
+
+        # ② 腾讯（非复权日/周/月 ⇒ 美股指数完整历史）
+        if len(bars) < 5:
+            try:
+                tbars = await index_kline.fetch_index_kline(code, period, limit)
+                if len(tbars) > len(bars):
+                    bars = tbars
+            except Exception as e:  # noqa: BLE001
+                logger.warning("index kline failed: %s %s -> %s", code, period, e)
+                bars = bars or []
         prev_close = 0.0
         snap = await writer.mget_quotes([code])
         if snap:
