@@ -829,15 +829,34 @@ async def fund_flow(
         #
         # ⇒ 现在：当天 0 根 ⇒ **向前回溯最多 7 个自然日**，
         #    找最近一个「有分钟线的交易日」。
+        #
+        # ⚠️⚠️⚠️ **2026-11-28 二次修复** —— **「有 bar」不等于「有成交」**！
+        #
+        # 实测：港股 2026-11-28（周六）**有 92 根 bar**，
+        #       但全部是「占位 bar」——`o=h=l=c`（一字板）、**成交额 `a = 0`**、
+        #       时间戳全是 `00:00:00+08`（不是真实成交时刻）。
+        #       ⇒ 老逻辑 `if not bars:` 判断为「有数据」⇒ **不触发回退**
+        #       ⇒ 用这 92 根空 bar 算 ⇒ 成交额全 0 ⇒ 净流入 0 ⇒ **港股资金流永远是 0**。
+        #
+        # ⇒ 改成：**按「有效成交额」判定**（先过滤掉 `a<=0` / `c<=0` 的 bar），
+        #    过滤后为空 ⇒ 视为「这天没交易」⇒ 继续回溯。
+        bars = [r for r in bars if float(r.get("a") or 0) > 0 and float(r.get("c") or 0) > 0]
         if not bars:
             for back in range(1, 8):
                 probe = d - _dt.timedelta(days=back)
                 probe_bars = await writer.ticks_for_day(mkt, probe.isoformat())
+                probe_bars = [
+                    r for r in probe_bars
+                    if float(r.get("a") or 0) > 0 and float(r.get("c") or 0) > 0
+                ]
                 if probe_bars:
                     d = probe
                     ds = probe.isoformat()
                     bars = probe_bars
                     break
+        if not bars:
+            # 整个回溯窗口都没有有效成交 ⇒ 这一天跳过（不写 trend）
+            continue
         day_net = 0.0
         # ⚠️⚠️ **2026-11-28 修正** —— 改用 **CLV（收盘位置）** 拆主动买/卖。
         #
@@ -1053,11 +1072,23 @@ async def fund_flow_stock(
         d = today - _dt.timedelta(days=i)
         ds = d.isoformat()
         bars = await writer.ticks_for_code_day(code, ds)
+        # ⚠️⚠️ **2026-11-28 二次修复** —— 「有 bar」≠「有成交」。
+        #
+        # 港股周六会写入**占位 bar**（`o=h=l=c`、成交额 `a=0`、时间戳 `00:00:00`）
+        # ⇒ 老逻辑 `if not bars:` 判定为「有数据」⇒ 不回退
+        # ⇒ 后面 `usable` 为空 ⇒ `continue` ⇒ **该股趋势图当天缺一格**。
+        #
+        # ⇒ 统一先按「有效成交额」过滤，过滤后为空才回退。
+        bars = [r for r in bars if float(r.get("a") or 0) > 0 and float(r.get("c") or 0) > 0]
         # ⚠️ **周末 / 节假日回退** —— 向前找最近的有分钟线的交易日
         if not bars:
             for back in range(1, 8):
                 probe = d - _dt.timedelta(days=back)
                 probe_bars = await writer.ticks_for_code_day(code, probe.isoformat())
+                probe_bars = [
+                    r for r in probe_bars
+                    if float(r.get("a") or 0) > 0 and float(r.get("c") or 0) > 0
+                ]
                 if probe_bars:
                     d = probe
                     ds = probe.isoformat()

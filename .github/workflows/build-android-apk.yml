@@ -217,20 +217,37 @@ jobs:
           # ⇒ 打出来的 APK 里 **JS bundle 是旧代码**
           # ⇒ 用户装到的是「改了但没生效」的包（指数名还是 HSI、IPO 还是 0）。
           #
-          # ## 做法
+          # ## ⚠️⚠️ **第二次踩坑（2026-11-28 晚）** —— **校验用的标识符选错了**
           #
-          # 解出 bundle ⇒ 检查**本次改动新增的标识符**在不在。
-          # Hermes bundle 的字符串表里中文字符是 UTF-16LE，
-          # 而标识符（`rt_hkHSCEI` 之类）是 ASCII ⇒ 用 ASCII 标识符最稳。
+          # 老版本用 `rt_hkHSCEI` + **出现次数**判定（期望 >= 2）：
+          # ```
+          # COUNT=$(grep -o 'rt_hkHSCEI' bundle.bin | wc -l)
+          # ```
+          # ⇒ 但 `rt_hkHSCEI` 在**当前** `src/api/codeAdapter.ts` 里**只出现 1 次**
+          #   （老 bundle 里的第 2 处 `INDEX_CN_NAME` key 后来被改名了，
+          #    「旧 2 次 / 新 1 次」的前提**已失效**）
+          # ⇒ COUNT 永远 = 1 ⇒ **每次都误判「bundle 是旧代码」**
+          # ⇒ APK/IPA 构建在最后一步被 fail，产物根本没上传
+          #   （实测 run 46159647031 / 46159649404 就是这样挂的）。
           #
-          # ⚠️ 这里用 `rt_hkHSCEI`：**旧 bundle 只有 1 个**（`IDX_BACK2FRONT` 的 key），
-          #    **新 bundle 有 2 个**（多了 `INDEX_CN_NAME` 的 key）⇒ 用出现次数判定。
+          # ## 现在的做法（2026-11-28 修正）
+          #
+          # 用一个**只有新代码才有**、且**必然出现 ≥ 1 次**的 ASCII 标识符：
+          # `fetchStockFundFlow` —— 个股资金流接口的函数名
+          # （`src/api/market.ts` 新增，老 bundle 里**完全不存在**）。
+          #
+          # - 老 bundle ⇒ COUNT = 0 ⇒ fail（缓存命中旧代码，正确拦截）
+          # - 新 bundle ⇒ COUNT >= 1 ⇒ pass
+          #
+          # ⚠️ 判定条件改成「**必须存在**」而不是「出现几次」——
+          #   标识符的**出现次数**会随代码重构变化，**存在性**才稳定。
           echo "=== JS bundle 新鲜度自检 ==="
           rm -rf /tmp/bundle-check && mkdir -p /tmp/bundle-check
           unzip -p "$APK" assets/index.android.bundle > /tmp/bundle-check/bundle.bin
-          COUNT=$(grep -o 'rt_hkHSCEI' /tmp/bundle-check/bundle.bin | wc -l | tr -d ' ')
-          echo "   'rt_hkHSCEI' 在 bundle 中出现 $COUNT 次（期望 >= 2）"
-          if [ "$COUNT" -lt 2 ]; then
+          COUNT=$(grep -c 'fetchStockFundFlow' /tmp/bundle-check/bundle.bin || true)
+          COUNT=${COUNT//[^0-9]/}
+          echo "   'fetchStockFundFlow' 在 bundle 中出现 $COUNT 次（期望 >= 1）"
+          if [ "${COUNT:-0}" -lt 1 ]; then
             echo "❌ JS bundle 是旧代码（缓存命中）！" >&2
             echo "   ⇒ Gradle 缓存 key 必须包含 hashFiles('src/**')" >&2
             echo "   ⇒ 请清缓存重跑：gh workflow run ... 或手动删除 runner 缓存" >&2

@@ -191,8 +191,18 @@ jobs:
           # ⇒ 打出来的 IPA 里 **JS bundle 是旧代码**
           # ⇒ 用户装到的是「改了但没生效」的包（指数名还是 HSI、IPO 还是 0）。
           #
-          # ⚠️ `rt_hkHSCEI`：**旧 bundle 只有 1 个**（`IDX_BACK2FRONT` 的 key），
-          #    **新 bundle 有 2 个**（多了 `INDEX_CN_NAME` 的 key）⇒ 用出现次数判定。
+          # ⚠️⚠️ **第二次踩坑（2026-11-28 晚）** —— **校验用的标识符选错了**
+          #
+          # 老版本用 `rt_hkHSCEI` + **出现次数**判定（期望 >= 2）：
+          # ⇒ 但该标识符在**当前** `src/api/codeAdapter.ts` 里**只出现 1 次**
+          #   （老 bundle 里的第 2 处 key 后来被改名了 ⇒「旧 2 次 / 新 1 次」前提失效）
+          # ⇒ COUNT 永远 = 1 ⇒ **每次都误判「bundle 是旧代码」**
+          # ⇒ IPA 构建在最后一步被 fail，产物根本没上传
+          #   （实测 run 46159649404 就是这样挂的）。
+          #
+          # ⇒ 改用**只有新代码才有**的标识符 `fetchStockFundFlow`
+          #   （个股资金流接口函数名，老 bundle 里完全不存在），
+          #   判定条件改为「**必须存在**」而不是「出现几次」。
           echo "=== JS bundle 新鲜度自检 ==="
           rm -rf /tmp/bundle-check && mkdir -p /tmp/bundle-check
           BUNDLE_ENTRY=$(unzip -Z1 "$IPA" | grep -E '^Payload/[^/]+\.app/main\.jsbundle$' | head -n 1 || true)
@@ -201,9 +211,10 @@ jobs:
             exit 1
           fi
           unzip -p "$IPA" "$BUNDLE_ENTRY" > /tmp/bundle-check/bundle.bin
-          COUNT=$(grep -o 'rt_hkHSCEI' /tmp/bundle-check/bundle.bin | wc -l | tr -d ' ')
-          echo "   'rt_hkHSCEI' 在 bundle 中出现 $COUNT 次（期望 >= 2）"
-          if [ "$COUNT" -lt 2 ]; then
+          COUNT=$(grep -c 'fetchStockFundFlow' /tmp/bundle-check/bundle.bin || true)
+          COUNT=${COUNT//[^0-9]/}
+          echo "   'fetchStockFundFlow' 在 bundle 中出现 $COUNT 次（期望 >= 1）"
+          if [ "${COUNT:-0}" -lt 1 ]; then
             echo "❌ JS bundle 是旧代码（缓存命中）！" >&2
             echo "   ⇒ CocoaPods 缓存 key 必须包含 hashFiles('src/**')" >&2
             exit 1
