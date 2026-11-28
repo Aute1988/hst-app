@@ -44,7 +44,7 @@
  * ⚠️ 之前是 12 秒（配合当时 15 秒的轮询间隔）⇒ 现在轮询快了，
  *    TTL 必须同步下调，否则**一半轮次都命中缓存** ⇒ 实际刷新间隔变成 10~15 秒。
  */
-import { safeQuotes, safeQuotesByCodes } from './market';
+import { safeQuotesByCodes, safeQuotesLight } from './market';
 import type { Quote } from '../types/market';
 
 /**
@@ -112,6 +112,10 @@ function makeKey(market: string | undefined, codes?: string[]): string {
  * @param market 市场；`undefined` = 全部
  * @param codes  指定代码（**前端纯代码**）；传了则只拉这几只
  * @param force  跳过缓存（手动下拉刷新用）
+ *
+ * ⚠️⚠️ **2026-11-29** —— **全市场（不带 `codes`）走 `light=1`**：
+ *    后端只返回列表页必要字段 ⇒ 体积减少约 70%（7.3MB → 2.2MB）。
+ *    带 `codes` 时**必须**走全字段（详情页要市值 / 主动买卖）。
  */
 export async function fetchQuotesShared(
   market?: 'CN' | 'HK' | 'US',
@@ -128,7 +132,9 @@ export async function fetchQuotesShared(
   /** 已有飞行中的请求 ⇒ 复用（单飞） */
   if (e.inflight) return e.inflight;
 
-  const p = (codes && codes.length ? safeQuotesByCodes(market, codes) : safeQuotes(market))
+  const p = (
+    codes && codes.length ? safeQuotesByCodes(market, codes) : safeQuotesLight(market)
+  )
     .then((list) => {
       e.list = list ?? [];
       e.ts = Date.now();

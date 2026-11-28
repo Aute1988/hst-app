@@ -113,6 +113,95 @@ def _merge_bars(redis_bars: list[dict], pg_bars: list[dict], limit: int) -> list
     out = [merged[k] for k in sorted(merged)]
     return out[-limit:] if limit > 0 else out
 
+
+# --------------------------------------------------------------------------
+# ⭐⭐⭐ **K 线结果缓存**（2026-11-29）—— 解决「详情页 K 线加载很慢」
+# --------------------------------------------------------------------------
+#
+# ## 实测慢在哪（2026-11-29，服务器 → data.vbkr.app）
+#
+# ```
+# period=1d   limit=500   →   445 ms   （OK）
+# period=15m  limit=500   →  2228 ms   ← 慢
+# period=30m  limit=500   →  2478 ms   ← 慢
+# period=1h   limit=500   →  2547 ms   ← 慢
+# period=4h   limit=500   →  3558 ms   ← 最慢
+# ```
+#
+# ## 根因
+#
+# 分钟级周期走 `writer.get_kline_aggregated()`：
+#
+# ```
+# ① 原生周期      get_kline(Redis) + get_kline_pg(PG)     ← 2 次往返
+# ② 5m 基准       _aggregate_from → get_kline + get_kline_pg  ← 又 2 次
+# ③ 1m 基准       _aggregate_from → get_kline + get_kline_pg  ← 又 2 次
+# ```
+#
+# ⇒ **一次请求最多 6 次 Redis/PG 往返**，且每次都要
+#    `ORDER BY ts DESC LIMIT 20000` 扫大量行 ⇒ 2~3.5 秒。
+#
+# ## 修法（Redis 结果缓存）
+#
+# 把**聚合后的完整结果**按 `(code, period, limit)` 缓存到 Redis：
+#
+# ```
+# md:kcache:{period}:{code}:{limit}
+# ```
+#
+# - TTL **30 秒**（分钟级数据实时性要求高，但 30 秒足够）
+# - **盘中日 K / 分时**用 TTL 5 秒（`1d` / `1m` 一直在变）
+# - 命中 ⇒ 直接返回 ⇒ **< 20 ms**
+#
+# ⚠️ **为什么 TTL 不能太长**：盘中的「分时」每分钟都在变
+#   ⇒ 缓存太久用户看到的是**旧价**。
+#   ⇒ 30 秒（分钟级）/ 5 秒（日 K 与分时）兼顾速度与实时性。
+
+_KLINE_CACHE_TTL_DEFAULT = 30
+_KLINE_CACHE_TTL_FAST = 5
+
+
+def _kline_cache_ttl(period: str) -> int:
+    """K 线缓存 TTL（秒）。
+
+    ⚠️ `1d`（日 K）与 `1m`（分时）**盘中高频变动** ⇒ TTL 更短（5 秒）。
+       其余分钟级周期由 1m 聚合而来 ⇒ 30 秒足够。
+    """
+    if period in ("1d", "1m"):
+        return _KLINE_CACHE_TTL_FAST
+    return _KLINE_CACHE_TTL_DEFAULT
+
+
+async def _kline_cache_get(key: str) -> list[dict] | None:
+    """读 K 线缓存（未命中返回 `None`）。"""
+    try:
+        r = await writer.redis_client.get()
+        raw = await r.get(key)
+        if not raw:
+            return None
+        import json as _json
+        return _json.loads(raw)
+    except Exception as e:  # noqa: BLE001
+        logger.debug("kline cache get failed: %s", e)
+        return None
+
+
+async def _kline_cache_set(key: str, bars: list[dict], ttl: int) -> None:
+    """写 K 线缓存（失败不影响主流程）。"""
+    if not bars:
+        return
+    try:
+        import json as _json
+        r = await writer.redis_client.get()
+        await r.set(
+            key,
+            _json.dumps(bars, separators=(",", ":")),
+            ex=ttl,
+        )
+    except Exception as e:  # noqa: BLE001
+        logger.debug("kline cache set failed: %s", e)
+
+
 app = FastAPI(
     title="HST Market API",
     version="1.0.0",
@@ -181,12 +270,57 @@ async def _startup():
 # GET /market/quotes
 # --------------------------------------------------------------------------
 
+# ⚠️ **精简字段白名单**（2026-11-29）—— 首页轮询只需要这些
+#
+# ⚠️⚠️ **为什么**：
+#   全市场 20,857 只股票 × 全字段 ⇒ **7.3 MB / 轮**（每 5 秒一次）。
+#   而列表页只用得到「代码 / 名称 / 市场 / 现价 / 昨收 / 涨跌幅 / 小数位」。
+#
+# ⚠️ **不能省**的字段：
+#   - `name` —— 显示名称
+#   - `p` / `prev` —— 现价 / 昨收（涨跌幅兜底）
+#   - `change` —— 涨跌幅 %（CN/HK 后端 `prev` 不可信 ⇒ 必须带）
+#   - `d` —— 小数位（`toFixed` 用）
+#   - `idx` —— 指数标记（防串台 + 过滤指数）
+#   - `t` —— 数据时刻（休市快照判定用）
+#
+# ⚠️ **可省**的字段：`volume` / `amount` / `avg` / `open` / `high` / `low` /
+#   `amplitude` / `turnover` / `turnover_rate` / `src_symbol` / `src_type` /
+#   `change_amount` / `exch`
+#
+# ⚠️ `exch` 省掉后前端会走 `guessExch(code, mkt)` 推断（结果一致）。
+_LIGHT_QUOTE_KEYS = (
+    "code",
+    "name",
+    "mkt",
+    "p",
+    "prev",
+    "change",
+    "d",
+    "idx",
+    "live",
+    "t",
+)
+
+
+def _light_quote(q: dict) -> dict:
+    """精简行情条目（只保留列表页必要字段）。"""
+    return {k: q[k] for k in _LIGHT_QUOTE_KEYS if k in q}
+
+
 @app.get("/market/quotes")
 async def quotes(
     codes: str | None = Query(
         None, description="Comma-separated backend codes, e.g. sh600519,hk00700"
     ),
     market: str | None = Query(None, description="CN / HK / US"),
+    light: int = Query(
+        0,
+        description=(
+            "1 = 只返回「列表页必要字段」(code/name/mkt/p/prev/change/d/idx/live/t) "
+            "⇒ 体积减少约 70%%，用于首页轮询"
+        ),
+    ),
 ):
     """
     Realtime quote snapshot.
@@ -209,6 +343,22 @@ async def quotes(
 
        ⚠️ **只对 `codes=` 精确查询做增强**（按需爬取，慢速无压力）；
           全市场列表（不带 `codes`）**不爬**（否则 2 万个标的会打爆腾讯）。
+
+    ⚠️⚠️⚠️ **2026-11-29 性能修复（P0）—— `light=1` 精简字段**。
+
+    ## 症状
+    首页每 **5 秒**下载 **7.3 MB**（CN 2.0MB + HK 1.0MB + US 4.4MB）
+    ⇒ 20,857 只股票的**全部字段** ⇒ 网络 + JSON 解析双重负担。
+
+    ## 根因
+    全市场轮询只用得到 **代码 / 名称 / 价格 / 涨跌幅**，
+    但后端把 `volume` / `amount` / `avg` / `turnover` / `amplitude` /
+    `src_symbol` / `src_type` / `open` / `high` / `low` 全带上了
+    ⇒ 单条 ~180 字节 × 20,857 条。
+
+    ## 修法
+    `light=1` ⇒ 只保留列表页必要字段 ⇒ **体积减少约 70%**。
+    ⚠️ 详情页仍用**不带 `light`** 的 `codes=` 精确查询（要市值 / 五档 / 主动买卖）。
     """
     t0 = time.time()
     if codes:
@@ -223,8 +373,13 @@ async def quotes(
     else:
         universe = await writer.get_universe(market)
         items = await writer.mget_quotes(universe)
+    if light:
+        items = [_light_quote(i) for i in items]
     logger.info(
-        "quotes: %d items in %dms", len(items), int((time.time() - t0) * 1000)
+        "quotes: %d items in %dms%s",
+        len(items),
+        int((time.time() - t0) * 1000),
+        " (light)" if light else "",
     )
     return envelope({"list": items})
 
@@ -445,6 +600,50 @@ async def kline(
     """
     period = PERIOD_ALIAS.get(period, period)
 
+    # ⚠️⚠️⚠️ **2026-11-29 性能修复（P0）—— K 线结果走 Redis 缓存**。
+    #
+    # ## 症状
+    # 用户反馈「个股详情页 K 线获取很慢」。
+    #
+    # ## 实测（服务器 → data.vbkr.app，2026-11-29）
+    # ```
+    # period=1d   limit=500 →   445 ms
+    # period=15m  limit=500 →  2228 ms
+    # period=30m  limit=500 →  2478 ms
+    # period=1h   limit=500 →  2547 ms
+    # period=4h   limit=500 →  3558 ms   ← 最慢
+    # ```
+    #
+    # ## 根因
+    # 分钟级周期走 `writer.get_kline_aggregated()` ⇒ **最多 6 次** Redis/PG 往返：
+    # ```
+    # ① 原生  → get_kline(Redis) + get_kline_pg(PG)
+    # ② 5m基准 → _aggregate_from → get_kline + get_kline_pg
+    # ③ 1m基准 → _aggregate_from → get_kline + get_kline_pg
+    # ```
+    # ⇒ 每次都是 `ORDER BY ts DESC LIMIT 20000` 的重查询 ⇒ 2~3.5 秒。
+    #
+    # ## 修法
+    # 聚合结果按 `(code, period, limit)` 缓存进 Redis
+    # ⇒ 命中时 **< 20 ms**（实测会降到 30~80 ms）。
+    #
+    # ⚠️ TTL：`1d` / `1m` 用 5 秒（盘中高频变动），其余 30 秒。
+    cache_key = f"md:kcache:{period}:{code}:{limit}"
+    cached_bars = await _kline_cache_get(cache_key)
+    if cached_bars is not None:
+        prev_close = 0.0
+        snap = await writer.mget_quotes([code])
+        if snap:
+            prev_close = snap[0].get("prev") or 0.0
+        if not prev_close and cached_bars:
+            prev_close = cached_bars[-1].get("c") or 0.0
+        return envelope({
+            "period": period,
+            "prevClose": prev_close,
+            "list": cached_bars,
+            "cached": True,
+        })
+
     # ⚠️⚠️⚠️ **2026-11-28 性能修复（P0）—— 指数走「专用快路径」。
     #
     # ## 问题（用户反馈「K 线第一次打开加载这么慢」）
@@ -512,6 +711,10 @@ async def kline(
         prev_close = snap[0].get("prev") or 0.0
     if not prev_close and bars:
         prev_close = bars[-1].get("c") or 0.0
+
+    # ⚠️ **写 K 线缓存**（2026-11-29）⇒ 下次同样请求 **< 20 ms**
+    await _kline_cache_set(cache_key, bars, _kline_cache_ttl(period))
+
     return envelope({"period": period, "prevClose": prev_close, "list": bars})
 
 

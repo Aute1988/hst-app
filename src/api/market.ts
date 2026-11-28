@@ -322,6 +322,35 @@ export async function fetchQuotes(
   return (data?.list ?? []).map(toQuote);
 }
 
+/**
+ * ⚠️⚠️⚠️ **2026-11-29 性能修复（P0）—— 全市场轮询走 `light=1`**。
+ *
+ * ## 症状
+ * 首页每 **5 秒**下载 **7.3 MB**（CN 2.0MB + HK 1.0MB + US 4.4MB）
+ * ⇒ 首屏要等好几秒，用户反馈「加载好久都没出来」。
+ *
+ * ## 修法
+ * 后端 `/market/quotes` 新增 `light=1` 参数 ⇒ 只返回列表页必要字段
+ * ⇒ **体积减少约 70%**。
+ *
+ * ⚠️ **详情页仍走 `codes=` 精确查询（不带 `light`）**
+ *    —— 市值 / 换手率 / 主动买卖 / 五档都在那里。
+ *
+ * ⚠️ **为什么不能省 `t` / `idx` / `change` / `d`**：
+ *    - `t` —— 休市快照时刻判定（`recordSnapshotTs`）
+ *    - `idx` —— 指数标记（防串台 + 过滤指数）
+ *    - `change` —— CN/HK 的 `prev` 不可信（`p == prev`）⇒ 涨跌幅只能靠它
+ *    - `d` —— 小数位（`toFixed` 用）
+ */
+export async function fetchQuotesLight(
+  market?: 'CN' | 'HK' | 'US',
+): Promise<Quote[]> {
+  const data = await mget<{ list: ApiQuote[] }>('/market/quotes', {
+    query: { market, light: 1 },
+  });
+  return (data?.list ?? []).map(toQuote);
+}
+
 /** 安全版（失败返回空数组） */
 export async function safeQuotes(
   market?: 'CN' | 'HK' | 'US',
@@ -329,6 +358,21 @@ export async function safeQuotes(
 ): Promise<Quote[]> {
   try {
     return await fetchQuotes(market, codes);
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * ⚠️⚠️ **2026-11-29** —— 全市场轮询的安全版（走 `light=1`）。
+ *
+ * ⚠️ **注意**：带 `codes` 时**不能用** `light`（详情页要全字段）⇒ 走 `safeQuotes`。
+ */
+export async function safeQuotesLight(
+  market?: 'CN' | 'HK' | 'US',
+): Promise<Quote[]> {
+  try {
+    return await fetchQuotesLight(market);
   } catch {
     return [];
   }
@@ -574,6 +618,13 @@ const klineInflight = new Map<string, Promise<ApiKlineResult>>();
 const klineCache = new Map<string, { at: number; data: ApiKlineResult }>();
 /** 缓存 TTL（毫秒） */
 const KLINE_CACHE_TTL = 30_000;
+/**
+ * ⚠️ **2026-11-29** —— **stale-while-revalidate 的最大可用时长**（毫秒）。
+ *
+ * 缓存过了 `KLINE_CACHE_TTL`（30 秒）后，若还在这个窗口内（5 分钟），
+ * ⇒ **先返回旧数据**，后台静默刷新 ⇒ 页面秒开。
+ */
+const KLINE_STALE_TTL = 5 * 60_000;
 
 export async function fetchKline(
   code: string,
@@ -607,6 +658,29 @@ export async function fetchKline(
   })();
 
   klineInflight.set(cacheKey, p);
+
+  // ---- ③ ⚠️ **stale-while-revalidate**（2026-11-29）----
+  //
+  // 用户反馈「个股详情页 K 线获取很慢」。
+  //
+  // 后端已经加了 Redis 缓存（命中 < 20ms），
+  // 但**首次**打开某只票仍然要等 0.4~3.5 秒。
+  //
+  // ⇒ 这里加一层「**过期数据先给，后台再更新**」：
+  //   - 缓存虽过了 TTL，但**还没过期太久**（< 5 分钟）
+  //   - ⇒ **立刻返回旧数据**（页面秒开），同时后台静默刷新
+  //   - ⇒ 用户看的是**上一根 K 线之前的画面**（最多差一根）
+  //   - ⇒ 下次进入就是最新的
+  //
+  // ⚠️ 对**分钟级**（分时 / 15分钟 / 1小时）也生效 —— 因为后端已有 Redis 缓存，
+  //    刷新代价极小（< 30ms），不需要让用户干等。
+  const stale = cached;
+  if (stale && Date.now() - stale.at < KLINE_STALE_TTL) {
+    // 后台刷新（不 await，不阻塞返回）
+    void p.catch(() => {});
+    return stale.data;
+  }
+
   return p;
 }
 

@@ -173,23 +173,61 @@ const ENRICHED_KEYS = [
   'pe',
 ] as const;
 
+/**
+ * ⭐⭐⭐ **2026-11-29** —— **「本轮缺失 ⇒ 保留旧值」的字段全集**。
+ *
+ * ## 为什么扩展
+ *
+ * 全市场轮询现在走后端 **`light=1`**（只返回列表页必要字段）⇒
+ * `volume` / `amount` / `avg` / `open` / `high` / `low` / `exch` **本轮都没有**。
+ *
+ * ⚠️ 若不处理，**详情页刚拿到的成交额 / 开盘价会在 5 秒后被清空**（显示 `--`），
+ *    而且每次轮询都会因「字段变了」重建 `Quote` 对象 ⇒ **整页重渲染**。
+ *
+ * ## 规则
+ *
+ * 这些字段**本轮缺失**时：
+ * 1. 保留 `base`（上一轮）的值；
+ * 2. 视为「**没有实质变化**」⇒ 不重建对象（不触发重渲染）。
+ *
+ * ⚠️ 本轮**有值**时仍以后端为准（保证能刷新）。
+ */
+const PRESERVED_IF_MISSING = [
+  ...ENRICHED_KEYS,
+  'volume',
+  'amount',
+  'avg',
+  'open',
+  'high',
+  'low',
+  'exch',
+  'mkt',
+  'name',
+] as const;
+
+/** 字段是否属于「本轮缺失 ⇒ 保留旧值」 */
+function preservedIfMissing(k: string): boolean {
+  return (PRESERVED_IF_MISSING as readonly string[]).includes(k);
+}
+
 function quoteUnchanged(base: Quote, next: Quote): boolean {
   for (const k of WATCHED_KEYS) {
     const a = (base as unknown as Record<string, unknown>)[k];
     const b = (next as unknown as Record<string, unknown>)[k];
     /**
-     * ⭐⭐ **2026-11-28** —— **「腾讯增强字段」本轮缺失 ⇒ 视为没变**。
+     * ⭐⭐⭐ **2026-11-29** —— **「本轮缺失 ⇒ 视为没变」**。
      *
-     * 全市场轮询（`?market=CN`）**不返回**这些字段（后端不做腾讯增强）
+     * 全市场轮询走 `light=1` ⇒ 很多字段本轮**根本没有**
+     * （`volume` / `amount` / `avg` / `open` / `high` / `low` / `exch` …）
      * ⇒ 若按「`undefined` vs 有值 = 有变化」判定
      * ⇒ 每轮轮询都会重建 `Quote` 对象 ⇒ **整页重渲染**（性能退化）。
      *
-     * ⇒ 增强字段缺失时**保留旧值**（见 `ENRICHED_KEYS` 处的合并逻辑）
+     * ⇒ 这些字段缺失时**保留旧值**（见 `PRESERVED_IF_MISSING` 的合并逻辑）
      *    ⇒ 这一轮**没有实质变化** ⇒ 直接跳过重建。
      */
     if (
       (b === undefined || b === null || b === '') &&
-      (ENRICHED_KEYS as readonly string[]).includes(k)
+      preservedIfMissing(k)
     ) {
       continue;
     }
@@ -463,8 +501,12 @@ export function applyRemoteQuotes(list: Quote[]): number {
      * ⇒ 若本轮 `q` 没有、而 `base`（上一轮详情页写入的）有 ⇒ **保留 base 的值**。
      *
      * ⚠️ 只保留**「本轮缺失」**的字段；本轮有值时仍以后端为准（保证能刷新）。
+     *
+     * ⭐⭐⭐ **2026-11-29** —— 范围扩大到 `PRESERVED_IF_MISSING`
+     *    （含 `volume` / `amount` / `avg` / `open` / `high` / `low` / `exch`）
+     *    ⇒ 全市场轮询走 `light=1` 时，**详情页的成交额 / 开盘价不会被清空**。
      */
-    for (const k of ENRICHED_KEYS) {
+    for (const k of PRESERVED_IF_MISSING) {
       const cur = (merged as unknown as Record<string, unknown>)[k];
       if (cur !== undefined && cur !== null && cur !== '') continue;
       const old = (base as unknown as Record<string, unknown>)[k];

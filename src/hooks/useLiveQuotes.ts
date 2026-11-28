@@ -137,25 +137,43 @@ type RemoteFetcher = (mkt: 'CN' | 'HK' | 'US') => Promise<
 
 let remoteFetcher: RemoteFetcher | null = null;
 /**
- * ⭐ **2026-11-16 P0 修复 —— 轮询覆盖全部三个市场**。
+ * ⭐⭐⭐ **2026-11-29 P0 性能** —— **轮询只拉「当前可见市场」**。
  *
- * ## 原来的问题
+ * ## 症状
+ * 首页每 **5 秒**下载 **7.3 MB**（CN 2.0MB + HK 1.0MB + US 4.4MB）
+ * ⇒ 首屏要等好几秒（「加载好久都没出来」）。
  *
- * 原来只有一个 `pollMarket`（恒为 `'CN'`）⇒ **8 秒轮询只拉 A 股**，
- * 港股 / 美股的价格**永远停留在启动时那一帧** ⇒
- * 切到港美股页面看到的都是「旧价」，用户以为行情没刷新。
+ * ## 根因
+ * `pollMarkets` 默认是 **三个市场全要** ⇒ 每一轮都拉全量三个市场，
+ * 而用户**当前只看得见一个市场** ⇒ **2/3 的流量是纯浪费**。
  *
- * （`setPollMarket()` 定义了，但**全项目没有任何地方调用**。）
+ * ## 修法
+ * 维护一个「**当前聚焦市场**」（默认 `'CN'`）⇒ 轮询只拉它。
  *
- * ## 现在
+ * ⚠️ **为什么不是「三个都停」**：
+ *    切到港股页时，港股行情必须立刻是新的 ⇒ 聚焦市场由页面切换时设置。
+ *    `MarketScreen` / `WatchScreen` 的 tab 切换会调 `setFocusMarket()`。
  *
- * 维护一个「需要轮询的市场集合」，默认 **三个市场全要**；
- * 页面切市场时可以 `setPollMarket()` 临时聚焦，但**不会**再丢掉其它市场。
- *
- * ⚠️ 实测三个市场**并发**拉取只要 ~134ms ⇒ 全轮询完全可接受。
+ * ⚠️ **指数不受影响** —— 指数走 `/market/indices`（另一套轮询，1.3 KB）。
  */
-const pollMarkets = new Set<'CN' | 'HK' | 'US'>(['CN', 'HK', 'US']);
-/** 远程轮询定时器 */
+let focusMarket: 'CN' | 'HK' | 'US' = 'CN';
+
+/**
+ * 设置「当前聚焦市场」—— **轮询只拉这个市场**。
+ *
+ * ⚠️ 页面切换市场时调用（见 `MarketScreen` / `WatchScreen`）。
+ */
+export function setFocusMarket(mkt: 'CN' | 'HK' | 'US'): void {
+  focusMarket = mkt;
+}
+
+/** 取当前聚焦市场 */
+export function getFocusMarket(): 'CN' | 'HK' | 'US' {
+  return focusMarket;
+}
+
+/**
+ * 远程轮询定时器 */
 let remoteTimer: ReturnType<typeof setInterval> | null = null;
 /** 是否已标记「价格在等后端」 */
 let awaitingRemote = false;
@@ -172,8 +190,7 @@ export function setRemoteQuoteFetcher(
 ): void {
   remoteFetcher = fetcher;
   if (getMarket) {
-    pollMarkets.clear();
-    pollMarkets.add(getMarket());
+    focusMarket = getMarket();
   }
 }
 
@@ -184,7 +201,7 @@ export function setRemoteQuoteFetcher(
  *   否则切到港股就会**丢掉 A 股**的轮询（这正是原来的 bug）。
  */
 export function setPollMarket(mkt: 'CN' | 'HK' | 'US'): void {
-  pollMarkets.add(mkt);
+  focusMarket = mkt;
 }
 
 /**
@@ -246,13 +263,15 @@ export async function refreshRemoteQuotes(): Promise<void> {
   if (polling) return;
   polling = true;
   try {
-    const mkts = Array.from(pollMarkets);
     /**
-     * ⭐ **并发拉全部市场**（2026-11-16）。
+     * ⭐⭐⭐ **2026-11-29 P0** —— **只拉「当前聚焦市场」**。
      *
-     * 之前只拉一个 ⇒ 港美股不刷新。
-     * 实测 3 个市场并发 ~134ms ⇒ 拉到 4s 间隔完全无压力。
+     * 原来拉三个市场（CN + HK + US）⇒ 每轮 **7.3 MB**。
+     * 现在只拉 `focusMarket` ⇒ 每轮 **1/3 的流量**（约 2.4MB，`light=1` 后更少）。
+     *
+     * ⚠️ 切市场时页面会调 `setFocusMarket()` ⇒ 下一轮就切过去了。
      */
+    const mkts: ('CN' | 'HK' | 'US')[] = [focusMarket];
     const lists = await Promise.all(mkts.map((m) => remoteFetcher!(m)));
     let changed = false;
     for (const list of lists) {

@@ -37,10 +37,8 @@ import { StockRow, Ticker, IndexCard } from '../components/market';
 import { findQuote } from '../data/quotes';
 import { useAppStore } from '../store/useAppStore';
 import { useToast } from '../components/toast';
-import { useMarketClock, useQuotesVersion } from '../hooks/useLiveQuotes';
+import { useMarketClock, useQuotesVersion, setFocusMarket } from '../hooks/useLiveQuotes';
 import { marketStatusText, marketClockText, useTradeTimeVersion } from '../utils/marketSession';
-import { useMarketHolidayNotice, useMarketsHolidayNotice } from '../hooks/useMarketHoliday';
-import { HolidayBanner } from '../components/HolidayBanner';
 import { calcChange } from '../utils/format';
 import { useRemoteWatchlist, useRemoteIndices, useRemoteTrends } from '../hooks/useRemoteData';
 import { isAuditMode } from '../utils/audit';
@@ -291,16 +289,28 @@ export function WatchScreen() {
   const pagerMkts = LABEL_TO_MKT[tab] ? [LABEL_TO_MKT[tab] as MarketKey] : PAGER_MKTS;
 
   /**
-   * ⭐⭐ **2026-11-28** —— **休市日提示**（用户需求）。
+   * ⭐⭐⭐ **2026-11-29 P0 性能** —— **切换市场时同步「行情轮询焦点」**。
    *
-   * - 单市场 Tab（A股 / 港股 / 美股）⇒ 只提示该市场；
-   * - 「全部」Tab ⇒ 合并所有休市的市场（三市场休市日可能不同）。
+   * 全局轮询现在**只拉当前可见市场**（见 `useLiveQuotes.ts` 的 `focusMarket`）
+   * ⇒ 切到港股 / 美股 Tab 时必须把焦点切过去，否则价格**永远不刷新**。
+   *
+   * ⚠️ 「全部」Tab（无 `mkt`）⇒ **不动焦点**（保持上一个单市场的焦点）。
    */
-  const singleNotice = useMarketHolidayNotice(
-    (LABEL_TO_MKT[tab] ?? 'CN') as MarketKey,
-  );
-  const allNotice = useMarketsHolidayNotice(PAGER_MKTS);
-  const holidayNotice = LABEL_TO_MKT[tab] ? singleNotice : allNotice;
+  const tabMkt = LABEL_TO_MKT[tab];
+  useEffect(() => {
+    if (tabMkt) setFocusMarket(tabMkt);
+  }, [tabMkt]);
+
+  /**
+   * ⚠️⚠️ **2026-11-29 用户要求** —— **休市日提示已从所有市场移除**。
+   *
+   * 原来这里调 `useMarketHolidayNotice` / `useMarketsHolidayNotice` 拿
+   * 「今日 X 股休市 · 展示的是…收盘快照」的横幅数据
+   * ⇒ 现在**不再调用**（横幅组件也已删除）。
+   *
+   * ⚠️ 连带收益：这些 Hook 会订阅 `GET /config/trade-time`
+   *   ⇒ 少一个请求 / 少一次轮询 ⇒ **首屏更快**。
+   */
 
   /**
    * 跑马灯指数 —— **纯后端**（`GET /market/indices`）。
@@ -561,11 +571,15 @@ export function WatchScreen() {
         )}
 
         {/**
-         * ⭐⭐ **2026-11-28** —— **休市日提示横幅**。
+         * ⚠️⚠️ **2026-11-29 用户要求** —— **休市日提示横幅已从所有市场移除**。
          *
-         * 放在指数概览上方 —— 自选股列表里的价格同样是收盘快照。
+         * 原来这里渲染 `<HolidayBanner notice={holidayNotice} />`
+         * （文案：「今日 A 股休市 · 展示的是 11 月 27 日收盘快照 · 下次交易 11 月 30 日」）
+         * ⇒ 用户要求「这个提示全部市场去掉」⇒ **整块删除**。
+         *
+         * ⚠️ 组件 `src/components/HolidayBanner.tsx` / Hook `src/hooks/useMarketHoliday.ts`
+         *   / 工具 `src/utils/marketHoliday.ts` **已一并删除**（全项目零引用）。
          */}
-        <HolidayBanner notice={holidayNotice} />
 
         {/* 指数概览 —— 原型 `.pager` + `.dots`（按市场分页，滑动同步指示点） */}
         <Block style={st.pagerBlock}>

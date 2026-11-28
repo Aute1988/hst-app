@@ -98,8 +98,6 @@ import { useWatchToggle } from '../hooks/useWatchToggle';
 import { fx, fxOrDash, sign, fmtPercent } from '../utils/format';
 import { useLiveQuote, useMarketClock } from '../hooks/useLiveQuotes';
 import { marketStatusText, marketClockText, useTradeTimeVersion } from '../utils/marketSession';
-import { useMarketHolidayNotice } from '../hooks/useMarketHoliday';
-import { HolidayBanner } from '../components/HolidayBanner';
 import { useRemoteKline, useRemoteOrderBook } from '../hooks/useRemoteData';
 import { useChartScrollLock } from '../hooks/useChartScrollLock';
 import { KLineChart } from '../components/KLineChart';
@@ -433,14 +431,14 @@ export function DetailScreen() {
   useTradeTimeVersion();
 
   /**
-   * ⭐⭐ **2026-11-28** —— **休市日提示**（用户需求）。
+   * ⚠️⚠️ **2026-11-29 用户要求** —— **休市日提示已从所有市场移除**。
    *
-   * 详情页也提示「今日 X 股休市 · 展示的是 YYYYMMDD 收盘快照」，
-   * 因为用户在这里看 K 线 / 价格，更容易疑惑「为什么数据不动」。
+   * 原来这里调 `useMarketHolidayNotice(...)` 拿「今日 X 股休市 · 展示的是…收盘快照」
+   * 的横幅数据 ⇒ 现在**不再调用**（横幅组件也已删除）。
+   *
+   * ⚠️ 连带收益：该 Hook 会订阅 `GET /config/trade-time`
+   *   ⇒ 少一个请求 / 少一次轮询 ⇒ **首屏更快**。
    */
-  const holidayNotice = useMarketHolidayNotice(
-    qView.mkt === 'US' ? 'US' : qView.mkt === 'HK' ? 'HK' : 'CN',
-  );
 
   const watchlist = useAppStore((s) => s.watchlist);
   /**
@@ -457,29 +455,10 @@ export function DetailScreen() {
   const watched = watchlist.includes(code);
 
   /**
-   * ⚠️ **后端接入** —— 涨停检测（`GET /trade/limit-up/check`）。
-   *
-   * 后端实测返回 `{isLimitUp, isLimitDown, currentPrice, prevClose, change,
-   * limitUpPrice, limitDownPrice, tip}`。
-   *
-   * ⚠️ 仅**个股**（非指数）检测；A 股才有涨跌停制度 ⇒ 只在 `mkt === 'CN'` 时请求。
+   * ⚠️⚠️ **2026-11-29 用户要求** —— 「涨停 · 122.41」徽标**已删除**
+   * ⇒ 这里**不再请求** `GET /trade/limit-up/check`
+   * ⇒ 详情页少一次网络往返（该接口打的是**老后端**，实测 800ms~2s）⇒ **加载更快**。
    */
-  const [limitUp, setLimitUp] = useState<api.limitUp.LimitUpCheck | null>(null);
-  useEffect(() => {
-    if (isAuditMode()) return;
-    if (qView.idx) return;
-    if (qView.mkt !== 'CN') return;
-    let alive = true;
-    api.limitUp
-      .fetchLimitUpCheck(code, 'CN')
-      .then((r) => {
-        if (alive) setLimitUp(r);
-      })
-      .catch(() => {});
-    return () => {
-      alive = false;
-    };
-  }, [code, qView.idx, qView.mkt]);
 
   /**
    * 指数成分股 —— **纯后端**（`GET /market/indices/{code}/constituents`）。
@@ -688,11 +667,15 @@ export function DetailScreen() {
         scrollEnabled={!chartLocked}
       >
         {/**
-         * ⭐⭐ **2026-11-28** —— **休市日提示横幅**。
+         * ⚠️⚠️ **2026-11-29 用户要求** —— **休市日提示横幅已从所有市场移除**。
          *
-         * 放在价格区**上方**，让用户第一眼知道「今天休市，数据是收盘快照」。
+         * 原来这里渲染 `<HolidayBanner notice={holidayNotice} />`
+         * （文案：「今日 A 股休市 · 展示的是 11 月 27 日收盘快照 · 下次交易 11 月 30 日」）
+         * ⇒ 用户要求「这个提示全部市场去掉」⇒ **整块删除**。
+         *
+         * ⚠️ 组件 `src/components/HolidayBanner.tsx` / Hook `src/hooks/useMarketHoliday.ts`
+         *   / 工具 `src/utils/marketHoliday.ts` **已一并删除**（全项目零引用）。
          */}
-        <HolidayBanner notice={holidayNotice} />
 
         {/* ---------- `.dt-top` ---------- */}
         <View style={[st.dtTop, { backgroundColor: colors.card }]}>
@@ -750,32 +733,20 @@ export function DetailScreen() {
           </Text>
 
           {/**
-           * ⚠️ **后端接入** —— 涨停 / 跌停状态（`GET /trade/limit-up/check`）。
+           * ⚠️⚠️⚠️ **2026-11-29 用户要求** —— **「涨停 · 122.41」徽标已删除**。
            *
-           * 后端实测返回 `tip` 文案 + `limitUpPrice` / `limitDownPrice`。
-           * 仅 A 股个股显示（涨跌停制度为 A 股特有）。
+           * 原来这里渲染 `GET /trade/limit-up/check` 的结果：
+           * ```
+           * <Text>涨停 · {limitUp.limitUpPrice}</Text>
+           * ```
+           * ⇒ 用户反馈「这个删掉」⇒ **整块移除**。
            *
-           * ⚠️ **2026-11-17 用户需求** —— **不展示后端 `tip` 文案**
-           *   （后端会返回「该股票已涨停，买入委托需后台审核」这类审核流程提示，
-           *    用户要求删除 ⇒ 这里只用**状态 + 价格**，文案由前端自己拼）。
+           * ⚠️ 连带效果：`/trade/limit-up/check` 这个请求**也不再发**了
+           *   （见下方 `useEffect`）⇒ 详情页少一次网络往返（该接口打**老后端**，
+           *   实测 800ms~2s）⇒ **加载更快**。
+           *
+           * ⚠️ 若以后要恢复，只要把这段 JSX 加回来即可。
            */}
-          {limitUp && (limitUp.isLimitUp || limitUp.isLimitDown) ? (
-            <View
-              style={[
-                st.limitBadge,
-                {
-                  backgroundColor: limitUp.isLimitUp ? up : down,
-                },
-              ]}
-            >
-              <Text style={[st.limitBadgeText, { fontSize: 12 * fontScale }]}>
-                {limitUp.isLimitUp ? '涨停' : '跌停'}
-                {limitUp.isLimitUp
-                  ? ` · ${limitUp.limitUpPrice ?? ''}`
-                  : ` · ${limitUp.limitDownPrice ?? ''}`}
-              </Text>
-            </View>
-          ) : null}
 
           {/*
            * `.dt-kv` —— 原型 `20261102.html` L274：
