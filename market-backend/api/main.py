@@ -29,6 +29,13 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from collector import analytics, index_kline, writer
 
+# ⚠️ **代码归一化**（2026-11-29）—— 批量现价接口 `/market/price` 用
+#   （对方可以传裸代码 / 带前缀 / 带后缀 / 美股 ticker，任意格式都认）
+try:
+    from api import code_norm
+except ImportError:  # pragma: no cover
+    import code_norm  # type: ignore[no-redef]
+
 # ⚠️ **Yahoo 指数 K 线源**（2026-11-29）—— 美股指数分钟线唯一可用源
 #   （腾讯不支持美股指数分钟线；东财容易风控 ⇒ 用户要求避开）
 try:
@@ -399,6 +406,173 @@ async def quotes(
         " (light)" if light else "",
     )
     return envelope({"list": items})
+
+
+# --------------------------------------------------------------------------
+# GET /market/price  —— **批量现价**（对外接入友好版，2026-11-29）
+# --------------------------------------------------------------------------
+#
+# ⚠️ **为什么要有这个接口**（用户需求：「对方同时传几个股票代码，返回现价」）
+#
+# ## 问题
+# `/market/quotes?codes=` **要求传后端格式**（`sh600519` / `hk00700` / `gb_aapl`），
+# 而外部接入方手里通常只有**裸代码**（`600519` / `00700` / `AAPL`）
+# ⇒ 传错格式 ⇒ **静默返回空**（不报错，最难排查）。
+#
+# ## 做法
+# 1. **自动归一化**代码格式（`api/code_norm.py`）：
+#    裸代码 / 带前缀 / 带后缀 / 美股 ticker / 指数代码 全部认。
+# 2. **只返回现价相关字段**（`p` / `prev` / `change` / …），
+#    响应结构按**请求顺序**排列，并**回显每个代码的结果状态**。
+# 3. 查不到的代码**在响应里显式列出**（`notFound`），不静默吞掉。
+#
+# ## 兼容性
+# - 纯 HTTP GET，无鉴权，字段与 `/market/quotes` 完全一致（子集）。
+# - 也支持 **POST JSON**（`{"codes": [...]}`）⇒ 代码多的时候 URL 不会爆。
+#
+# --------------------------------------------------------------------------
+# ⚠️ **指数代码集合** —— 指数快照存在 Redis `md:idx:{code}`（不是 `md:q:{code}`）
+#    ⇒ 查指数必须单独走 `writer.mget_indices()`。
+#    ⚠️ 清单直接引用 `writer.INDEX_CODES` ⇒ 后端加指数时这里自动跟着变。
+_INDEX_CODE_SET = set(writer.INDEX_CODES)
+
+
+@app.get("/market/price")
+async def market_price(
+    codes: str | None = Query(
+        None,
+        description=(
+            "Comma-separated codes, ANY format accepted: "
+            "600519 / sh600519 / 600519.SH / 00700 / 0700.HK / AAPL / gb_aapl / SH"
+        ),
+    ),
+    light: int = Query(
+        1,
+        description="1 = 只返回现价相关字段（默认）；0 = 返回完整行情条目",
+    ),
+):
+    """
+    Batch current-price lookup — the friendly entry point for external callers.
+
+    Accepts codes in ANY common format and normalizes them automatically.
+
+    ⚠️ **Response order follows the request order** and every requested code
+       gets a result slot (either a quote or a `notFound` reason), so callers
+       never have to guess which codes came back.
+    """
+    t0 = time.time()
+    raw_list = code_norm.split_codes(codes or "")
+
+    if not raw_list:
+        return envelope(
+            {
+                "list": [],
+                "notFound": [],
+                "count": 0,
+                "requested": 0,
+                "elapsedMs": 0,
+                "hint": "codes 参数为空 —— 用 ?codes=600519,sh600519,00700,AAPL",
+            }
+        )
+
+    back_codes, invalid = code_norm.normalize_codes(raw_list)
+
+    if not back_codes:
+        return envelope(
+            {
+                "list": [],
+                "notFound": [
+                    {"input": x["input"], "code": None, "reason": x["reason"]}
+                    for x in invalid
+                ],
+                "count": 0,
+                "requested": len(raw_list),
+                "elapsedMs": int((time.time() - t0) * 1000),
+                "hint": "所有代码都无法识别 —— 见 notFound",
+            }
+        )
+
+    items = await writer.mget_quotes(back_codes)
+
+    # ⚠️⚠️ **指数走独立 Redis key**（`md:idx:{code}`，不是 `md:q:{code}`）
+    #    —— 指数由**独立爬虫**写入（数据源没有指数行情 feed）。
+    #    ⇒ 单独查一次并合并进来，否则查上证指数会返回「无行情数据」。
+    index_codes = [c for c in back_codes if c in _INDEX_CODE_SET]
+    index_items: list[dict] = []
+    if index_codes:
+        try:
+            index_items = await writer.mget_indices(index_codes)
+        except Exception as e:  # noqa: BLE001
+            logger.warning("mget_indices failed: %s", e)
+
+    # ⚠️ **腾讯增强** —— 市值 / 换手率 / 主动买卖（按需爬取，TTL 5 分钟）
+    #    与 `/market/quotes?codes=` 保持一致。
+    try:
+        tx_map = await tx_enrich.enrich_quotes([i.get("code", "") for i in items])
+        items = [
+            tx_enrich.apply_enrichment(i, tx_map.get(i.get("code", ""))) for i in items
+        ]
+    except Exception as e:  # noqa: BLE001
+        logger.warning("tx enrich failed: %s", e)
+
+    # 后端代码 -> 行情条目
+    by_code = {i.get("code", ""): i for i in items}
+    for q in index_items:
+        by_code.setdefault(q.get("code", ""), q)
+
+    # ⚠️ **按请求顺序**回填（去重后的后端代码顺序）
+    ordered: list[dict] = []
+    found_back: set[str] = set()
+    for bc in back_codes:
+        q = by_code.get(bc)
+        if not q:
+            continue
+        found_back.add(bc)
+        ordered.append(_light_quote(q) if light else q)
+
+    # 没查到的
+    not_found: list[dict] = []
+    for x in invalid:
+        not_found.append({"input": x["input"], "code": None, "reason": x["reason"]})
+    for bc in back_codes:
+        if bc not in found_back:
+            not_found.append({"input": bc, "code": bc, "reason": "无行情数据"})
+
+    logger.info(
+        "price: %d requested -> %d found (%d not found) in %dms",
+        len(raw_list),
+        len(ordered),
+        len(not_found),
+        int((time.time() - t0) * 1000),
+    )
+
+    return envelope(
+        {
+            "list": ordered,
+            "notFound": not_found,
+            "count": len(ordered),
+            "requested": len(raw_list),
+            "elapsedMs": int((time.time() - t0) * 1000),
+        }
+    )
+
+
+@app.post("/market/price")
+async def market_price_post(payload: dict = Body(...)):
+    """
+    Batch current-price lookup (POST form) — for long code lists.
+
+    Body: `{"codes": ["600519", "00700", "AAPL"], "light": 1}`
+
+    ⚠️ Same semantics as `GET /market/price`.
+    """
+    raw = payload.get("codes") or []
+    if isinstance(raw, str):
+        raw = code_norm.split_codes(raw)
+    light = int(payload.get("light", 1))
+
+    # 复用 GET 的实现（把 codes 拼成字符串再走一遍）
+    return await market_price(codes=",".join(str(c) for c in raw), light=light)
 
 
 # --------------------------------------------------------------------------
