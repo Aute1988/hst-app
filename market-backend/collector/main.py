@@ -45,6 +45,7 @@ import datasource as ds  # noqa: E402
 import index_crawler as idxc  # noqa: E402
 import kline_builder as kb  # noqa: E402
 import normalizer as nz  # noqa: E402
+import preagg_fund_flow  # noqa: E402
 import writer  # noqa: E402
 from pg_writer import pg_writer  # noqa: E402
 from symbol_map import is_index_code, keep_symbol, src_to_back  # noqa: E402
@@ -266,6 +267,49 @@ def _agg_klines(quotes: list[dict]) -> list[tuple]:
 
 
 # --------------------------------------------------------------------------
+# ⭐⭐ **全市场快照缓存 —— 周期性全量重建**（2026-11-29）
+# --------------------------------------------------------------------------
+#
+# ## 为什么需要
+#
+# `md:snap:{mkt}` 是**增量**更新的（只写 `changed`）⇒ 万一这个 Hash
+# 被 Redis 重启 / `allkeys-lru` 驱逐 / 采集器崩溃重启 ⇒
+# **缺失的票永远回不来**（它们的 `last_values` 已在内存里 ⇒ 不再进 `changed`）
+# ⇒ 快照会**慢慢缺数据**。
+#
+    # ⇒ 每 `SNAPSHOT_REBUILD_INTERVAL` 秒，用内存里的 `last_quotes`（**全量**）
+    #   **重刷一遍**整个 Hash ⇒ 永远完整。
+    #
+    # ⚠️ 间隔不能太短（全量 2 万条 × 60 字 ≈ 1.3 MB / 次）⇒ 默认 60 秒。
+
+SNAPSHOT_REBUILD_INTERVAL = int(os.getenv("SNAPSHOT_REBUILD_INTERVAL", "60"))
+_state["snapshot_rebuilt_at"] = 0.0
+
+
+def _maybe_rebuild_snapshot() -> None:
+    """到点就把「全市场快照 Hash」重刷一遍（自愈）。
+
+    ⚠️ 用 `asyncio.create_task` 而不是 `await` ——
+       这是**周期性维护任务**，不该阻塞行情处理主流程。
+    """
+    now = time.time()
+    last = _state.get("snapshot_rebuilt_at") or 0.0
+    if now - last < SNAPSHOT_REBUILD_INTERVAL:
+        return
+    _state["snapshot_rebuilt_at"] = now
+    quotes = _state.get("last_quotes") or {}
+    if not quotes:
+        return
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        return
+    task = loop.create_task(writer.write_market_snapshots(list(quotes.values())))
+    _state["snapshot_rebuild_task"] = task
+    task.add_done_callback(lambda t: log.info("market snapshot rebuilt (%d)", len(quotes)))
+
+
+# --------------------------------------------------------------------------
 # 处理一批 quote
 # --------------------------------------------------------------------------
 
@@ -300,6 +344,28 @@ async def handle_quotes(raw: list[dict], source: str) -> tuple[int, int]:
             _state["last_quotes"][q["code"]] = q
     if changed:
         await writer.publish_quotes(changed)
+        # ⚠️⚠️ **2026-11-29 P0 性能** —— 同步「每市场一个 Hash」的全市场快照缓存。
+        #
+        # ## 为什么只写 `changed`
+        #
+        # 全市场有 2 万多只 ⇒ 每轮全量 `HSET` 2 万个 field 太贵
+        # ⇒ 只写**价格变动**的（`changed`）⇒ 每轮通常几百~几千个 field ⇒ 开销可忽略。
+        #
+        # ⚠️ 首帧 `changed` 是全量 ⇒ 一次性把整个市场灌满（正好建立缓存）。
+        await writer.write_market_snapshots(changed)
+
+    # ⚠️⚠️ **2026-11-29** —— **周期性全量重建**快照缓存（自愈）。
+    #
+    # ## 为什么需要
+    #
+    # `md:snap:*` 是**增量更新**的（只写 `changed`）⇒ 万一这个 Hash 被
+    # Redis 重启 / `allkeys-lru` 驱逐 / 采集器崩溃重启 ⇒
+    # **缺失的票永远不会回来**（因为它们的 `last_values` 已在内存里 ⇒
+    # 不再进 `changed`）⇒ 快照会**慢慢缺数据**。
+    #
+    # ⇒ 每 `SNAPSHOT_REBUILD_INTERVAL` 秒，用内存里的 `last_quotes`
+    #   （**全量**最新快照）**重刷一遍**整个 Hash ⇒ 永远完整。
+    _maybe_rebuild_snapshot()
 
     # K 线聚合
     if changed:
@@ -685,6 +751,13 @@ async def main():
 
     # 启动指数爬虫
     asyncio.create_task(index_loop())
+
+    # ⭐⭐⭐ **启动「收盘后资金流预聚合」**（2026-11-29）
+    #
+    # 大盘资金流要扫 134 万行 1m K（CN 一天）⇒ 实时算 **16.5 s**（5 日 **53.7 s**）
+    # ⇒ 远超前端 15 s 超时。
+    # ⇒ 改成：**收盘后算一次写 Redis**，接口只读结果 ⇒ **< 50 ms**。
+    asyncio.create_task(preagg_fund_flow.preagg_loop())
 
     # 指标输出
     async def metrics_loop():
