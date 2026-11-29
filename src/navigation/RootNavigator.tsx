@@ -5,6 +5,7 @@ import {
   DefaultTheme,
   DarkTheme,
   useNavigation,
+  useRoute,
   type NavigationContainerRef,
 } from '@react-navigation/native';
 import { createNativeStackNavigator } from '@react-navigation/native-stack';
@@ -322,6 +323,37 @@ function sub<P extends object>(Component: React.ComponentType<P>, routeName: str
   return SubScreen;
 }
 
+/**
+ * ⭐⭐⭐ **2026-11-29** —— **`Trade` 弹层的独立错误边界**。
+ *
+ * ## 为什么需要
+ *
+ * 用户反馈（2026-11-29）：
+ * > 「在资产、持仓分布这里，来回点击持仓弹出买卖框，2~3 次就会弹出页面加载失败」
+ *
+ * `TradeScreen` 之前直接挂在 `<Stack.Screen>` 上 ⇒ **没有路由级边界**
+ * ⇒ 弹层里任何渲染异常都会冒泡到根 `App.tsx` 的 `ErrorBoundary`
+ * ⇒ **整屏被替换成「页面加载失败」**（用户看到的兜底页）。
+ *
+ * ⇒ 现在：弹层自己兜住 ⇒ 只替换弹层那一块 ⇒ **底层页面完好**，
+ *    用户点「重试」即可重新打开。
+ *
+ * ⚠️ `resetKeys` 传路由 key ⇒ 路由参数变化（换股票 / 换方向）后自动恢复。
+ */
+/**
+ * ⚠️ `TradeScreen` 自己用 `useRoute` / `useNavigation` 取参数
+ *    ⇒ **不需要任何 props** ⇒ 包装组件也不接收 props。
+ */
+function TradeScreenGuarded() {
+  const route = useRoute();
+  const code = (route?.params as { code?: string } | undefined)?.code ?? '';
+  return (
+    <ErrorBoundary routeName="Trade" resetKeys={[code]}>
+      <TradeScreen />
+    </ErrorBoundary>
+  );
+}
+
 export function RootNavigator() {
   const { colors, isDark } = useTheme();
   const navRef = useRef<NavigationContainerRef<RootStackParamList>>(null);
@@ -378,9 +410,32 @@ export function RootNavigator() {
          *   2. 转场动画由页面内的 `useSheetSlide`（原型 `.sheet` transform .28s）
          *      统一实现，避免与原生转场**双重动画**。
          */}
+        {/**
+         * ⭐⭐⭐ **2026-11-29 修复 —— `Trade` 弹层加**独立**错误边界**。
+         *
+         * ## 用户反馈
+         *
+         * > 「在资产、持仓分布这里，来回点击持仓弹出买卖框，2~3 次就会弹出页面加载失败」
+         *
+         * ## 根因
+         *
+         * `TradeScreen` 之前**直接**挂在 `<Stack.Screen>` 上 ⇒ 没有路由级边界
+         * ⇒ 弹层里任何一次渲染异常（`MARKET_RULES[initial.mkt]` 越界、
+         * 行情字段缺失、后端返回异常类型 …）都会**冒泡到根 `App.tsx` 的边界**
+         * ⇒ **整屏被替换成「页面加载失败」**（用户看到的就是这个）。
+         *
+         * ## 修法
+         *
+         * 给 `Trade` 单独套一个 `ErrorBoundary` ⇒
+         * - 弹层出错 ⇒ **只替换弹层那一块** ⇒ 底层「持仓分布」页面**完好**；
+         * - 用户可以点「重试」再打开一次 ⇒ **不会整页崩掉**。
+         *
+         * ⚠️ 与 `sub()` 包装的二级页一样，`resetKeys` 传路由 key
+         *    ⇒ 路由参数变化后自动恢复。
+         */}
         <Stack.Screen
           name="Trade"
-          component={TradeScreen}
+          component={TradeScreenGuarded}
           options={{
             presentation: 'transparentModal',
             animation: 'none',

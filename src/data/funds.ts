@@ -235,7 +235,7 @@ export const HOLDING_SUMMARY: HoldingSummary = {
  * 之前资产卡片「总盈亏」用的是 `positions.summary.profit`
  * ⇒ 那只是**持仓浮动盈亏**（floating），**不含卖出已兑现的部分**。
  *
- * 后端实测（账号 `3588415149@qq.com`）：
+ * 后端实测（测试账号）：
  * ```json
  * "pnl": { "floating": 1490, "realized": 358267.91, "total": 359757.91,
  *          "totalCNY": 359757.91,

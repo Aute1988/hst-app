@@ -55,11 +55,26 @@ const path = require('node:path');
 
 const OUT_DIR = process.argv[2] || '.tmp-prod';
 
-/** 本地测试账号（只用于本地调试；密码会写进产物，仅限本机） */
+/**
+ * 本地测试账号 —— **必须通过环境变量传入，不写死**。
+ *
+ * ⚠️ 2026-11-29：账号密码曾被写死在本文件里，用户要求去掉
+ *    ⇒ 现在**只读环境变量**，没有默认值。
+ *
+ * ```powershell
+ * $env:HST_DEV_EMAIL = "xxx@qq.com"
+ * $env:HST_DEV_PASSWORD = "xxxxxx"
+ * ```
+ */
 const ACCOUNT = {
-  email: process.env.HST_DEV_EMAIL || '3588415149@qq.com',
-  password: process.env.HST_DEV_PASSWORD || 'aa888999',
+  email: process.env.HST_DEV_EMAIL || '',
+  password: process.env.HST_DEV_PASSWORD || '',
 };
+
+if (!ACCOUNT.email || !ACCOUNT.password) {
+  console.error('[dev-local-login] 请先设置 HST_DEV_EMAIL / HST_DEV_PASSWORD 环境变量');
+  process.exit(1);
+}
 
 /** 已开户的假账户状态（只在浏览器内存里，不写后端） */
 const MOCK_STATUS = {

@@ -1,4 +1,4 @@
-/**
+﻿/**
  * 会话引导 —— 启动时恢复 token、拉取用户资料
  *
  * ## 职责
@@ -141,6 +141,7 @@ export function useSessionBootstrap(onUnauthorized?: () => void): void {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 }
+
 
 /**
  * 保存 token 到本地存储。

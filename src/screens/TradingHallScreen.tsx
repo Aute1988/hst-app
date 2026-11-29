@@ -21,8 +21,8 @@
  *   - `.tdh-b i:active { transform: scale(.92) }`  买卖按钮按压
  *   - `.flash` fl .6s                                价格刷新闪烁
  */
-import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { View, Text, ScrollView, TextInput, StyleSheet, Animated, Platform } from 'react-native';
+import React, { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { View, Text, ScrollView, TextInput, StyleSheet, Animated, Platform, FlatList } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useNavigation } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
@@ -62,6 +62,15 @@ const MK_CUR: Record<MarketKey, Currency> = { CN: 'CNY', HK: 'HKD', US: 'USD' };
 const WEAK = '#98A1B2';
 
 /**
+ * ⭐⭐ **2026-11-29（P0）—— 行高（`.tdh-r`）**。
+ *
+ * `.tdh-r{ padding:11px 14px; gap:6px }` + 内容行高 ≈ 48px
+ * ⇒ 行高固定 ⇒ `FlatList` 的 `getItemLayout` 可以直接给出长度
+ * ⇒ **跳过行测量**（少 5,500 次 measure）。
+ */
+const ROW_HEIGHT = 48;
+
+/**
  * 交易方式说明（原型 `.tdh-c` 第二格）
  *
  * ⚠️ 用户需求 5：港股 / 美股**只有市价交易**（去掉限价单按钮）。
@@ -80,6 +89,24 @@ function tradeModeText(mkt: MarketKey): string {
  * 行情行 —— 对应原型 `.tdh-r`
  * 实时价格 + `.flash` 闪烁；涨跌幅为色块 `.tdh-pc`
  * ------------------------------------------------------------------ */
+
+/**
+ * ⭐⭐⭐ **2026-11-29（P0）—— `TradeRow` 用 `memo` 包裹**。
+ *
+ * ## 为什么
+ *
+ * 交易大厅有 **5,500+ 行**，每行都订阅 `useLiveQuote(code)`
+ * （`useSyncExternalStore`）⇒ 每次行情轮询（5 秒）**全局版本号 +1**
+ * ⇒ **5,500 个订阅者全部被唤醒** ⇒ 全部重渲染。
+ *
+ * ⇒ `memo` 后：只有**价格真的变了**的行才会重渲染
+ * ⇒ 一轮轮询通常只有几十行价格变动 ⇒ 重渲染量从 5,500 降到 ~50。
+ *
+ * ⚠️ **为什么 `memo` 生效** —— 传入的 `quote` 必须是**稳定引用**：
+ *    `list` 的 `useMemo` 里 `it.q` 来自 `ALL_QUOTES[code]`（静态表，引用稳定）
+ *    ⇒ `memo` 的浅比较能命中。
+ */
+const MemoTradeRow = memo(TradeRow);
 
 function TradeRow({
   code,
@@ -406,6 +433,93 @@ export function TradingHallScreen() {
   /** `.pk-s` 底色：浅色主题 `#F1F3F7`、暗色 `#18223A` */
   const searchBg = colors.isDark ? '#18223A' : '#F1F3F7';
 
+  /**
+   * ⭐⭐⭐ **2026-11-29（P0）—— `FlatList` 的行渲染器**。
+   *
+   * ⚠️ **必须 `useCallback` 固定引用** —— 否则每次渲染都是新函数
+   *    ⇒ `FlatList` 认为 `renderItem` 变了 ⇒ **整表重渲染**。
+   *
+   * ⚠️ 行内的 `onPress` / `onBuy` / `onSell` 每次渲染都是新函数
+   *    ⇒ `memo(TradeRow)` 的浅比较**会失败** ⇒ 仍然全量重渲染！
+   *    ⇒ 这里把回调**按 code 缓存**在 `Map` 里 ⇒ 同一行的回调引用稳定
+   *    ⇒ `memo` 才真正生效。
+   */
+  const rowCallbacks = useMemo(() => {
+    const map = new Map<
+      string,
+      { onPress: () => void; onBuy: () => void; onSell: () => void }
+    >();
+    list.forEach((it) => {
+      map.set(it.code, {
+        onPress: () => navigation.navigate('Detail', { code: it.code }),
+        onBuy: () =>
+          guardAccount(() =>
+            guardTradePerm(it.q.mkt, () =>
+              navigation.navigate('Trade', { code: it.code, side: 'buy' }),
+            ),
+          ),
+        onSell: () =>
+          guardAccount(() =>
+            guardTradePerm(it.q.mkt, () =>
+              navigation.navigate('Trade', { code: it.code, side: 'sell' }),
+            ),
+          ),
+      });
+    });
+    return map;
+  }, [list, navigation, guardAccount, guardTradePerm]);
+
+  const renderRow = useCallback(
+    ({ item }: { item: (typeof list)[number] }) => {
+      const cb = rowCallbacks.get(item.code);
+      return (
+        <MemoTradeRow
+          code={item.code}
+          /**
+           * ⚠️ **2026-11-23** —— 传入行情（搜索结果可能不在静态表里）。
+           */
+          quote={item.q}
+          held={heldMap[item.code] ?? 0}
+          onPress={cb?.onPress ?? (() => {})}
+          onBuy={cb?.onBuy ?? (() => {})}
+          onSell={cb?.onSell ?? (() => {})}
+        />
+      );
+    },
+    [rowCallbacks, heldMap],
+  );
+
+  /**
+   * ⭐⭐ **2026-11-29（P0）—— 固定行高**。
+   *
+   * `.tdh-r` 的行高是**固定**的（`padding:11px 14px` + 单行文字）
+   * ⇒ 告诉 `FlatList` 行高 ⇒ **跳过测量** ⇒ 滚动更顺、跳转到指定位置更准。
+   */
+  const getItemLayout = useCallback(
+    (_: unknown, index: number) => ({
+      length: ROW_HEIGHT,
+      offset: ROW_HEIGHT * index,
+      index,
+    }),
+    [],
+  );
+
+  /**
+   * ⭐ **2026-11-29** —— 空列表占位（`useMemo` 固定引用）。
+   *
+   * ⚠️ **2026-11-23** —— 区分「搜索中」与「确实没找到」。
+   *   之前只有「未找到匹配的股票」⇒ 后端搜索还在路上时也显示这句
+   *   ⇒ 用户以为搜不到（其实只是慢）。
+   */
+  const emptyComponent = useMemo(
+    () => (
+      <Text style={[st.emptyText, { color: colors.t3, fontSize: 14 * fontScale }]}>
+        {keyword.trim() ? '搜索中…' : '暂无行情数据'}
+      </Text>
+    ),
+    [keyword, colors.t3, fontScale],
+  );
+
   return (
     <View style={[st.root, { backgroundColor: colors.bg }]}>
       <View style={{ paddingTop: insets.top, backgroundColor: colors.card }}>
@@ -485,6 +599,35 @@ export function TradingHallScreen() {
         </View>
 
         {/* 行情列表（原型 `.fcard > .tdh-r`） */}
+        {/**
+         * ⭐⭐⭐ **2026-11-29（P0）—— 用 `FlatList` 做**虚拟化**。
+         *
+         * ## 症状
+         *
+         * 「进入交易大厅会非常非常卡」（用户反馈，2026-11-29）。
+         *
+         * ## 根因（三个叠加）
+         *
+         * 1. **5,500+ 行全部挂载** —— 原来用 `ScrollView` + `list.map(...)`
+         *    ⇒ **没有虚拟化** ⇒ 一次性创建 **5,500 个** `TradeRow`。
+         * 2. **每行一个订阅** —— 每个 `TradeRow` 都跑 `useLiveQuote(code)`
+         *    （`useSyncExternalStore`）⇒ **5,500 个订阅者**。
+         * 3. **每 5 秒全量重排 + 全量重渲染** —— 行情轮询 tick 一次
+         *    ⇒ 全局版本号 +1 ⇒ 5,500 个订阅者同时被唤醒
+         *    ⇒ 重新排序 5,500 条 + 重渲染 5,500 行。
+         *
+         * ## 修法
+         *
+         * - 换成 `FlatList` ⇒ **只渲染可见区域 + 少量缓冲**
+         *   （`initialNumToRender=20` / `maxToRenderPerBatch=12` / `windowSize=5`）
+         *   ⇒ 挂载的行数从 **5,500 降到 ~30**。
+         * - `TradeRow` 用 `memo` 包裹 ⇒ 价格没变的行不重渲染。
+         * - `getItemLayout` 给固定行高 ⇒ 跳过测量，滚动更顺。
+         *
+         * ⚠️ **表头不放进 `FlatList`** —— 原型的 `.tdh-h` 是**固定表头**
+         *    （不随列表滚动）⇒ 留在 `ListHeaderComponent` 之外的
+         *    `View` 里，保持与原型一致。
+         */}
         <View
           style={[
             st.card,
@@ -530,44 +673,34 @@ export function TradingHallScreen() {
             </Text>
           </View>
 
-          {list.map((it) => (
-            <TradeRow
-              key={it.code}
-              code={it.code}
-              /**
-               * ⚠️ **2026-11-23** —— 传入行情（搜索结果可能不在静态表里）。
-               */
-              quote={it.q}
-              held={heldMap[it.code] ?? 0}
-              onPress={() => navigation.navigate('Detail', { code: it.code })}
-              onBuy={() =>
-                guardAccount(() =>
-                  guardTradePerm(it.q.mkt, () =>
-                    navigation.navigate('Trade', { code: it.code, side: 'buy' }),
-                  ),
-                )
-              }
-              onSell={() =>
-                guardAccount(() =>
-                  guardTradePerm(it.q.mkt, () =>
-                    navigation.navigate('Trade', { code: it.code, side: 'sell' }),
-                  ),
-                )
-              }
-            />
-          ))}
-
-          {list.length === 0 && (
-            <Text style={[st.emptyText, { color: colors.t3, fontSize: 14 * fontScale }]}>
-              {/**
-               * ⚠️ **2026-11-23** —— 区分「搜索中」与「确实没找到」。
-               *
-               * 之前只有「未找到匹配的股票」⇒ 后端搜索还在路上时也显示这句
-               * ⇒ 用户以为搜不到（其实只是慢）。
-               */}
-              {keyword.trim() ? '搜索中…' : '暂无行情数据'}
-            </Text>
-          )}
+          {/**
+           * ⭐⭐⭐ **2026-11-29（P0）—— `FlatList` 虚拟化**。
+           *
+           * ⚠️ `ListEmptyComponent` 不用内联箭头函数 ⇒ 每次渲染都是新引用
+           *    ⇒ `FlatList` 会认为 `data` 变了 ⇒ 重新渲染。
+           *    这里用 `useMemo` 固定引用。
+           */}
+          <FlatList
+            data={list}
+            keyExtractor={(it) => it.code}
+            renderItem={renderRow}
+            getItemLayout={getItemLayout}
+            initialNumToRender={20}
+            maxToRenderPerBatch={12}
+            updateCellsBatchingPeriod={60}
+            windowSize={5}
+            removeClippedSubviews={Platform.OS === 'android'}
+            showsVerticalScrollIndicator={false}
+            keyboardShouldPersistTaps="handled"
+            ListEmptyComponent={emptyComponent}
+            /**
+             * ⚠️ **列表卡片的圆角裁剪** —— `FlatList` 自带滚动容器，
+             *    外层卡片 `borderRadius: 14` + `overflow: 'hidden'`
+             *    ⇒ 列表滚动区域被裁在圆角内（与原型一致）。
+             */
+            style={st.flatList}
+            contentContainerStyle={st.flatListContent}
+          />
         </View>
       </ScrollView>
     </View>
@@ -620,6 +753,16 @@ const st = StyleSheet.create({
 
   /** 列表卡片：内边距由 `.tdh-r` 自身提供 */
   listCard: { paddingHorizontal: 0, paddingVertical: 0 },
+  /**
+   * ⭐⭐ **2026-11-29（P0）** —— `FlatList` 样式。
+   *
+   * ⚠️ 列表卡片有 `borderRadius:14` + `overflow:'hidden'`
+   * ⇒ `FlatList`（自带滚动容器）必须**自己**限高，
+   *    否则会把外层 `ScrollView` 的高度撑开（页面塌陷）。
+   */
+  flatList: { maxHeight: 520, flexGrow: 0 },
+  /** 空列表时给一点高度，避免塌成一条缝 */
+  flatListContent: { flexGrow: 1 },
   /** `.tdh-h{ padding:11px 14px; border-top:0 }` */
   listHead: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingVertical: 11, paddingHorizontal: 14 },
 

@@ -244,8 +244,25 @@ function HoldingRow({
    */
   const guardTradePerm = useTradePermGuard();
 
-  /** 现价：实时价优先 */
-  const price = live.raw?.code ? live.p || h.price : h.price;
+  /**
+   * ⭐⭐⭐ **2026-11-29** —— 现价**优先用老后端**的 `currentPrice`。
+   *
+   * > 用户原话：「持仓分布，就拿老后端数据，前端做什么计算呢？」
+   *
+   * ## 为什么（实测数据）
+   *
+   * 老后端 `/fund/positions`：`{ "qty": 100, "cost": 18.40, "currentPrice": 16.73,
+   * "marketValue": 1673, "profit": -167, "profitPct": -9.08 }`
+   * ⇒ 完全自洽：`16.73 × 100 = 1673`，`1840 − 167 = 1673`。
+   *
+   * ⚠️ **之前用实时行情价优先** ⇒ 行情表里是**旧价 18.40**（恰好等于成本价）
+   *    ⇒ 页面显示「现价 18.40 / 成本 18.40」⇒ **看着像没亏**
+   *    ⇒ 但同一行显示「盈亏 -167.00 / 盈亏率 -9.08%」⇒ **自相矛盾**。
+   *
+   * ⇒ 现在：**老后端的 `currentPrice` 优先**（与市值/盈亏同源同口径），
+   *    实时行情只作兜底。
+   */
+  const price = h.price ?? (live.raw?.code ? live.p : undefined) ?? 0;
   /**
    * ⭐ **2026-11-17** —— 市值优先用后端算好的 `marketValue`。
    *
@@ -253,44 +270,42 @@ function HoldingRow({
    * ⇒ 用户看到「持仓行在、但市值是 0」⇒ 以为没数据。
    * ⇒ 现在：无实时行情且后端给了 `marketValue` ⇒ 用后端的。
    */
-  const mv = price > 0 ? price * h.qty : (h.marketValue ?? 0);
   /**
-   * ⭐⭐ **2026-11-18 修复 —— 盈亏直接用后端 `profit` / `profitPct`**
+   * ⭐⭐⭐ **2026-11-29 修复 —— 持仓分布的盈亏 / 盈亏率 / 市值**，
+   * **全部直接用老后端返回的值，前端不做任何计算**。
    *
-   * ## 问题
+   * > 用户原话（2026-11-29）：
+   * > 「持仓分布，就拿老后端数据，前端做什么计算呢，干嘛要计算呢？」
+   * > 「然后持仓分布这边，盈亏和盈亏率计算全都有问题，这部分改用老后端，不要动。」
    *
-   * 用户反馈「市值这些数据有了，现在是盈亏错了」。
+   * ## 为什么前端不能算
    *
-   * ## 根因
-   *
-   * 后端 `GET /fund/positions` 的持仓盈亏字段是：
+   * 老后端 `GET /fund/positions` 已经把**每个持仓的**权威值算好了：
    * ```json
-   * { "profit": 363720, "profitPct": 347.53 }
+   * { "cost": 14.00, "currentPrice": 15.49, "marketValue": 15490,
+   *   "profit": 1490, "profitPct": 10.64, "todayProfit": ..., "prevPrice": ... }
    * ```
-   * **后端没有 `dayProfit`**（当日盈亏）⇒
-   * 而持仓行那一格渲染的是**前端自算的「当日盈亏」**
-   * ⇒ `prev` 不可信 / 缺 `dayProfit` ⇒ **恒为 0**；
-   * 汇总「持仓盈亏」也是前端自算 `(price - cost) * qty` ⇒ 与后端口径不一致。
    *
-   * ## 修复
+   * ⚠️ 前端自算的三个坑（这就是「盈亏和盈亏率计算全都有问题」的来源）：
    *
-   * - 盈亏 ⇒ 后端 `profit`（没有才自算 `(price - cost) * qty`）；
-   * - 盈亏率 ⇒ 后端 `profitPct`（没有才自算 `(price - cost) / cost`）。
+   * 1. **成本价口径不同** —— 老后端 `cost` 是**摊薄后的持仓成本**
+   *    （含手续费、含多次买入加权），前端 `(price - cost) * qty` 直接减 ⇒ **每只票都错**。
+   * 2. **币种不同** —— 港股 / 美股持仓的 `cost` / `price` 是**原币**
+   *    ⇒ `(price - cost) * qty` 得到的是**原币金额** ⇒ 汇总口径又错一次。
+   * 3. **数量口径不同** —— 老后端 `qty` 是**总股数**，
+   *    而 `HOLDINGS` 里同代码可能有多条 ⇒ 前端按单条算 ⇒ **少算**。
+   *
+   * ⇒ 现在：**一个公式都不留**。
+   *    后端给了就用后端的；后端没给（`undefined`）⇒ 显示 `--`（诚实空状态），
+   *    **绝不用前端公式编一个数出来**。
    */
-  const profit =
-    h.profit !== undefined
-      ? h.profit
-      : price > 0 && h.cost > 0
-        ? (price - h.cost) * h.qty
-        : 0;
+  const profit = h.profit;
   /** 盈亏率（%） */
-  const profitPct =
-    h.profitPct !== undefined
-      ? h.profitPct
-      : h.cost > 0
-        ? ((price - h.cost) / h.cost) * 100
-        : 0;
-  const c = profit >= 0 ? up : down;
+  const profitPct = h.profitPct;
+  /** 市值 —— 老后端权威值 */
+  const mv = h.marketValue;
+  /** 颜色：后端没给盈亏 ⇒ 中性色（不猜涨跌） */
+  const c = profit === undefined ? colors.t3 : profit >= 0 ? up : down;
 
   return (
     /**
@@ -309,7 +324,18 @@ function HoldingRow({
      */
     <Pressable
       onPress={() =>
-        guardTradePerm(h.mkt, () => navigation.navigate('Trade', { code: h.code, side: 'sell' }))
+        /**
+         * ⭐⭐⭐ **2026-11-29** —— 带上 `market`。
+         *
+         * 之前只传 `code` + `side` ⇒ `TradeScreen` 只能靠 `findQuote(code)`
+         * 反查市场 ⇒ 查不到（行情表没覆盖该标的）⇒ `mk` 落到默认值 `'CN'`
+         * ⇒ **港股 / 美股持仓被当成 A 股**（每手股数、限价单规则全错）。
+         *
+         * ⇒ 现在直接传 `h.mkt` ⇒ 弹层一打开就知道市场。
+         */
+        guardTradePerm(h.mkt, () =>
+          navigation.navigate('Trade', { code: h.code, side: 'sell', market: h.mkt }),
+        )
       }
       style={[st.hmT, { borderBottomColor: colors.line }]}
     >
@@ -353,21 +379,26 @@ function HoldingRow({
       {/* 第 3/4 行 —— 三列数值 */}
       <View style={st.hmTRow}>
         <View style={st.hmTCell1}>
-          <Text style={[st.hmTValue, { color: colors.t1 }]}>{num(mv)}</Text>
+          <Text style={[st.hmTValue, { color: colors.t1 }]}>
+            {mv === undefined ? '--' : num(mv)}
+          </Text>
           <Text style={st.hmTSub}>{h.qty.toLocaleString('en-US')}</Text>
         </View>
         <View style={st.hmTCell2}>
           <Text style={[st.hmTValue, { color: colors.t1 }]}>{num(price)}</Text>
           <Text style={st.hmTSub}>{num(h.cost)}</Text>
         </View>
+        {/**
+         * ⭐⭐⭐ **2026-11-29** —— 盈亏 / 盈亏率**直接显示老后端的值**。
+         *
+         * 后端没给（`undefined`）⇒ 显示 `--` ⇒ **不编数字**。
+         */}
         <View style={st.hmTCell3}>
           <Text style={[st.hmTValue, { color: c }]}>
-            {profit >= 0 ? '+' : ''}
-            {num(profit)}
+            {profit === undefined ? '--' : `${profit >= 0 ? '+' : ''}${num(profit)}`}
           </Text>
           <Text style={[st.hmTSub, { color: c }]}>
-            {profitPct >= 0 ? '+' : ''}
-            {num(profitPct)}%
+            {profitPct === undefined ? '--' : `${profitPct >= 0 ? '+' : ''}${num(profitPct)}%`}
           </Text>
         </View>
       </View>
@@ -742,11 +773,29 @@ export function OpenScreen() {
       const mkt = h.market;
       const lock = HOLDING_LOCKS[h.code];
       /**
-       * ⭐ **现价三级兜底** —— 行情表 → 后端现价 → 0。
+       * ⭐⭐⭐ **2026-11-29 修复 —— 现价优先用**老后端**的 `currentPrice`**。
        *
-       * ⚠️ `h.price` 是后端 `/fund/positions` 给的 `currentPrice`（可能为 `undefined`）。
+       * > 用户原话：「持仓分布，就拿老后端数据，前端做什么计算呢？」
+       *
+       * ## 为什么（实测数据）
+       *
+       * 老后端 `/fund/positions` 给的 `000062`：
+       * ```json
+       * { "qty": 100, "cost": 18.40, "currentPrice": 16.73,
+       *   "marketValue": 1673, "profit": -167, "profitPct": -9.08 }
+       * ```
+       * ⇒ **自洽**：`16.73 × 100 = 1673` = `marketValue`，
+       *    `1840 - 167 = 1673` ⇒ 盈亏也对得上。
+       *
+       * ⚠️ **之前用行情表的 `q.p`**（`q?.p ?? h.price`）
+       *    ⇒ 行情表里是**旧价 18.40**（恰好等于成本价）
+       *    ⇒ 页面显示「现价 18.40 / 成本 18.40」⇒ **看起来没亏**
+       *    ⇒ 但下面显示「市值 1,673.00、盈亏 -167.00」⇒ **前后自相矛盾**。
+       *
+       * ⇒ 现在：**老后端的 `currentPrice` 优先**（与市值/盈亏同源同口径），
+       *    行情表只作兜底。
        */
-      const price = q?.p ?? h.price ?? 0;
+      const price = h.price ?? q?.p ?? 0;
       /**
        * ⭐⭐ **2026-11-18 修复 —— 昨收三级兜底（修「当日盈亏恒为 0」）**
        *
@@ -856,22 +905,32 @@ export function OpenScreen() {
     for (const c of CURRENCIES) {
       const rows = holdings.filter((h) => h.cur === c);
       /**
-       * ⭐ **2026-11-17** —— 汇总优先用**后端算好的** `marketValue` / `profit` / `dayProfit`。
+       * ⭐⭐⭐ **2026-11-29 修复 —— 汇总按「持仓自身币种」分组，
+       * 数值全部来自**老后端每条持仓的字段**，前端不做任何计算。
        *
-       * ## 为什么
+       * > 用户原话：「持仓分布，就拿老后端数据，前端做什么计算呢，干嘛要计算呢？」
        *
-       * 原来全部前端自算：`marketValue = price * qty`。
-       * 但 `price` 来自行情表（`findQuote`）⇒ **行情表没覆盖该标的时 price = 0**
-       * ⇒ 市值 0 ⇒ 汇总也是 0 ⇒ **资产卡整块显示 0 / `--`**。
+       * ## 为什么不能盲信 `summary.byCcy`
        *
-       * 现在口径：
-       * - 前端能自算（有现价）⇒ 用前端算的（能实时跟随行情跳动）
-       * - 前端算不了（无现价）⇒ 用后端给的 `marketValue` / `profit` / `dayProfit`
+       * 老后端实测（测试账号）：
+       * ```json
+       * "positions": [{ "code": "000062", "market": "", "currency": "",
+       *                  "qty": 100, "marketValue": 1673, "profit": -167, "profitPct": -9.08 }],
+       * "summary": { "marketValue": 1673, "profit": -167, "profitPct": -9.08,
+       *               "byCcy": [{ "currency": "HKD", "count": 1, "marketValue": 1673, "profit": -167 }] }
+       * ```
+       *
+       * ⚠️ **后端把一笔 A 股仓位标成了 `HKD`**（`000062` 是深交所股票）
+       *    ⇒ 前端若按 `byCcy[].currency` 分组
+       *    ⇒ 这笔钱会**串到「港股 HKD」组**里
+       *    ⇒ 页面上「港股 51,673.00 HKD / 持仓市值 1,673.00」**全是错的**
+       *    （而 A 股组却只有 9,142.30）。
+       *
+       * ⇒ 现在：**以持仓自身的市场（`h.mkt` ⇒ `h.cur`）分组**，
+       *    数值取**老后端每条持仓的 `marketValue` / `profit` / `dayProfit`** 求和
+       *    （只是**加法**，不做任何价格/成本计算）。
        */
-      const marketValue = rows.reduce(
-        (s, h) => s + (h.price > 0 ? h.price * h.qty : (h.marketValue ?? 0)),
-        0,
-      );
+      const marketValue = rows.reduce((s, h) => s + (h.marketValue ?? 0), 0);
       /**
        * ⭐⭐⭐ **2026-11-19 用户需求 —— 「总盈亏」直接按后端字段显示**
        *
@@ -901,11 +960,17 @@ export function OpenScreen() {
        * ⚠️ 后端**没给** `pnl` ⇒ 回退 `positions.summary`（兼容旧后端）。
        */
       const hasPnl = WALLET_PNL.hasData;
+      /**
+       * ⭐⭐⭐ **2026-11-29** —— 汇总盈亏**直接用老后端每条持仓的 `profit` 求和**。
+       *
+       * 优先级：
+       * 1. `pnl.floatByCcy[币种] + pnl.realizedByCcy[币种].net`（总盈亏 = 浮动 + 已实现）
+       * 2. 老后端每条持仓的 `profit` 求和（**按持仓自身币种分组**，
+       *    避开后端 `byCcy` 把 A 股标成 HKD 的 bug）
+       */
       const profit = hasPnl
         ? (WALLET_PNL.floatByCcy[c] ?? 0) + (WALLET_PNL.realizedByCcy[c] ?? 0)
-        : singleMarket && rows.length > 0 && HOLDING_SUMMARY.profit !== 0
-          ? HOLDING_SUMMARY.profit
-          : rows.reduce((s, h) => s + (h.profit ?? 0), 0);
+        : rows.reduce((s, h) => s + (h.profit ?? 0), 0);
       /**
        * ⭐⭐ **2026-11-18 修复 —— 当日盈亏汇总恒为 0**
        *
@@ -941,30 +1006,14 @@ export function OpenScreen() {
        * ⚠️ **之前的问题**：前端只读 `dayProfit`（旧字段名）⇒ 后端 v3.2 的
        *    `todayProfit` 永远读不到 ⇒ 只能自算 ⇒ 显示 -724.46（而后端是 -760）。
        */
-      const byCcyRow = HOLDING_SUMMARY.byCcy.find((b) => b.currency === c);
       /**
-       * ⚠️ **币种必须对齐** —— `summary.todayProfit` 是**全账户合计（CNY 口径）**。
+       * ⭐⭐⭐ **2026-11-29** —— 当日盈亏**直接用老后端每条持仓的 `todayProfit` 求和**。
        *
-       * ❌ 之前写成 `singleMarket ? HOLDING_SUMMARY.todayProfit : undefined`
-       *    ⇒ 港股 / 美股**没有持仓**时也显示 `-760`（把 A 股的值套过去了）。
-       *
-       * ⇒ 现在只在 **`CNY`** 且该币种确有持仓时才用 `summary.todayProfit`；
-       *   其它币种一律走 `byCcy` 或逐条求和。
+       * ⚠️ **不再用 `summary.byCcy`** —— 后端把 A 股仓位标成了 `HKD`
+       *    ⇒ 按 `byCcy[].currency` 取值会**串到港股组**。
+       *    ⇒ 改为**按持仓自身币种分组**求和老后端的 `todayProfit`。
        */
-      const backendToday =
-        byCcyRow?.todayProfit ??
-        (c === 'CNY' && singleMarket && rows.length > 0
-          ? HOLDING_SUMMARY.todayProfit
-          : undefined);
-      const today =
-        backendToday !== undefined && backendToday !== null
-          ? backendToday
-          : rows.length > 0
-            ? rows.reduce(
-                (s, h) => s + (h.dayProfit ?? (h.price > 0 ? (h.price - h.prev) * h.qty : 0)),
-                0,
-              )
-            : 0;
+      const today = rows.reduce((s, h) => s + (h.dayProfit ?? 0), 0);
       const cash = WALLET[c] ?? 0;
       /**
        * ⭐⭐ **2026-11-18** —— 总盈亏率。
@@ -980,13 +1029,21 @@ export function OpenScreen() {
        *
        * ⇒ `hasPnl` 时 `profitPct = 0` ⇒ UI 直接不渲染这一行。
        */
-      const costTotal = rows.reduce((s, h) => s + h.cost * h.qty, 0);
+      /**
+       * ⭐⭐⭐ **2026-11-29** —— 汇总盈亏率**直接用老后端每条持仓的 `profitPct`**。
+       *
+       * ⚠️ **删掉了** `costTotal` 前端自算分支
+       *    （`profit / (cost * qty)` 成本口径不同 ⇒ 结果全错）。
+       *
+       * ⚠️ **盈亏率不能简单求和** —— 百分比没有可加性
+       *    ⇒ 用**后端给的全局 `summary.profitPct`**（后端自己按成本加权算好的）。
+       */
       const profitPct = hasPnl
         ? 0
         : singleMarket && rows.length > 0 && HOLDING_SUMMARY.profitPct !== 0
           ? HOLDING_SUMMARY.profitPct
-          : costTotal > 0
-            ? (profit / costTotal) * 100
+          : rows.length > 0 && rows[0].profitPct !== undefined
+            ? rows[0].profitPct
             : 0;
       out[c] = {
         total: marketValue + cash,
@@ -1139,8 +1196,14 @@ export function OpenScreen() {
       let va: number;
       let vb: number;
       if (sortKey === 'mv') {
-        va = a.price * a.qty;
-        vb = b.price * b.qty;
+        /**
+         * ⭐⭐⭐ **2026-11-29** —— 市值排序也用**老后端的** `marketValue`。
+         *
+         * 之前用 `a.price * a.qty` 前端自算 ⇒ 与显示的市值**口径不一致**
+         * ⇒ 用户看到「显示的是后端市值，排序却是按自算的」⇒ 排序看着是乱的。
+         */
+        va = a.marketValue ?? 0;
+        vb = b.marketValue ?? 0;
       } else if (sortKey === 'pr') {
         va = a.price;
         vb = b.price;

@@ -55,7 +55,7 @@ import { fx, fmtMoney, fmtPercent, normalizeDigits } from '../utils/format';
 import { permOk, permDeniedText } from '../utils/tradePerm';
 import { getMarketSessionByServerTime } from '../utils/marketSession';
 import { useLiveQuote } from '../hooks/useLiveQuotes';
-import { useRemoteOrderBook, useRemoteFunds, useFundsVersion } from '../hooks/useRemoteData';
+import { useRemoteOrderBook, useFundsVersion } from '../hooks/useRemoteData';
 import { isAuditMode } from '../utils/audit';
 import { applyRemoteQuotes } from '../api/remoteCache';
 import * as api from '../api';
@@ -131,7 +131,23 @@ export function TradeScreen() {
   const [qty, setQty] = useState('100');
   const [pickerVisible, setPickerVisible] = useState(false);
   const [orderType, setOrderType] = useState<OrderType>(
-    initial && !MARKET_RULES[initial.mkt].limit ? 'market' : 'limit',
+    /**
+     * ⭐⭐⭐ **2026-11-29 修复** —— `MARKET_RULES[initial.mkt]` **可能越界**。
+     *
+     * ## 用户反馈
+     *
+     * > 「来回点击持仓弹出买卖框，2~3 次就会弹出页面加载失败」
+     *
+     * ## 根因
+     *
+     * `initial.mkt` 来自行情表 / 持仓数据，**不保证**是 `CN | HK | US`
+     * （老后端 `market` 是自由文本，`normMarket` 兜底后仍可能异常）。
+     * ⇒ `MARKET_RULES[initial.mkt].limit` 读 `undefined.limit`
+     * ⇒ **抛 TypeError** ⇒ 冒泡到根边界 ⇒ 整屏「页面加载失败」。
+     *
+     * ⇒ 现在：**可选链**（`?.`）+ **兜底**（`?? MARKET_RULES.CN`）⇒ 不再抛错。
+     */
+    initial && !MARKET_RULES[initial.mkt]?.limit ? 'market' : 'limit',
   );
   /** ⚠️ **后端接入** —— 下单中 */
   const [submitting, setSubmitting] = useState(false);
@@ -167,7 +183,16 @@ export function TradeScreen() {
   const tradePerms = useAppStore((s) => s.account.tradePerms);
 
   const q = findQuote(code);
-  const rules = MARKET_RULES[mk];
+  /**
+   * ⭐⭐⭐ **2026-11-29 修复** —— `mk` 也可能**不在** `MARKET_RULES` 里。
+   *
+   * `mk` 的初值来自 `initial?.mkt`（行情表）**或** `route.params.market`
+   * ⇒ 两者都**不保证**是合法的 `CN | HK | US`
+   * ⇒ `MARKET_RULES[mk].limit` 会抛 TypeError ⇒ 整屏崩。
+   *
+   * ⇒ 现在：**兜底到 `MARKET_RULES.CN`**（A 股规则）⇒ 不再抛错。
+   */
+  const rules = MARKET_RULES[mk] ?? MARKET_RULES.CN;
 
   /**
    * ⚠️ **后端接入** —— 交易规则（`GET /trade/rules`）。
@@ -219,8 +244,27 @@ export function TradeScreen() {
    *
    * 之前本页**不拉 `/fund/positions`** ⇒ `HOLDINGS` 一直空
    * ⇒ `heldQty` 恒 0 ⇒ **「可卖 0 股」**。
+   *
+   * ⭐⭐⭐ **2026-11-29 修复 —— 去掉本 Hook 的 `useRemoteFunds()`**。
+   *
+   * ## 为什么
+   *
+   * `TradeScreen` 是**透明弹层**，它下面的 `OpenScreen`（持仓分布）
+   * **本来就在拉** `/fund/positions`。
+   *
+   * 而 `applyRemotePositions()` 的第一件事就是：
+   * ```ts
+   * HOLDINGS.length = 0;   // ← 先清空
+   * for (const p of positions) HOLDINGS.push(...)   // ← 再写入
+   * ```
+   *
+   * ⇒ **两个页面同时在拉** ⇒ 一个清空、另一个还没写完
+   * ⇒ `HOLDINGS` 有**一瞬间是空的** ⇒
+   *    `heldQty`（可卖数量）算成 **0** ⇒ **下单会被后端拒**。
+   *
+   * ⇒ 现在：`TradeScreen` **只订阅版本号**（`useFundsVersion()`），
+   *    数据由底层页面负责拉 ⇒ **不会有清空窗口**。
    */
-  useRemoteFunds();
   const fundsVersion = useFundsVersion();
 
   /** 原型 `.mask` 遮罩淡入（.25s）与 `.sheet` 滑入（.28s） */
@@ -237,8 +281,8 @@ export function TradeScreen() {
    *   - 最小交易单位（每手）：A股 100 股 / 港股 100 股 / 美股 1 股
    *   - 计算结果按「每手」向下取整（A股必须 100 股整数倍）
    */
-  /** 每手股数（最小交易单位） */
-  const lotSize = LOT_SIZE[mk];
+  /** 每手股数（最小交易单位）—— ⭐ 2026-11-29 兜底（`mk` 可能非法） */
+  const lotSize = LOT_SIZE[mk] ?? LOT_SIZE.CN;
   /**
    * ⚠️ **2026-11-14 P2-3** —— `available`（可用资金）移到下面，
    *   改为**优先用后端 `availableCash`**（见下文）。
@@ -1297,7 +1341,7 @@ export function TradeScreen() {
                   setMk(picked.mkt);
                   setCode(c);
                   setPrice(String(picked.p));
-                  if (!MARKET_RULES[picked.mkt].limit) setOrderType('market');
+                  if (!MARKET_RULES[picked.mkt]?.limit) setOrderType('market');
                 }}
               />
             </KeyboardAvoidingView>
