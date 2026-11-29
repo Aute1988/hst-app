@@ -5,10 +5,11 @@ Redis 缓存层 + PostgreSQL 落库。
 
 | Key | 类型 | 内容 | 用途 |
 |---|---|---|---|
-| `md:q:{code}` | String(JSON) | 最新快照 | `/market/quotes` |
+| `md:q:{code}` | String(JSON) | 最新快照 | `/market/quotes?codes=` |
+| `md:snap:{mkt}` | Hash | code→轻量快照 | `/market/quotes?market=&light=1`（**快路径**） |
 | `md:k:{period}:{code}` | ZSet(score=ts) | K 线 | `/market/kline` |
 | `md:d:{code}` | String(JSON) | 五档盘口 | `/market/order-book` |
-| `md:universe:{mkt}` | Set | 该市场全量代码 | 全市场快照 |
+| `md:universe:{mkt}` | Set | 该市场全量代码 | 全市场快照（慢路径兜底） |
 | `md:search` | Hash | code→name | `/market/search` |
 | `md:ch:quotes` | Pub/Sub | 行情推送 | WS 网关 |
 | `md:ch:depth` | Pub/Sub | 盘口推送 | WS 网关 |
@@ -204,6 +205,126 @@ async def write_quotes(batch: list[dict]) -> int:
             )
     await pipe.execute()
     return len(batch)
+
+
+# --------------------------------------------------------------------------
+# ⭐⭐ **全市场快照 —— 单 Hash 缓存**（2026-11-29 P0 性能）
+# --------------------------------------------------------------------------
+#
+# ## 症状
+#
+# `GET /market/quotes?market=CN&light=1` ⇒ **45~60 秒**（首页轮询 ⇒ 白屏）
+#
+# ## 根因
+#
+# 原路径 = `get_universe()`（1.5 万个代码）⇒ `mget_quotes()`（Redis `MGET` 1.5 万个
+# `md:q:*` key）⇒ **绝大多数 key 已被 `allkeys-lru` 驱逐** ⇒ 全部落到 PG 兜底
+# ⇒ `_pg_quotes()` 对几千个代码做 `DISTINCT ON (code) ... ORDER BY ts DESC`
+#    扫 `md_tick` 超表 ⇒ **几十秒**。
+#
+# ## 修法
+#
+# 采集器**顺手**把「列表页必要字段」写进**每个市场一个 Hash**：
+#
+# | Key | 类型 | 内容 |
+# |---|---|---|
+# | `md:snap:CN` | Hash | field=`code` → JSON（轻量字段） |
+# | `md:snap:HK` | Hash | 同上 |
+# | `md:snap:US` | Hash | 同上 |
+#
+# ⇒ API 侧一次 `HGETALL` 就能拿到整个市场 ⇒ **< 100ms**。
+#
+# ⚠️ **为什么 Hash 而不是 String**：
+#   · String 要存整个 JSON 数组 ⇒ 每次更新都要**全量重写**（1.5 万条 ⇒ 太贵）；
+#   · Hash 是**增量更新**（`HSET` 只改变动的 field）⇒ 采集侧几乎零成本；
+#   · `HGETALL` 一次往返拿全量。
+#
+# ⚠️ **为什么不会被 LRU 驱逐掉**：
+#   `md:q:*` 有 2 万多个 key ⇒ 容易被挤掉；
+#   而 `md:snap:*` **只有 3 个 key** ⇒ 几乎不可能被驱逐。
+#   ⇒ 这正是「关键数据放少量大 key」的标准做法。
+
+# 列表页必要字段（与 `api/main.py` 的 `_LIGHT_QUOTE_KEYS` 保持一致）
+_SNAPSHOT_KEYS = (
+    "code",
+    "name",
+    "mkt",
+    "p",
+    "prev",
+    "change",
+    "d",
+    "idx",
+    "live",
+    "t",
+)
+
+
+def _light_payload(q: dict) -> str:
+    """把标准快照裁成「列表页必要字段」的 JSON 字符串。"""
+    light = {k: q[k] for k in _SNAPSHOT_KEYS if k in q}
+    return json.dumps(light, ensure_ascii=False, separators=(",", ":"))
+
+
+async def write_market_snapshots(batch: list[dict]) -> int:
+    """把一批快照写进「每市场一个 Hash」的全市场缓存。
+
+    ⚠️ **只写变动的** —— 采集器每轮只有变化的票才进 `changed`
+       ⇒ 这里每个市场每轮只 `HSET` 几十~几千个 field ⇒ 开销可忽略。
+    """
+    if not batch:
+        return 0
+    by_mkt: dict[str, dict[str, str]] = {}
+    for q in batch:
+        code = q.get("code")
+        mkt = (q.get("mkt") or "CN").upper()
+        if not code:
+            continue
+        by_mkt.setdefault(mkt, {})[code] = _light_payload(q)
+    if not by_mkt:
+        return 0
+    try:
+        r = await redis_client.get()
+        pipe = r.pipeline(transaction=False)
+        for mkt, fields in by_mkt.items():
+            pipe.hset(f"md:snap:{mkt}", mapping=fields)
+        await pipe.execute()
+        return sum(len(v) for v in by_mkt.values())
+    except Exception as e:  # noqa: BLE001
+        log.warning("write market snapshots failed: %s", e)
+        return 0
+
+
+async def mget_market_snapshot(market: str | None = None) -> list[dict]:
+    """读「全市场快照缓存」（**一次 `HGETALL`**）。
+
+    ⚠️ 这是 `/market/quotes`（不带 `codes`）的**快路径**：
+       采集器已经在 Redis 里维护好了每个市场一个 Hash ⇒ 直接取。
+
+    ⚠️ **拿不到时的兜底**：返回空列表 ⇒ 调用方退回旧的
+       `get_universe()` + `mget_quotes()` 路径（慢，但不会白屏）。
+    """
+    try:
+        r = await redis_client.get()
+        markets = [market.upper()] if market else ["CN", "HK", "US"]
+        out: list[dict] = []
+        pipe = r.pipeline(transaction=False)
+        for mkt in markets:
+            pipe.hgetall(f"md:snap:{mkt}")
+        results = await pipe.execute()
+        for raw in results:
+            if not raw:
+                continue
+            for code, payload in raw.items():
+                try:
+                    out.append(json.loads(payload))
+                except (json.JSONDecodeError, TypeError):
+                    continue
+        if out:
+            log.info("market snapshot cache hit: %d items", len(out))
+        return out
+    except Exception as e:  # noqa: BLE001
+        log.warning("read market snapshot failed: %s", e)
+        return []
 
 
 async def publish_quotes(batch: list[dict]) -> int:
@@ -1438,6 +1559,70 @@ async def hk_symbols_with_names(
         return [], {}
 
 
+# --------------------------------------------------------------------------
+# ⭐⭐⭐ **时间区间助手 + 分块裁剪修复**（2026-11-29）
+# --------------------------------------------------------------------------
+#
+# ## 问题（资金流向慢的**真正根因**）
+#
+# `/market/fund-flow/stock?code=xxx` 实测 **2043 ms**，
+# 而同样内容的查询**执行**只要 **28 ms** ⇒ **99% 的时间花在「规划」上**。
+#
+# ```
+# Planning Time:  2366.738 ms   ← 规划
+# Execution Time:   28.187 ms   ← 真正查数据
+# Chunks excluded during startup: 1403
+# ```
+#
+# ## 根因
+#
+# `md_kline` 是 **TimescaleDB 超表**，实测 **1404 个分块**（`chunk_time_interval = 7 天`
+# ⇒ 每天都有新分块 ⇒ 1404 个）。
+#
+# 原 SQL 用 `(%s::date AT TIME ZONE 'Asia/Shanghai')` 把时间写成**表达式**：
+#
+# ```sql
+# AND k.ts >= (%s::date AT TIME ZONE 'Asia/Shanghai')
+# AND k.ts <  ((%s::date + INTERVAL '1 day') AT TIME ZONE 'Asia/Shanghai')
+# ```
+#
+# ⇒ 即使开了 `plan_cache_mode = force_custom_plan`，
+#    TimescaleDB 的**分块裁剪器也无法在规划期算出常量边界**
+#    ⇒ 只能**运行时**逐个检查 **1403 个分块** ⇒ 2.4 秒。
+#
+# ## 修法（实测 2043 ms → 3.4 ms，快 600 倍）
+#
+# **在 Python 侧把日期算成绝对的 `timestamptz` 再传参**：
+#
+# ```python
+# start, end = _cn_day_range("2026-11-27")   # → (datetime(…, tz=+08), …)
+# ... AND k.ts >= %s AND k.ts < %s  , (code, start, end)
+# ```
+#
+# ⇒ PG 拿到的是**常量** ⇒ 分块裁剪在**规划期**就能完成 ⇒ 只扫 1 个分块。
+#
+# ⚠️ **中国无夏令时** ⇒ 固定 `+08:00` 偏移**完全等价于** `Asia/Shanghai`。
+#
+# ⚠️ **为什么不能只靠 `force_custom_plan`** ——
+#    该设置已在 `_pg_connect()` 里开着了（2026-11-29 早先的修复），
+#    但它解决的是「generic plan 不含时间常量」，
+#    解决不了「时间常量藏在 `AT TIME ZONE` 表达式里」⇒ 本次修复是**必需的补充**。
+
+# 中国时区（**无夏令时** ⇒ 固定 +08:00 精确等价于 Asia/Shanghai）
+_CN_TZ = timezone(timedelta(hours=8))
+
+
+def _cn_day_range(day: str) -> tuple[datetime, datetime]:
+    """把 `YYYY-MM-DD` 转成北京时间的**绝对区间** `[start, end)`。
+
+    ⚠️ 用 `datetime.replace(tzinfo=+08:00)` 而**不是** `zoneinfo` ——
+       中国自 1991 年起不再使用夏令时 ⇒ `+08:00` 恒等于 `Asia/Shanghai`，
+       且**没有 tzdata 依赖**（容器里没装 tzdata 时 `zoneinfo` 会抛异常）。
+    """
+    d = datetime.strptime(day, "%Y-%m-%d").replace(tzinfo=_CN_TZ)
+    return d, d + timedelta(days=1)
+
+
 async def ticks_for_day(market: str, day: str) -> list[dict]:
     """取某市场某天的**1 分钟 K 线**（`md_kline` period='1m'）。
     ⚠️⚠️ **为什么用 1m K 线而不是 `md_tick`** ——
@@ -1447,7 +1632,12 @@ async def ticks_for_day(market: str, day: str) -> list[dict]:
        ⇒ `md_kline` 的 1m 是**真实的时间序列**（实测当天 52 万根）⇒ 才是对的源。
 
     ⇒ 每根 1m 的 `a`（成交额）与 `o/c` 的方向 ⇒ 主动买/卖金额。
+
+    ⚠️⚠️ **2026-11-29 性能修复** —— 时间边界**在 Python 侧算好**再传参
+       ⇒ TimescaleDB 能做**规划期分块裁剪** ⇒ 实测 **2043 ms → 3.4 ms**。
+       （详见上方 `_cn_day_range` 的说明。）
     """
+    start, end = _cn_day_range(day)
     conn = await _pg_conn()
     try:
         async with conn.cursor() as cur:
@@ -1459,11 +1649,11 @@ async def ticks_for_day(market: str, day: str) -> list[dict]:
                 LEFT JOIN md_symbol s ON s.code = k.code
                 WHERE k.period = '1m'
                   AND s.market = %s
-                  AND k.ts >= (%s::date AT TIME ZONE 'Asia/Shanghai')
-                  AND k.ts <  ((%s::date + INTERVAL '1 day') AT TIME ZONE 'Asia/Shanghai')
+                  AND k.ts >= %s
+                  AND k.ts < %s
                 ORDER BY k.ts
                 """,
-                (market.upper(), day, day),
+                (market.upper(), start, end),
             )
             rows = await cur.fetchall()
         return [dict(r) for r in rows]
@@ -1486,7 +1676,12 @@ async def ticks_for_code_day(code: str, day: str) -> list[dict]:
 
     ⚠️ 周末查不到任何 1m K 线 ⇒ 调用方需要**回退到最近的交易日**
        （`/market/fund-flow` 已实现回退）。
+
+    ⚠️⚠️ **2026-11-29 性能修复** —— 时间边界**在 Python 侧算好**再传参
+       ⇒ 分块裁剪在**规划期**生效 ⇒ 实测 **2043 ms → 3.4 ms**。
+       （详见上方 `_cn_day_range` 的说明。）
     """
+    start, end = _cn_day_range(day)
     conn = await _pg_conn()
     try:
         async with conn.cursor() as cur:
@@ -1498,16 +1693,141 @@ async def ticks_for_code_day(code: str, day: str) -> list[dict]:
                 LEFT JOIN md_symbol s ON s.code = k.code
                 WHERE k.period = '1m'
                   AND k.code = %s
-                  AND k.ts >= (%s::date AT TIME ZONE 'Asia/Shanghai')
-                  AND k.ts <  ((%s::date + INTERVAL '1 day') AT TIME ZONE 'Asia/Shanghai')
+                  AND k.ts >= %s
+                  AND k.ts < %s
                 ORDER BY k.ts
                 """,
-                (code, day, day),
+                (code, start, end),
             )
             rows = await cur.fetchall()
         return [dict(r) for r in rows]
     except Exception as e:  # noqa: BLE001
         log.warning("ticks_for_code_day failed: %s", e)
+        return []
+
+
+async def trading_days_for_market(market: str, limit: int = 5) -> list[str]:
+    """⭐⭐ **取某市场最近 N 个「有 1 分钟线」的交易日**（`YYYY-MM-DD`）。
+
+    ## 为什么需要（2026-11-29）
+
+    `/market/fund-flow?market=CN&days=N` 原来是**自然日回溯**
+    ⇒ 周末的多个自然日落到同一天 ⇒ **重复计入**。
+
+    ⇒ 这里直接问 PG「哪些天真的有数据」⇒ **每个交易日只出现一次**。
+
+    ⚠️ **比逐日回溯快得多** —— 一次 `DISTINCT` 聚合（实测 6.5 ms）
+    代替 N 次「查不到再回溯 7 次」的循环。
+    """
+    if limit <= 0:
+        return []
+    cutoff = datetime.now(_CN_TZ) - timedelta(days=30)
+    conn = await _pg_conn()
+    try:
+        async with conn.cursor() as cur:
+            await cur.execute(
+                """
+                SELECT DISTINCT (k.ts AT TIME ZONE 'Asia/Shanghai')::date AS d
+                FROM md_kline k
+                JOIN md_symbol s ON s.code = k.code
+                WHERE k.period = '1m'
+                  AND s.market = %s
+                  AND k.ts >= %s
+                ORDER BY 1 DESC
+                LIMIT %s
+                """,
+                (market.upper(), cutoff, limit),
+            )
+            rows = await cur.fetchall()
+        out: list[str] = []
+        for r in rows:
+            d = r["d"]
+            if isinstance(d, datetime):
+                out.append(d.date().isoformat())
+            elif d is not None:
+                out.append(str(d))
+        return out
+    except Exception as e:  # noqa: BLE001
+        log.warning("trading_days_for_market failed: %s", e)
+        return []
+
+
+async def trading_days_for_code(code: str, limit: int = 5) -> list[str]:
+    """⭐⭐ **取某只票最近 N 个「有 1 分钟线」的交易日**（`YYYY-MM-DD`）。
+
+    ## 为什么需要（2026-11-29）
+
+    `/market/fund-flow/stock?code=xxx&days=5` 原来的实现是
+    **「自然日回溯」**：
+
+    ```python
+    for i in range(days):
+        d = today - timedelta(days=i)      # ← 自然日！
+        bars = await ticks_for_code_day(code, d)
+        if not bars:                        # 周末 ⇒ 回溯到最近有数据的日
+            for back in range(1, 8):
+                probe = d - timedelta(days=back)
+                ...
+    ```
+
+    ⇒ **致命 bug**：回溯时**没有推进 `d`** ⇒ 周末的 3 天全部落到**同一天**
+    ⇒ 该日的数据被**重复计入 3 次**。
+
+    ## 实测（修复前，2026-11-29 周末）
+
+    ```
+    GET /market/fund-flow/stock?code=sh600519&days=5
+    → trend: [
+        {"date":"2026-11-25","net":9.0482},
+        {"date":"2026-11-26","net":-0.9568},
+        {"date":"2026-11-27","net":1.2571},
+        {"date":"2026-11-27","net":1.2571},   ← 重复！
+        {"date":"2026-11-27","net":1.2571},   ← 重复！
+      ]
+    → inflow: 238.37 亿（真实约 59 亿 ⇒ **大了 4 倍**）
+    ```
+
+    ⇒ 「5 日」的成交额 / 净额 / 分档全部**虚高 4 倍** ⇒ 图表也是错的。
+
+    ## 修法
+
+    **先查出「最近 N 个真正有数据的交易日」**，再对这 N 天**各查一次**
+    （或一次性查区间再按天分组）⇒
+    ① 每个交易日**只出现一次**；
+    ② 分档 / 成交统计口径**正确**。
+
+    ⚠️ 实测单日查询只要 **3.4 ms** ⇒ 查 5 天完全没问题。
+    """
+    if limit <= 0:
+        return []
+    # 往前多留 30 天余量（覆盖长假）
+    cutoff = datetime.now(_CN_TZ) - timedelta(days=30)
+    conn = await _pg_conn()
+    try:
+        async with conn.cursor() as cur:
+            await cur.execute(
+                """
+                SELECT DISTINCT (ts AT TIME ZONE 'Asia/Shanghai')::date AS d
+                FROM md_kline
+                WHERE period = '1m'
+                  AND code = %s
+                  AND ts >= %s
+                ORDER BY 1 DESC
+                LIMIT %s
+                """,
+                (code, cutoff, limit),
+            )
+            rows = await cur.fetchall()
+        out: list[str] = []
+        for r in rows:
+            d = r["d"]
+            if isinstance(d, datetime):
+                out.append(d.date().isoformat())
+            elif d is not None:
+                out.append(str(d))
+        return out
+    except Exception as e:  # noqa: BLE001
+        log.warning("trading_days_for_code failed: %s", e)
         return []
 
 

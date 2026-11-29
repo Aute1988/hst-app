@@ -113,8 +113,13 @@ export function FundFlowScreen() {
      * ⚠️ **2026-11-16** —— 按当前周期传 `period`（`今日`→`1d` / `5日`→`5d`）。
      *
      * 后端 `period=5d` 会返回**真实的 5 日每日主力净额**（`trend[]` 5 条）。
+     *
+     * ⚠️⚠️ **2026-11-29** —— **这个页面必须要大盘口径**（它就是大盘资金流页）
+     * ⇒ 超时给 **60 秒**（默认 15 秒必然不够）。
+     *
+     * ⚠️ 后端已加 Redis 缓存（TTL 300 秒）⇒ 第二次进来**秒开**。
      */
-    api.market.fetchFundFlow(mk, PERIOD_TO_API[period]).then(
+    api.market.fetchFundFlow(mk, PERIOD_TO_API[period], undefined, 60000).then(
       (r) => {
         if (alive) setRemoteFlow(r);
       },

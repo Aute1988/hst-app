@@ -483,22 +483,54 @@ export function StockFundFlow({ code, p }: { code: string; p: number }) {
   useEffect(() => {
     if (isAuditMode()) return;
     let alive = true;
-    api.market.fetchFundFlow(mkt, period === '今日' ? '1d' : '5d').then(
-      (r) => {
-        if (alive) setMktFlow(r ?? null);
-      },
-      () => {},
-    );
+
     /**
-     * ⭐⭐⭐ **拉个股资金流**（2026-11-28）。
+     * ⭐⭐⭐ **2026-11-29 性能修复（P0）—— 个股页不再并行拉「大盘资金流」**。
      *
-     * ⇒ `/market/fund-flow/stock` 返回**本股**的主力/散户 4 档真实数据。
+     * ## 背景（实测）
+     *
+     * `/market/fund-flow?market=CN` 要扫 **134 万行** 1m K
+     * ⇒ 冷启动 **16.5 s**（5d 要 **71.7 s**），必然撞上前端 `API_TIMEOUT`（15 s）
+     * ⇒ **每次打开个股详情都在白等一个注定超时的请求**。
+     *
+     * ## 为什么要改成「兜底再拉」
+     *
+     * `/market/fund-flow` 是**大盘口径**（无 `code` 参数），
+     * 而 `/market/fund-flow/stock` 才是**本股口径**（**41 ms**）。
+     * ⇒ 只要个股接口拿到了数据，大盘口径**完全用不上**
+     *    （`tier` / `centerValue` / `trend` 都优先走 `stockFlow`）。
+     *
+     * ⇒ 现在：**先拉个股接口**；只有它**失败 / 返回空**时，才去拉大盘口径兜底
+     *    （并给它 60 s 超时，因为大盘接口本身就慢）。
      */
     api.market.fetchStockFundFlow(code, days).then(
       (r) => {
-        if (alive) setStockFlow(r ?? null);
+        if (!alive) return;
+        setStockFlow(r ?? null);
+        /**
+         * ⚠️ **兜底** —— 个股接口无数据时，才去拉**大盘口径**。
+         */
+        if (!r) {
+          api.market.fetchFundFlow(mkt, period === '今日' ? '1d' : '5d', undefined, 60000).then(
+            (m) => {
+              if (alive) setMktFlow(m ?? null);
+            },
+            () => {},
+          );
+        }
       },
-      () => {},
+      () => {
+        /**
+         * ⚠️ 个股接口**失败** ⇒ 同样走大盘口径兜底。
+         */
+        if (!alive) return;
+        api.market.fetchFundFlow(mkt, period === '今日' ? '1d' : '5d', undefined, 60000).then(
+          (m) => {
+            if (alive) setMktFlow(m ?? null);
+          },
+          () => {},
+        );
+      },
     );
     api.market.fetchFundFlowRanking(mkt, 'stock').then(
       (list) => {

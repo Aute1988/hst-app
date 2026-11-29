@@ -955,10 +955,21 @@ export async function fetchFundFlow(
   market: 'CN' | 'HK' | 'US',
   period?: string,
   days?: number,
+  /**
+   * ⭐⭐⭐ **超时（毫秒）**（2026-11-29）。
+   *
+   * ⚠️ `/market/fund-flow` 是**大盘口径**，要扫 **134 万行** 1m K
+   * ⇒ 冷启动实测 **16.5 s**（5d **71.7 s**）⇒ **默认 15 s 必然超时**。
+   *
+   * ⇒ 只有「大盘资金流」独立页（`FundFlowScreen`）才需要放宽到 60 s；
+   *    个股页**只在个股接口失败时兜底调用**（同样放宽）。
+   */
+  timeout?: number,
 ): Promise<ApiFundFlow> {
   // ⭐ 2026-11-28 —— 迁到自建后端（从 `md_tick` 逐笔算主力净流入）
   return mget<ApiFundFlow>('/market/fund-flow', {
     query: { market, period, days },
+    timeout,
   });
 }
 
