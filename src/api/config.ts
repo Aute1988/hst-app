@@ -1,184 +1,133 @@
-/**
- * API 基础配置
+﻿/**
+ * API 鍩虹閰嶇疆
  *
- * ## ⭐⭐ **两套后端环境**（2026-11-24 用户明确要求）
- *
- * | 叫法 | 接口地址 | 当前 |
+ * ## 猸愨瓙 **涓ゅ鍚庣鐜**锛?026-11-24 鐢ㄦ埛鏄庣‘瑕佹眰锛? *
+ * | 鍙硶 | 鎺ュ彛鍦板潃 | 褰撳墠 |
  * |---|---|---|
- * | **第一套** | `https://api.oqmpgz.cn` | ✅ 生效中 |
- * | **第二套** | `https://api.hoor8.cn` | 备用 |
+ * | **绗竴濂?* | `https://api.oqmpgz.cn` | 鉁?鐢熸晥涓?|
+ * | **绗簩濂?* | `https://api.hoor8.cn` | 澶囩敤 |
  *
- * > 用户原话：「现在分2套，第一套接口地址是 `https://api.oqmpgz.cn`，
- * > 第二套接口地址是 `https://api.hoor8.cn`……**他们的区别只有接口地址的区别**。」
+ * > 鐢ㄦ埛鍘熻瘽锛氥€岀幇鍦ㄥ垎2濂楋紝绗竴濂楁帴鍙ｅ湴鍧€鏄?`https://api.oqmpgz.cn`锛? * > 绗簩濂楁帴鍙ｅ湴鍧€鏄?`https://api.hoor8.cn`鈥︹€?*浠栦滑鐨勫尯鍒彧鏈夋帴鍙ｅ湴鍧€鐨勫尯鍒?*銆傘€? *
+ * 鈬?**鍒囩幆澧冨彧鏀规湰鏂囦欢鐨?3 涓父閲?*锛坄API_BASE` / `SOCKET_HOST` / `APK_DOWNLOAD_URL`锛夛紝
+ *   鍏跺畠鏂囦欢**娌℃湁纭紪鐮佸煙鍚?*锛屼笉鐢ㄥ姩銆? *
+ * 鈿狅笍 瀹㈡湇閾炬帴锛坄kfserver`锛夎蛋 `GET /index/config` **浠庡悗鍙板彇**锛屽墠绔笉鍐欐
+ *   鈬?**鍒囩幆澧冩椂瀹㈡湇閾炬帴涓嶇敤鏀?*銆? *
+ * ## 鍚庣鍦板潃
  *
- * ⇒ **切环境只改本文件的 3 个常量**（`API_BASE` / `SOCKET_HOST` / `APK_DOWNLOAD_URL`），
- *   其它文件**没有硬编码域名**，不用动。
+ * 鍚庣姝ｅ紡鍦板潃锛歚https://api.oqmpgz.cn`锛圚TTPS 鍩熷悕锛岀涓€濂楋級
  *
- * ⚠️ 客服链接（`kfserver`）走 `GET /index/config` **从后台取**，前端不写死
- *   ⇒ **切环境时客服链接不用改**。
- *
- * ## 后端地址
- *
- * 后端正式地址：`https://api.oqmpgz.cn`（HTTPS 域名，第一套）
- *
- * ⚠️ **2026-11-23 切换** —— 从 `https://api.hoor8.cn`（第二套）改为
- *   `https://api.oqmpgz.cn`（第一套）。
- *
- * 接口文档 / 在线测试页：`https://api.oqmpgz.cn/1114.html`（后端提供的
- *   交互式 API 调试页，含全部路由、参数说明与 Socket 调试面板）。
- *
- * 实测（`Invoke-WebRequest`）：
- *   - `GET /1114.html`      → 200，text/html（接口文档页）✅
- *   - `GET /app/info`       → 200，`{"code":0,...}` ✅
- *   - `GET /market/quotes`  → 200，79 KB JSON ✅
- *
- * - **Web / 浏览器调试**（`npx expo start --web`）→ 直连（后端 CORS 已放开）。
- * - **真机 / 模拟器** → 同一域名直连。
- */
+ * 鈿狅笍 **2026-11-23 鍒囨崲** 鈥斺€?浠?`https://api.hoor8.cn`锛堢浜屽锛夋敼涓? *   `https://api.oqmpgz.cn`锛堢涓€濂楋級銆? *
+ * 鎺ュ彛鏂囨。 / 鍦ㄧ嚎娴嬭瘯椤碉細`https://api.oqmpgz.cn/1114.html`锛堝悗绔彁渚涚殑
+ *   浜や簰寮?API 璋冭瘯椤碉紝鍚叏閮ㄨ矾鐢便€佸弬鏁拌鏄庝笌 Socket 璋冭瘯闈㈡澘锛夈€? *
+ * 瀹炴祴锛坄Invoke-WebRequest`锛夛細
+ *   - `GET /1114.html`      鈫?200锛宼ext/html锛堟帴鍙ｆ枃妗ｉ〉锛夆渽
+ *   - `GET /app/info`       鈫?200锛宍{"code":0,...}` 鉁? *   - `GET /market/quotes`  鈫?200锛?9 KB JSON 鉁? *
+ * - **Web / 娴忚鍣ㄨ皟璇?*锛坄npx expo start --web`锛夆啋 鐩磋繛锛堝悗绔?CORS 宸叉斁寮€锛夈€? * - **鐪熸満 / 妯℃嫙鍣?* 鈫?鍚屼竴鍩熷悕鐩磋繛銆? */
 
 /**
- * ⭐⭐ **两套环境的地址常量**（2026-11-24）。
- *
- * 切换环境 = 换掉下面 `ACTIVE_ENV` 指向的那一套即可。
- */
+ * 猸愨瓙 **涓ゅ鐜鐨勫湴鍧€甯搁噺**锛?026-11-24锛夈€? *
+ * 鍒囨崲鐜 = 鎹㈡帀涓嬮潰 `ACTIVE_ENV` 鎸囧悜鐨勯偅涓€濂楀嵆鍙€? */
 export const API_ENVIRONMENTS = {
-  /** 第一套 */
+  /** 绗竴濂?*/
   primary: {
     API_BASE: 'https://api.oqmpgz.cn',
     SOCKET_HOST: 'api.oqmpgz.cn',
     APK_DOWNLOAD_URL: 'https://api.oqmpgz.cn/app/hstapp.apk',
     /**
-     * 🆕 **自建行情后端**（第一套）—— 我们自己写的 Python 服务，
-     *    对接 tickflow 行情数据源，自己建库、自己 5 秒刷新。
-     *
-     * ⚠️ `data.vbkr.app` 解析到 `191.223.214.11`（DMIT 新服务器），
-     *    nginx 反代到 `api`(8000) 与 `ws`(2348)。
-     */
+     * 馃啎 **鑷缓琛屾儏鍚庣**锛堢涓€濂楋級鈥斺€?鎴戜滑鑷繁鍐欑殑 Python 鏈嶅姟锛?     *    瀵规帴 tickflow 琛屾儏鏁版嵁婧愶紝鑷繁寤哄簱銆佽嚜宸?5 绉掑埛鏂般€?     *
+     * 鈿狅笍 `data.vbkr.app` 瑙ｆ瀽鍒?`191.223.214.11`锛圖MIT 鏂版湇鍔″櫒锛夛紝
+     *    nginx 鍙嶄唬鍒?`api`(8000) 涓?`ws`(2348)銆?     */
     MARKET_API_BASE: 'https://data.vbkr.app',
-    /** 行情推送 WS 主机 */
+    /** 琛屾儏鎺ㄩ€?WS 涓绘満 */
     MARKET_SOCKET_HOST: 'data.vbkr.app',
   },
-  /** 第二套 */
+  /** 绗簩濂?*/
   secondary: {
     API_BASE: 'https://api.hoor8.cn',
     SOCKET_HOST: 'api.hoor8.cn',
     APK_DOWNLOAD_URL: 'https://api.hoor8.cn/app/hstapp.apk',
     /**
-     * 🆕 自建行情后端（第二套）。
-     *
-     * ⚠️⚠️ **2026-11-28 实测修正** —— 原来是 `https://md.hoor8.cn`，
-     *   但那台服务器（119.28.140.102）**没部署我们的行情后端**，
-     *   实测：
-     *   ① TLS 证书 SAN 只有 `api.hoor8.cn` / `hst.hoor8.cn`
-     *      ⇒ `md.hoor8.cn` **主机名不匹配** ⇒ HTTPS 握手直接失败；
-     *   ② 忽略证书校验后请求 ⇒ 返回老后端的
-     *      `{"code":500,"msg":"请配置模块绑定"}`（不是我们的行情接口）。
-     *
-     * ⇒ 我们的行情后端（TimescaleDB + Redis + 采集器 + WS 网关）
-     *   **只部署在 DMIT（`data.vbkr.app`）** ⇒ 两套环境共用它。
-     *   （业务接口 `API_BASE` 仍然是各套各的 —— 这才是「两套」的区别。）
+     * 馃啎 鑷缓琛屾儏鍚庣锛堢浜屽锛夈€?     *
+     * 鈿狅笍鈿狅笍 **2026-11-28 瀹炴祴淇** 鈥斺€?鍘熸潵鏄?`https://md.hoor8.cn`锛?     *   浣嗛偅鍙版湇鍔″櫒锛?19.28.140.102锛?*娌￠儴缃叉垜浠殑琛屾儏鍚庣**锛?     *   瀹炴祴锛?     *   鈶?TLS 璇佷功 SAN 鍙湁 `api.hoor8.cn` / `hst.hoor8.cn`
+     *      鈬?`md.hoor8.cn` **涓绘満鍚嶄笉鍖归厤** 鈬?HTTPS 鎻℃墜鐩存帴澶辫触锛?     *   鈶?蹇界暐璇佷功鏍￠獙鍚庤姹?鈬?杩斿洖鑰佸悗绔殑
+     *      `{"code":500,"msg":"璇烽厤缃ā鍧楃粦瀹?}`锛堜笉鏄垜浠殑琛屾儏鎺ュ彛锛夈€?     *
+     * 鈬?鎴戜滑鐨勮鎯呭悗绔紙TimescaleDB + Redis + 閲囬泦鍣?+ WS 缃戝叧锛?     *   **鍙儴缃插湪 DMIT锛坄data.vbkr.app`锛?* 鈬?涓ゅ鐜鍏辩敤瀹冦€?     *   锛堜笟鍔℃帴鍙?`API_BASE` 浠嶇劧鏄悇濂楀悇鐨?鈥斺€?杩欐墠鏄€屼袱濂椼€嶇殑鍖哄埆銆傦級
      */
     MARKET_API_BASE: 'https://data.vbkr.app',
-    /** 行情推送 WS 主机 */
+    /** 琛屾儏鎺ㄩ€?WS 涓绘満 */
     MARKET_SOCKET_HOST: 'data.vbkr.app',
   },
 } as const;
 
-/** 当前使用哪一套（`'primary'` = 第一套 / `'secondary'` = 第二套） */
+/** 褰撳墠浣跨敤鍝竴濂楋紙`'primary'` = 绗竴濂?/ `'secondary'` = 绗簩濂楋級 */
 export type ApiEnvKey = keyof typeof API_ENVIRONMENTS;
 
 /**
- * ⭐⭐ **当前生效的环境**。
- *
- * ⚠️ 改这里就能整套切环境（用户说「切第一套」/「切第二套」时改这一行）。
- */
-export const ACTIVE_ENV: ApiEnvKey = 'primary';
+ * 猸愨瓙 **褰撳墠鐢熸晥鐨勭幆澧?*銆? *
+ * 鈿狅笍 鏀硅繖閲屽氨鑳芥暣濂楀垏鐜锛堢敤鎴疯銆屽垏绗竴濂椼€?銆屽垏绗簩濂椼€嶆椂鏀硅繖涓€琛岋級銆? */
+export const ACTIVE_ENV: ApiEnvKey = 'secondary';
 
-/** 后端根地址（不含 `/v1`，后端路由直接挂在根上） */
+/** 鍚庣鏍瑰湴鍧€锛堜笉鍚?`/v1`锛屽悗绔矾鐢辩洿鎺ユ寕鍦ㄦ牴涓婏級 */
 export const API_BASE = API_ENVIRONMENTS[ACTIVE_ENV].API_BASE;
 
 /**
- * ⚠️ **备用地址 —— 已停用（2026-11-13）**
+ * 鈿狅笍 **澶囩敤鍦板潃 鈥斺€?宸插仠鐢紙2026-11-13锛?*
  *
- * 背景：旧文档 `1111.html` 标注的 `195.75.129.77` 是**废弃旧机**（地址本身打错了），
- *   实测 TCP 89 **100% 不可达**（12s 超时）。
- *
- * ⚠️ **为什么必须停用**（不是「留着也无害」）：
- *   前端原来有「探活 + 多地址回退」机制 ——
- *   主地址探活超时（3s）⇒ 把主地址拉进 `failedBases`
- *   ⇒ 后续请求回退到 `195.75.129.77` ⇒ **必然打不通** ⇒ 全站「网络异常」。
- *   ⇒ 这正是 APK 上「注册/登录一直网络异常」的根因之一。
- *
- * ⇒ 现在：**只有一个地址**，不做探活、不做回退
- *   （网络层失败直接抛错，让用户看到真实原因，而不是被回退机制带到黑洞）。
- *
- * ⚠️ 若将来要恢复备用地址，**务必先确认该地址真实可达**。
- */
+ * 鑳屾櫙锛氭棫鏂囨。 `1111.html` 鏍囨敞鐨?`195.75.129.77` 鏄?*搴熷純鏃ф満**锛堝湴鍧€鏈韩鎵撻敊浜嗭級锛? *   瀹炴祴 TCP 89 **100% 涓嶅彲杈?*锛?2s 瓒呮椂锛夈€? *
+ * 鈿狅笍 **涓轰粈涔堝繀椤诲仠鐢?*锛堜笉鏄€岀暀鐫€涔熸棤瀹炽€嶏級锛? *   鍓嶇鍘熸潵鏈夈€屾帰娲?+ 澶氬湴鍧€鍥為€€銆嶆満鍒?鈥斺€? *   涓诲湴鍧€鎺㈡椿瓒呮椂锛?s锛夆噿 鎶婁富鍦板潃鎷夎繘 `failedBases`
+ *   鈬?鍚庣画璇锋眰鍥為€€鍒?`195.75.129.77` 鈬?**蹇呯劧鎵撲笉閫?* 鈬?鍏ㄧ珯銆岀綉缁滃紓甯搞€嶃€? *   鈬?杩欐鏄?APK 涓娿€屾敞鍐?鐧诲綍涓€鐩寸綉缁滃紓甯搞€嶇殑鏍瑰洜涔嬩竴銆? *
+ * 鈬?鐜板湪锛?*鍙湁涓€涓湴鍧€**锛屼笉鍋氭帰娲汇€佷笉鍋氬洖閫€
+ *   锛堢綉缁滃眰澶辫触鐩存帴鎶涢敊锛岃鐢ㄦ埛鐪嬪埌鐪熷疄鍘熷洜锛岃€屼笉鏄鍥為€€鏈哄埗甯﹀埌榛戞礊锛夈€? *
+ * 鈿狅笍 鑻ュ皢鏉ヨ鎭㈠澶囩敤鍦板潃锛?*鍔″繀鍏堢‘璁よ鍦板潃鐪熷疄鍙揪**銆? */
 export const API_BASE_FALLBACK = '';
 
 /**
- * ⚠️ **Socket 网关地址**（随 API_BASE 一起切换）。
- *
- * `api.oqmpgz.cn:2348` 是 Socket 网关（见 `docs/后端环境变更-旧后端已关闭-2026-11-18.md`）。
- * ⇒ `SOCKET_HOST` 填域名，端口用默认 2348。
- *
- * ⚠️ API_BASE 是 https ⇒ Socket 自动走 `wss://`（`socket.ts` 里按 scheme 推导，
- *   避免浏览器按混合内容拦截）。
- */
+ * 鈿狅笍 **Socket 缃戝叧鍦板潃**锛堥殢 API_BASE 涓€璧峰垏鎹級銆? *
+ * `api.oqmpgz.cn:2348` 鏄?Socket 缃戝叧锛堣 `docs/鍚庣鐜鍙樻洿-鏃у悗绔凡鍏抽棴-2026-11-18.md`锛夈€? * 鈬?`SOCKET_HOST` 濉煙鍚嶏紝绔彛鐢ㄩ粯璁?2348銆? *
+ * 鈿狅笍 API_BASE 鏄?https 鈬?Socket 鑷姩璧?`wss://`锛坄socket.ts` 閲屾寜 scheme 鎺ㄥ锛? *   閬垮厤娴忚鍣ㄦ寜娣峰悎鍐呭鎷︽埅锛夈€? */
 export const SOCKET_HOST = API_ENVIRONMENTS[ACTIVE_ENV].SOCKET_HOST;
 
 /**
- * ⚠️ **APK 下载地址兜底**（随 API_BASE 一起切换）。
- *
- * 后端 `GET /app/info` 的 `updateUrl` 仍是**假域名**
+ * 鈿狅笍 **APK 涓嬭浇鍦板潃鍏滃簳**锛堥殢 API_BASE 涓€璧峰垏鎹級銆? *
+ * 鍚庣 `GET /app/info` 鐨?`updateUrl` 浠嶆槸**鍋囧煙鍚?*
  *   `https://cdn.hst.com/app/hst-7.8.0.apk`
- *   （DNS 解析到 `211.162.78.10`，连接**超时** ⇒ 下载必然失败）。
- *
- * ⇒ 后端不改 `updateUrl` 时，前端用真实地址兜底。
- *   （后端改成真实地址后，本常量不会被用到，自动失效。）
+ *   锛圖NS 瑙ｆ瀽鍒?`211.162.78.10`锛岃繛鎺?*瓒呮椂** 鈬?涓嬭浇蹇呯劧澶辫触锛夈€? *
+ * 鈬?鍚庣涓嶆敼 `updateUrl` 鏃讹紝鍓嶇鐢ㄧ湡瀹炲湴鍧€鍏滃簳銆? *   锛堝悗绔敼鎴愮湡瀹炲湴鍧€鍚庯紝鏈父閲忎笉浼氳鐢ㄥ埌锛岃嚜鍔ㄥけ鏁堛€傦級
  */
 export const APK_DOWNLOAD_URL = API_ENVIRONMENTS[ACTIVE_ENV].APK_DOWNLOAD_URL;
 
 /**
- * 🆕 **自建行情后端地址**（2026-11-27）。
+ * 馃啎 **鑷缓琛屾儏鍚庣鍦板潃**锛?026-11-27锛夈€? *
+ * ## 涓轰粈涔堝崟鐙竴涓湴鍧€
  *
- * ## 为什么单独一个地址
- *
- * 我们的行情数据**不再来自老后端**，而是：
- * ```
- * 我们的 Python 后端（DMIT 191.223.214.11）
- *   ├─ 采集：tickflow WS 推送 + 5 秒 REST 轮询
- *   ├─ 建库：TimescaleDB（md_tick / md_kline）+ Redis 热层
- *   └─ 对外：/market/quotes /market/indices /market/kline
+ * 鎴戜滑鐨勮鎯呮暟鎹?*涓嶅啀鏉ヨ嚜鑰佸悗绔?*锛岃€屾槸锛? * ```
+ * 鎴戜滑鐨?Python 鍚庣锛圖MIT 191.223.214.11锛? *   鈹溾攢 閲囬泦锛歵ickflow WS 鎺ㄩ€?+ 5 绉?REST 杞
+ *   鈹溾攢 寤哄簱锛歍imescaleDB锛坢d_tick / md_kline锛? Redis 鐑眰
+ *   鈹斺攢 瀵瑰锛?market/quotes /market/indices /market/kline
  *            /market/order-book /market/search
  * ```
  *
- * ⚠️ **老后端的其它接口（账户/交易/资金/新闻…）完全不动**
- *   ⇒ 前端只有**行情类**请求走 `MARKET_API_BASE`。
- *
- * ⚠️ **切环境仍只改 `ACTIVE_ENV` 一行** —— 两套的行情后端地址在
- *   `API_ENVIRONMENTS` 里成对维护。
- */
+ * 鈿狅笍 **鑰佸悗绔殑鍏跺畠鎺ュ彛锛堣处鎴?浜ゆ槗/璧勯噾/鏂伴椈鈥︼級瀹屽叏涓嶅姩**
+ *   鈬?鍓嶇鍙湁**琛屾儏绫?*璇锋眰璧?`MARKET_API_BASE`銆? *
+ * 鈿狅笍 **鍒囩幆澧冧粛鍙敼 `ACTIVE_ENV` 涓€琛?* 鈥斺€?涓ゅ鐨勮鎯呭悗绔湴鍧€鍦? *   `API_ENVIRONMENTS` 閲屾垚瀵圭淮鎶ゃ€? */
 export const MARKET_API_BASE = API_ENVIRONMENTS[ACTIVE_ENV].MARKET_API_BASE;
 
 /**
- * 🆕 行情推送 WS 主机（阶段 2 用 —— 前端加行情专用 WS 时启用）。
- */
+ * 馃啎 琛屾儏鎺ㄩ€?WS 涓绘満锛堥樁娈?2 鐢?鈥斺€?鍓嶇鍔犺鎯呬笓鐢?WS 鏃跺惎鐢級銆? */
 export const MARKET_SOCKET_HOST = API_ENVIRONMENTS[ACTIVE_ENV].MARKET_SOCKET_HOST;
 
-/** 超时（毫秒） */
+/** 瓒呮椂锛堟绉掞級 */
 export const API_TIMEOUT = 15000;
 
-/** 请求头中的鉴权字段名 */
+/** 璇锋眰澶翠腑鐨勯壌鏉冨瓧娈靛悕 */
 export const AUTH_HEADER = 'Authorization';
 
-/** Token 存储 key（与 `useAppStore` 的 persist 一致） */
+/** Token 瀛樺偍 key锛堜笌 `useAppStore` 鐨?persist 涓€鑷达級 */
 export const TOKEN_KEY = 'hst.token';
 export const REFRESH_TOKEN_KEY = 'hst.refreshToken';
 
 /**
- * 后端统一响应体
- */
+ * 鍚庣缁熶竴鍝嶅簲浣? */
 export interface ApiEnvelope<T> {
   code: number;
   message: string;
@@ -186,42 +135,41 @@ export interface ApiEnvelope<T> {
   requestId?: string;
 }
 
-/** 成功码 */
+/** 鎴愬姛鐮?*/
 export const CODE_OK = 0;
-/** 未登录 / token 失效 */
+/** 鏈櫥褰?/ token 澶辨晥 */
 export const CODE_UNAUTHORIZED = 40100;
 
 /**
- * 业务错误码 —— 与 `docs/后端接口需求文档.md` 对齐。
- */
+ * 涓氬姟閿欒鐮?鈥斺€?涓?`docs/鍚庣鎺ュ彛闇€姹傛枃妗?md` 瀵归綈銆? */
 export const ApiErr = {
-  /** 参数校验失败 */
+  /** 鍙傛暟鏍￠獙澶辫触 */
   PARAM: 40001,
-  /** 未登录 / token 失效 */
+  /** 鏈櫥褰?/ token 澶辨晥 */
   UNAUTHORIZED: 40100,
-  /** 验证码错误或已过期 */
+  /** 楠岃瘉鐮侀敊璇垨宸茶繃鏈?*/
   VERIFY_CODE: 40101,
-  /** 登录密码错误 */
+  /** 鐧诲綍瀵嗙爜閿欒 */
   PASSWORD: 40102,
-  /** 无权限（未开户 / 风测未通过） */
+  /** 鏃犳潈闄愶紙鏈紑鎴?/ 椋庢祴鏈€氳繃锛?*/
   NO_PERMISSION: 40300,
-  /** 交易权限不足 */
+  /** 浜ゆ槗鏉冮檺涓嶈冻 */
   NO_TRADE_PERM: 40301,
-  /** 资源不存在 */
+  /** 璧勬簮涓嶅瓨鍦?*/
   NOT_FOUND: 40400,
-  /** 资金密码错误 */
+  /** 璧勯噾瀵嗙爜閿欒 */
   FUND_PASSWORD: 42200,
-  /** 可用资金不足 */
+  /** 鍙敤璧勯噾涓嶈冻 */
   CASH_NOT_ENOUGH: 42201,
-  /** 可用持仓不足 */
+  /** 鍙敤鎸佷粨涓嶈冻 */
   QTY_NOT_ENOUGH: 42202,
-  /** 请求过于频繁 */
+  /** 璇锋眰杩囦簬棰戠箒 */
   TOO_FREQUENT: 42900,
-  /** 服务端异常 */
+  /** 鏈嶅姟绔紓甯?*/
   SERVER: 50000,
 } as const;
 
-/** 行情相关：后端指数代码带市场前缀（`sh000001` / `rt_hkHSI` / `gb_$ixic`） */
+/** 琛屾儏鐩稿叧锛氬悗绔寚鏁颁唬鐮佸甫甯傚満鍓嶇紑锛坄sh000001` / `rt_hkHSI` / `gb_$ixic`锛?*/
 export const EXCH_NAME: Record<string, string> = {
   SSE: 'SH',
   SZSE: 'SZ',
