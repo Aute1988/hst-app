@@ -144,7 +144,20 @@ async function sendSub(codes: string[]): Promise<void> {
         actions: '/user/sub',
         method: 'POST',
         code: `${seq}-usersub`,
-        data: { action: 'sub', codes },
+        /**
+         * ⭐⭐⭐ **能力协商**（2026-11-30）
+         *
+         * ## 为什么
+         *
+         * 服务端现在默认发 `globevent_batch`（一帧 N 个标的）⇒
+         * 客户端只需 **parse 1 次** ⇒ 避免 2441 次重渲染导致的**整体卡死**。
+         *
+         * ⚠️ **老版 APK 不认识这个 actions** ⇒ 服务端收到 `caps` 后才发批量帧；
+         *    不带 `caps` 的（老客户端）⇒ 服务端回退「每条一帧」的老格式。
+         *
+         * ⇒ **这个字段就是「我支持批量帧」的开关**。
+         */
+        data: { action: 'sub', codes, caps: ['batch'] },
       }),
     );
   } catch {

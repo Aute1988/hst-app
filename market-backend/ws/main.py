@@ -191,10 +191,22 @@ class Hub:
         self.clients: dict[str, set[WebSocket]] = {}   # code -> websockets
         self.all: set[WebSocket] = set()
         self.lock = asyncio.Lock()
+        # ⭐⭐⭐ **能力协商**（2026-11-30）—— ws -> 能力集合
+        #
+        # ## 为什么需要
+        #
+        # `globevent_batch` 是**新协议** ⇒ 老版 APK（没打包新 `pushParser.ts`）
+        # **不认识它** ⇒ 收到就丢弃 ⇒ **行情推送对老客户端完全失效**。
+        #
+        # ⇒ 客户端在订阅消息里带 `data.caps: ['batch']` 表示「我支持批量帧」
+        # ⇒ 服务端按连接能力**分别**用不同格式发。
+        self.caps: dict[WebSocket, set[str]] = {}
 
-    async def subscribe(self, ws: WebSocket, codes: list[str]):
+    async def subscribe(self, ws: WebSocket, codes: list[str], caps: set[str] | None = None):
         async with self.lock:
             self.all.add(ws)
+            if caps is not None:
+                self.caps[ws] = set(caps)
             for c in codes:
                 self.clients.setdefault(c, set()).add(ws)
 
@@ -209,6 +221,7 @@ class Hub:
                             self.clients.pop(c, None)
             else:
                 self.all.discard(ws)
+                self.caps.pop(ws, None)
 
     async def broadcast(self, payload: dict, code: str | None = None):
         if code:
@@ -247,6 +260,13 @@ class Hub:
         2. **每客户端一帧** —— `globevent_batch`（前端一次 parse 全部）。
 
         ⇒ 客户端 parse 次数从 **2441 → 1**，重渲染从 2441 次 → 1 次。
+
+        ## ⚠️ **老客户端兼容**（2026-11-30）
+
+        老版 APK **不认识 `globevent_batch`** ⇒ 收到会丢弃 ⇒ 推送全废。
+        ⇒ 服务端按连接能力**分别**发：
+        - 支持批量（`caps` 含 `batch`）⇒ **一帧** `globevent_batch`；
+        - 不支持 ⇒ 回退到**每条一帧** `globevent`（老行为，至少能用）。
         """
         if not items:
             return 0
@@ -269,7 +289,13 @@ class Hub:
             if not mine:
                 continue
             try:
-                await ws.send_json(to_legacy_batch(mine))
+                if "batch" in self.caps.get(ws, set()):
+                    # ⭐ 新客户端 ⇒ **一帧**带全部
+                    await ws.send_json(to_legacy_batch(mine))
+                else:
+                    # ⚠️ **老客户端** ⇒ 回退到每条一帧（老行为）
+                    for it in mine:
+                        await ws.send_json(to_legacy(it))
                 sent += len(mine)
             except Exception:  # noqa: BLE001
                 dead.append(ws)
@@ -278,6 +304,7 @@ class Hub:
             async with self.lock:
                 for ws in dead:
                     self.all.discard(ws)
+                    self.caps.pop(ws, None)
                     for s in self.clients.values():
                         s.discard(ws)
         return sent
@@ -324,7 +351,15 @@ async def ws_endpoint(ws: WebSocket):
                 codes = data.get("codes") or []
                 codes = [str(c) for c in codes if c]
                 if actions == "sub":
-                    await hub.subscribe(ws, codes)
+                    # ⭐⭐⭐ **能力协商**（2026-11-30）
+                    #
+                    # 客户端带 `data.caps: ['batch']` ⇒ 支持 `globevent_batch`
+                    # ⇒ 服务端给它批量帧；**不带** ⇒ 老客户端 ⇒ 回退每条一帧。
+                    caps_raw = data.get("caps")
+                    caps = {str(c) for c in caps_raw} if isinstance(caps_raw, list) else None
+                    await hub.subscribe(ws, codes, caps=caps)
+                    if caps:
+                        log.info("ws caps: %s", sorted(caps))
                 else:
                     await hub.unsubscribe(ws, codes)
                 resp = {
