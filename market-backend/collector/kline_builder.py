@@ -75,16 +75,70 @@ def make_bar(o: float, h: float, l: float, c: float, v: int, a: float) -> tuple:
     return (o, h, l, c, int(v), float(a))
 
 
+def delta_of(
+    last: tuple[int, float, int] | None,
+    cum_v: int,
+    cum_a: float,
+    ts: int,
+) -> tuple[int, float]:
+    """把「当日累计值」换算成「相对上一轮的增量」。
+
+    ⚠️⚠️⚠️ **2026-11-30 P0 —— A 股资金流差 1.8 万倍的根因**。
+
+    ## 症状
+
+    ```
+    GET /market/fund-flow?market=CN
+      新后端 → net = 701948.29 亿   （≈ 70 万亿）
+      老后端 → net = -37.89 亿
+    ```
+
+    ## 根因
+
+    数据源（tickflow）给的 `volume` / `amount` **对所有市场都是「当日累计值」**
+    （实测 `sh600519`：1m K 最后一根 `v=4775400` 与 `/market/quotes` 当日
+    `volume=4775400` **完全吻合** ⇒ 累计值，不是增量）。
+
+    老代码对 **A 股**用「桶内求和」⇒ 每轮轮询（5 秒一次）把当日累计值**再加一遍**
+    ⇒ `a` 放大上万倍 ⇒ 资金流完全失真。
+
+    ⚠️ **不能用 `max` 修** —— 累计值序列 `{0, 100, 200, ..., 4775400}` 里
+       每根 bar 都存「截至此刻的累计值」⇒ 直接求和仍然是 O(n²) 级别放大。
+       ⇒ **必须先转成增量，再求和**。
+
+    ## 三种情形
+
+    | 情形 | 判据 | 返回 |
+    |---|---|---|
+    | **首次观测**（种子） | `last is None` | `(cum_v, cum_a)` —— 直接落地 |
+    | **乱序旧快照** | `ts < last_ts` | `(0, 0)` —— 丢弃 |
+    | **换日 / 会话重置** | `cum < last_cum` | `(cum_v, cum_a)` —— 新一轮种子 |
+    | **正常增量** | 其它 | `(cum_v - last_v, cum_a - last_a)` |
+
+    ⚠️ **种子不丢量**：种子落地 `cum`，之后增量累加 ⇒
+       全部 bar 求和 == `cum_final`（当日真实总量）⇒ **零误差**。
+    """
+    if last is None:
+        return int(cum_v), float(cum_a)
+    lv, la, lts = last
+    # ① 乱序（WS 推送与 REST 轮询交错 ⇒ 旧快照可能后到）⇒ 丢弃
+    if ts < lts:
+        return 0, 0.0
+    # ② 换日 / 会话重置（累计值变小）⇒ 视为新一轮种子
+    if cum_v < lv or cum_a < la:
+        return int(cum_v), float(cum_a)
+    # ③ 正常增量
+    return int(cum_v) - lv, float(cum_a) - la
+
+
 def merge_into(prev: tuple | None, tick: tuple, cumulative: bool = False) -> tuple:
     """把一个 tick 并入已存在的 K 线。
 
     `tick` = (ts, price, volume, amount)
     `prev` = (o, h, l, c, v, a)
 
-    ⚠️⚠️ **`cumulative` 必须按市场区分**（实测 2026-11-28）：
-       - **A 股**：数据源的 volume/amount 是**每笔增量** ⇒ 桶内**求和**
-       - **港股 / 美股**：数据源的 volume/amount 是**当日累计值** ⇒ 桶内**取最新**
-         （否则会把同一份累计值反复相加 ⇒ 一根 5m K 的成交量能到几亿股）
+    ⚠️ **2026-11-30** —— 调用方必须先经 `delta_of()` 把累计值转成增量，
+       再走 `cumulative=False`（桶内求和）路径。
     """
     if prev is None:
         _, price, vol, amt = tick
@@ -93,7 +147,7 @@ def merge_into(prev: tuple | None, tick: tuple, cumulative: bool = False) -> tup
     o, h, l, c, v, a = prev
     _, price, vol, amt = tick
     if cumulative:
-        # 累计值 ⇒ 取最新（并保证不小于已有值，避免轮询乱序导致回退）
+        # 累计值 ⇒ 取最大（单调不减，避免轮询乱序导致回退）
         nv = max(v, int(vol))
         na = max(a, float(amt))
     else:

@@ -22,11 +22,67 @@ import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from '
 import { QUOTES, findQuote } from '../data/quotes';
 import { direction, calcChange } from '../utils/format';
 import { useTabVisible } from '../navigation/tabVisibility';
-import { demandLive } from '../api/liveDemand';
+import { demandLive, demandedCodes } from '../api/liveDemand';
+import { isIndexCode, toBack, indexFrontOf, canonicalIndexBack } from '../api/codeAdapter';
 import type { Quote } from '../types/market';
 
 /** 实时价格表（覆盖静态 QUOTES.p） */
 const prices: Record<string, number> = {};
+/**
+ * ⭐⭐⭐ **2026-11-30 P0 —— 「指数专用价格表」**（方案 B）。
+ *
+ * ## 为什么单独一张表
+ *
+ * `prices` 是**代码维度**的 ⇒ A 股指数 `SH` 与美股 ETF `SH`
+ * （做空标普 500）**代码相同** ⇒ 一旦 ETF 的价进了 `prices['SH']`，
+ * 指数卡就会显示 ETF 的点位（2026-11-28 的 P0 串台 bug）。
+ *
+ * ⇒ **物理隔离**：指数的价格放 `indexPrices`（键 = **后端码**
+ *   `sh000001` / `rt_hkHSI` / `gb_$ixic`），个股放 `prices`
+ *   （键 = 前端纯码 `600519`）。
+ * ⇒ 两张表**键空间不同** ⇒ **结构上不可能串台**。
+ *
+ * ## 为什么键用「后端码」
+ *
+ * WS 推送里指数的 `s` 就是**后端码**（`sh000001`）⇒ 直接用它做键
+ * ⇒ **不需要任何反查** ⇒ 不会因为映射表缺失而丢数据。
+ *
+ * ## 读取路径
+ *
+ * `useLiveQuote(code)` 若是指数 ⇒ 依次读：
+ *   ① `indexPrices[后端码]`（WS 推送，秒级）
+ *   ② `QUOTES[code].p`（HTTP `/market/indices` 灌入，5 秒级）
+ *   ③ `0`
+ */
+const indexPrices: Record<string, number> = {};
+/** 指数昨收（WS 推送的 `pre_close` 是准的 ⇒ 涨跌幅能自算） */
+const indexPrevs: Record<string, number> = {};
+/**
+ * ⭐⭐⭐ **2026-11-30 P0 —— 「指数后端码 → 前端纯码」反查表**（运行时累积）。
+ *
+ * ⭐ **键必须是后端码**（`sh000001`）⇒ 因为 `indexPrices` 也用后端码做键
+ * ⇒ 写入与读取用**同一个键空间** ⇒ 不依赖任何映射表是否齐全。
+ *
+ * 由 `setIndexPrice()`（WS 推送）与 `protectIndexCode()`（HTTP 灌入）共同填充。
+ */
+const indexBackByFront: Record<string, string> = {};
+/**
+ * ⭐⭐⭐ **2026-11-30 P0 —— 「指数后端码 ↔ 前端纯码」双向映射**（对外）。
+ *
+ * ## 为什么要这个
+ *
+ * - **后端 → 前端**：WS 推送里指数的 `s` 是后端码（`sh000001`）
+ *   ⇒ 需要知道它对应哪个前端指数卡（`SH`）。
+ * - **前端 → 后端**：`useLiveQuote('SH')` 要去 `indexPrices` 取价
+ *   ⇒ 需要知道 `SH` 的后端码。
+ *
+ * ⚠️ **优先用后端自带的权威映射**（`codeAdapter.ts` 的 `IDX_BACK2FRONT`），
+ *    运行时表只是**补充**（覆盖后端返回的裸码 `YM` / `000300`）。
+ */
+export function indexBackCode(frontCode: string): string | undefined {
+  return indexBackByFront[frontCode];
+}
+
 /**
  * ⭐⭐⭐ **2026-11-28 修复（P0）—— **指数价格保护**（防「串台」）。
  *
@@ -62,6 +118,146 @@ const indexProtectedCodes = new Set<string>();
  */
 export function protectIndexCode(code: string): void {
   if (code) indexProtectedCodes.add(code);
+}
+/**
+ * ⭐⭐⭐ **2026-11-30 P0 —— 登记「指数前端码 ↔ 后端码」**（方案 B）。
+ *
+ * ## 为什么需要
+ *
+ * `indexPrices` 用**后端码**做键（`sh000001`）⇒
+ * `useLiveQuote('SH')` 取价时需要知道 `SH` 的后端码。
+ *
+ * ⇒ 这里登记映射（`front` 是前端纯码，`back` 是后端码）。
+ *
+ * ⚠️ **只在「确实是指数」时登记** ⇒ 防止个股污染映射表。
+ *
+ * @param code 前端纯码（`SH`）
+ * @param back 后端码（`sh000001`）—— 省略则按权威映射表推
+ */
+export function registerIndexCode(code: string, back?: string): void {
+  if (!code) return;
+  const b = canonicalIndexBack(back ?? indexBackOf(code) ?? '');
+  if (!b) return;
+  indexBackByFront[code] = b;
+  /** 反向也记一份（后端码 → 前端码）⇒ 推送解析时用 */
+  indexFrontByBack[b] = code;
+}
+/** 指数后端码 → 前端纯码（运行时表） */
+const indexFrontByBack: Record<string, string> = {};
+/**
+ * ⭐⭐⭐ **2026-11-30 P0** —— 查「指数前端码 → 后端码」。
+ *
+ * 优先级：
+ * 1. 运行时登记表（`registerIndexCode` 写的，最准 —— 含后端返回的裸码）
+ * 2. `codeAdapter` 的权威映射表（`IDX_FRONT2BACK`）
+ * 3. `undefined`
+ */
+function indexBackOf(frontCode: string): string | undefined {
+  const known = indexBackByFront[frontCode];
+  /** ⭐ **规范化** ⇒ 保证与 WS 推送用的是**同一把键** */
+  if (known) return canonicalIndexBack(known);
+  /** 用权威映射表兜底（`codeAdapter` 不依赖本模块 ⇒ 无循环依赖） */
+  if (isIndexCode(frontCode)) {
+    const b = toBack(frontCode);
+    if (b) return canonicalIndexBack(b);
+  }
+  return undefined;
+}
+/** 指数后端码 → 前端纯码（对外，供推送解析用） */
+export function indexFrontCode(backCode: string): string | undefined {
+  return indexFrontByBack[backCode];
+}
+/**
+ * ⭐⭐⭐ **2026-11-30 P0（方案 B）** —— 写入「HTTP 指数快照」到 `indexPrices`。
+ *
+ * ## 为什么 HTTP 也要写
+ *
+ * WS 推送是**主路径**（秒级）⇒ 但**首次进入 App** 时推送还没来
+ * ⇒ 指数卡会短暂空白 ⇒ 需要 HTTP `/market/indices` 兜底。
+ *
+ * ⇒ HTTP 快照也写进**同一张 `indexPrices`**（后端码做键）
+ * ⇒ 读取路径**只有一条**（`indexPrices`）⇒ 不会有「两处值打架」。
+ *
+ * ## 推送优先
+ *
+ * 若最近 90 秒收到过推送（`isPushAuthoritative`）⇒ **不覆盖**
+ * ⇒ 避免「推送的新价 ↔ HTTP 的旧价」来回跳。
+ *
+ * @param front 前端纯码（`SH`）
+ * @param back  后端码（`sh000001`）—— 可选，缺省按权威映射推
+ * @param p     最新价
+ * @param prev  昨收（可选）
+ */
+export function setIndexQuote(
+  front: string,
+  back: string | undefined,
+  p: number,
+  prev?: number,
+): void {
+  if (!front || !Number.isFinite(p) || p <= 0) return;
+  /**
+   * ⭐⭐⭐ **2026-11-30 P0（方案 B）** —— **规范化后端码**。
+   *
+   * ⚠️ 老后端 HTTP 给的是**裸码**（`YM` / `000300`）
+   *    而 WS 推送给的是 `hf_YM` / `sh000300`
+   *    ⇒ 不规范化就会写进**两个不同的表项** ⇒ 推送来了也不生效。
+   */
+  const b = canonicalIndexBack(back ?? indexBackOf(front) ?? '');
+  if (!b) return;
+  registerIndexCode(front, b);
+  /** ⚠️ 推送优先 ⇒ 最近有推送时不覆盖 */
+  if (isPushAuthoritative(front)) return;
+  indexPrices[b] = p;
+  if (prev !== undefined && prev > 0) indexPrevs[b] = prev;
+  notifyCode(front);
+}
+/**
+ * ⭐⭐⭐ **2026-11-30 P0** —— 判断一个推送 code 是不是**指数**，并返回其前端码。
+ *
+ * ## 输入形态
+ *
+ * - **后端码**（`sh000001` / `rt_hkHSI` / `gb_$ixic`）⇒ 指数推送
+ * - **纯码**（`SH` / `SZ` / `HSI` / `YM`）⇒ 可能是指数，也可能是 ETF（`usSH` / `gb_sh`）
+ *
+ * ## 判定优先级
+ *
+ * 1. 运行时反查表 `indexFrontByBack`（`registerIndexCode` 登记的）—— 最准
+ * 2. `codeAdapter` 的权威映射 `IDX_BACK2FRONT` / `IDX_FRONT2BACK`
+ * 3. `isIndexCode(code)` —— 前端已知指数码全集
+ *
+ * ⚠️ **后端码优先** ⇒ `SH`（纯码，前端指数）**不会**被当成指数，
+ *    因为 ETF 推送用的是 `usSH` / `gb_sh`（带市场前缀）⇒ 两者不冲突。
+ */
+function resolveIndexFront(code: string): string | undefined {
+  /** ① 运行时反查（后端码 → 前端码） */
+  const mapped = indexFrontByBack[code];
+  if (mapped) return mapped;
+  /** ② 权威映射：后端码 → 前端码 */
+  const byBack = indexFrontOfBack(code);
+  if (byBack) {
+    const canon = canonicalIndexBack(code);
+    indexFrontByBack[canon] = byBack;
+    indexBackByFront[byBack] = canon;
+    return byBack;
+  }
+  /** ③ 纯码本身就是已知指数码 */
+  if (isIndexCode(code)) {
+    const back = indexBackOf(code);
+    if (back) {
+      indexFrontByBack[back] = code;
+      indexBackByFront[code] = back;
+    }
+    return code;
+  }
+  return undefined;
+}
+/**
+ * ⭐⭐⭐ **2026-11-30 P0** —— 用 `codeAdapter` 的权威映射查「后端码 → 前端码」。
+ *
+ * ⚠️ `codeAdapter` 不依赖本模块 ⇒ 无循环依赖问题。
+ */
+function indexFrontOfBack(backCode: string): string | undefined {
+  return indexFrontOf(backCode);
 }
 /**
  * 某代码是否被标记为指数（且**当前行情不是指数**）。
@@ -104,6 +300,84 @@ const listeners = new Set<() => void>();
 /** 全局版本号（递增触发重渲染） */
 let version = 0;
 
+/**
+ * ⭐⭐⭐ **2026-11-30 P0** —— **按 code 的细粒度订阅**。
+ *
+ * ## 为什么需要
+ *
+ * 原来 `useLiveQuote(code)` 订阅的是**全局版本号** `version`
+ * ⇒ **任何一只**股票的价变 ⇒ `version++`
+ * ⇒ **全站所有** `useLiveQuote` / `useLivePriceMap` 订阅者**全部重渲染**。
+ *
+ * ⚠️ 5 个一级 Tab **常驻挂载**（不卸载）⇒ 几百个组件同时重渲染
+ * ⇒ 而这些组件里**绝大部分与变价的那只票无关** ⇒ **纯浪费**。
+ *
+ * ## 现在的做法
+ *
+ * 每个 code 有**自己的版本号 + 自己的订阅者集合**
+ * ⇒ `useLiveQuote('600519')` **只**在 `600519` 变价时重渲染。
+ *
+ * ⚠️ **全局 `version` 保留** —— `useQuotesVersion()` 仍用它
+ *    （`applyRemoteQuotes()` 会**原地改写** `QUOTES` 静态表，
+ *    那些页面需要全局重渲染）。
+ */
+const codeListeners = new Map<string, Set<() => void>>();
+const codeVersions = new Map<string, number>();
+
+/**
+ * 某个 code 的版本号（`useSyncExternalStore` 的 `getSnapshot`）。
+ *
+ * ⚠️ **必须返回稳定值** —— 每次返回新对象/新数字都会导致**无限重渲染**。
+ */
+function getCodeVersion(code: string): number {
+  return codeVersions.get(code) ?? 0;
+}
+
+/**
+ * 订阅某个 code 的变价通知。
+ *
+ * ⚠️ **必须返回稳定的函数** —— `useSyncExternalStore` 每次渲染都会比较
+ *    `subscribe` 的返回值 ⇒ 每次新建函数会导致**无限重渲染**。
+ */
+function subscribeCode(code: string, cb: () => void): () => void {
+  let set = codeListeners.get(code);
+  if (!set) {
+    set = new Set();
+    codeListeners.set(code, set);
+  }
+  set.add(cb);
+  return () => {
+    set!.delete(cb);
+    if (!set!.size) codeListeners.delete(code);
+  };
+}
+
+/**
+ * 通知「某个 code 变价了」⇒ **只**通知订阅了它的组件。
+ */
+function notifyCode(code: string): void {
+  codeVersions.set(code, (codeVersions.get(code) ?? 0) + 1);
+  const set = codeListeners.get(code);
+  if (!set?.size) return;
+  set.forEach((l) => {
+    try {
+      l();
+    } catch {
+      /* 忽略单个订阅者异常 */
+    }
+  });
+}
+
+/**
+ * ⭐⭐⭐ **2026-11-30 P0** —— 通知「这批 code 的行情变了」（对外）。
+ *
+ * 供 `src/api/remoteCache.ts` 在**重建 `Quote` 对象**后调用
+ * （字段变了 ≠ 价格变了 ⇒ 那些订阅了这个 code 的组件也要刷新）。
+ */
+export function notifyQuoteCodes(codes: string[]): void {
+  for (const c of codes) notifyCode(c);
+}
+
 let timer: ReturnType<typeof setInterval> | null = null;
 
 /** 是否开启实时刷新（对应原型 `REFRESH` 偏好开关） */
@@ -131,10 +405,23 @@ let refreshEnabled = true;
  *    后端 HTTP 快照有 ~30 秒缓存 ⇒「请求时刻 ≠ 数据时刻」
  *    ⇒ 无法用时间戳比较判断新旧 ⇒ 改用「**推送优先窗口**」
  *    （见 `useLiveQuotes.ts` 的 `isPushAuthoritative`）。
+ *
+ * ⭐⭐⭐ **2026-11-30 P0** —— 新增 `codes` 参数（**按需拉取**）。
+ *
+ * ## 为什么
+ *
+ * 原来签名只有 `mkt` ⇒ 每轮都拉**整个市场**（实测 gzip 后 **138 KB**，
+ * 总耗时 **18.5 秒**）⇒ 5 秒发一次、每次 18 秒 ⇒ **请求无限堆积**
+ * ⇒ 国际链路被打满 ⇒ **RN 的 JS 线程一边 parse 推送一边等 HTTP**
+ * ⇒ 打开 App 10 秒后必然卡死。
+ *
+ * ⇒ 现在：轮询**只拉「已登记实时价需求的那些标的」**（几十只）
+ *    ⇒ 响应 **< 1 KB** ⇒ 毫秒级返回。
  */
-type RemoteFetcher = (mkt: 'CN' | 'HK' | 'US') => Promise<
-  { code: string; p: number }[]
->;
+type RemoteFetcher = (
+  mkt: 'CN' | 'HK' | 'US',
+  codes?: string[],
+) => Promise<{ code: string; p: number }[]>;
 
 let remoteFetcher: RemoteFetcher | null = null;
 /**
@@ -253,6 +540,21 @@ export const REMOTE_POLL_MS = 5000;
 let polling = false;
 
 /**
+ * ⚠️⚠️ **2026-11-30 P0** —— 「全市场只拉一次」标记。
+ *
+ * ## 为什么
+ *
+ * 轮询改成「按需拉取」后，若某个市场**暂时没有可见标的**
+ * （例如用户停在美股 Tab，但美股列表还没 mount）
+ * ⇒ `wanted` 为空 ⇒ 若不处理就会**每 5 秒拉一次全量**（138 KB）
+ * ⇒ 又回到「请求堆积 → 卡死」的老路。
+ *
+ * ⇒ 用这个标记保证：**全量最多拉一次**，
+ *    之后要么按需拉，要么**跳过本轮**。
+ */
+let fullMarketFetched = false;
+
+/**
  * 立即拉一次真实行情（**三个市场并发**）。
  *
  * ⚠️ 拉到后会把 `awaitingRemote` 置 `true` ⇒
@@ -265,15 +567,46 @@ export async function refreshRemoteQuotes(): Promise<void> {
   polling = true;
   try {
     /**
-     * ⭐⭐⭐ **2026-11-29 P0** —— **只拉「当前聚焦市场」**。
+     * ⭐⭐⭐ **2026-11-30 P0** —— **只拉「已登记实时价需求的标的」**。
      *
-     * 原来拉三个市场（CN + HK + US）⇒ 每轮 **7.3 MB**。
-     * 现在只拉 `focusMarket` ⇒ 每轮 **1/3 的流量**（约 2.4MB，`light=1` 后更少）。
+     * ## 症状
+     * 每 5 秒拉**整个市场**（实测 gzip 后 **138 KB**，总耗时 **18.5 秒**）
+     * ⇒ 5 秒发一次、每次 18 秒 ⇒ **请求无限堆积** ⇒ 国际链路被打满
+     * ⇒ RN 的 JS 线程一边 parse 推送一边等 HTTP ⇒ **打开 App 10 秒后卡死**。
      *
-     * ⚠️ 切市场时页面会调 `setFocusMarket()` ⇒ 下一轮就切过去了。
+     * ## 修法
+     * 轮询**只拉「屏幕上真在显示实时价」的那些标的**——
+     * 也就是 `liveDemand.ts` 里**已登记需求**的那些 code。
+     *
+     * ⇒ 响应从 **138 KB → < 1 KB** ⇒ 毫秒级返回。
+     *
+     * ⚠️ **兜底策略**（很重要）：
+     *    - **一个需求都没有**（首屏刚起，组件还没 mount）
+     *      ⇒ 退回「拉当前聚焦市场的全量」，但**只拉一次**
+     *        （用 `fullMarketFetched` 标记，避免每 5 秒拉 138 KB）；
+     *    - 之后组件 mount 上来 ⇒ 立刻切回「按需拉取」。
      */
     const mkts: ('CN' | 'HK' | 'US')[] = [focusMarket];
-    const lists = await Promise.all(mkts.map((m) => remoteFetcher!(m)));
+    /**
+     * ⭐⭐⭐ **按需拉取的 code 集合** —— 来自 `liveDemand.ts` 的需求登记。
+     */
+    const wanted = demandedCodesForMarket(focusMarket);
+    /**
+     * ⚠️ **全量只拉一次** —— 避免「首屏还没 mount」时每 5 秒拉 138 KB。
+     */
+    let codes: string[] | undefined;
+    if (wanted.length) {
+      codes = wanted;
+      fullMarketFetched = true;
+    } else if (!fullMarketFetched) {
+      codes = undefined;
+      fullMarketFetched = true;
+    } else {
+      /** 没有需求 + 已经拉过一次全量 ⇒ **本轮跳过**（不发请求） */
+      polling = false;
+      return;
+    }
+    const lists = await Promise.all(mkts.map((m) => remoteFetcher!(m, codes)));
     let changed = false;
     for (const list of lists) {
       if (!list?.length) continue;
@@ -308,6 +641,13 @@ export async function refreshRemoteQuotes(): Promise<void> {
         if (isIndexSlot(q.code)) continue;
         if (prices[q.code] === q.p) continue;
         prices[q.code] = q.p;
+        /**
+         * ⭐⭐⭐ **2026-11-30 P0** —— **按 code 通知**。
+         *
+         * ⚠️ `useLiveQuote` 现在**只**订阅 per-code 版本号
+         *    ⇒ 这里必须通知到具体 code ⇒ 否则页面上的价格**不会更新**。
+         */
+        notifyCode(q.code);
         changed = true;
       }
     }
@@ -328,6 +668,42 @@ export function startRemotePolling(): void {
   remoteTimer = setInterval(() => {
     void refreshRemoteQuotes();
   }, REMOTE_POLL_MS);
+}
+
+/**
+ * ⭐⭐⭐ **2026-11-30 P0** —— 取「**当前聚焦市场**里已登记实时价需求的 code」。
+ *
+ * ## 为什么
+ *
+ * 轮询要改成「**只拉可见标的**」⇒ 需要知道「哪些 code 正被显示」。
+ * ⇒ 数据源就是 `liveDemand.ts` 的**需求登记表**（`useLiveQuote` 自动登记）。
+ *
+ * ## 怎么判断市场
+ *
+ * 优先用**静态行情表**里的 `mkt`（`findQuote(code)?.mkt`）⇒ 最准。
+ * 拿不到时按**代码格式**兜底推断（`6/9` 开头 → CN，`4~5` 位数字 → HK，
+ * 其余字母 → US）。
+ *
+ * ⚠️ **指数不登记需求**（`useLiveQuote` 里就跳过了 `raw?.idx`）
+ *    ⇒ 指数**不会**出现在这里 ⇒ 指数由 `/market/indices` 单独负责。
+ */
+function demandedCodesForMarket(mkt: 'CN' | 'HK' | 'US'): string[] {
+  const all = demandedCodes();
+  if (!all.length) return [];
+  const out: string[] = [];
+  for (const code of all) {
+    if (codeMarket(code) === mkt) out.push(code);
+  }
+  return out;
+}
+
+/** 推断单个 code 所属市场（静态表优先，代码格式兜底） */
+function codeMarket(code: string): 'CN' | 'HK' | 'US' {
+  const q = findQuote(code);
+  if (q?.mkt) return q.mkt;
+  if (/^\d{6}$/.test(code)) return 'CN';
+  if (/^\d{4,5}$/.test(code)) return 'HK';
+  return 'US';
 }
 
 /** 停止远程轮询 */
@@ -358,6 +734,25 @@ export function markRemotePricesReady(): void {
 function emit() {
   version += 1;
   listeners.forEach((l) => l());
+}
+
+/**
+ * ⭐⭐⭐ **2026-11-30 P0** —— 「批量写入后**按 code 分发**通知」。
+ *
+ * ## 为什么
+ *
+ * `emit()` 会通知**全站**所有订阅者（几百个组件）
+ * ⇒ 而这次只有**几十个** code 变了 ⇒ **绝大部分重渲染是浪费**。
+ *
+ * ⇒ 现在：批量写入时**逐个 code 通知**（只重渲染订阅了那些 code 的组件）
+ *    ⇒ **不动全局 `version`** ⇒ `useQuotesVersion()` 的订阅者不会因
+ *      「纯价格变化」而全站重渲染。
+ *
+ * ⚠️ **全局 `emit()` 仍然保留**给「静态表结构变了」的场合
+ *    （`applyRemoteQuotes()` 重建 `Quote` 对象 ⇒ 字段变了 ⇒ 需要全局刷新）。
+ */
+function emitForCodes(codes: string[]): void {
+  for (const c of codes) notifyCode(c);
 }
 
 function subscribe(cb: () => void) {
@@ -405,6 +800,10 @@ export function setLivePrice(code: string, p: number): void {
    */
   const q = QUOTES[code];
   if (q) q.p = p;
+  /**
+   * ⭐⭐⭐ **2026-11-30 P0** —— **按 code 通知**（不再全站重渲染）。
+   */
+  notifyCode(code);
   emit();
 }
 
@@ -412,7 +811,7 @@ export function setLivePrice(code: string, p: number): void {
  * 批量写入实时价格。
  */
 export function setLivePrices(map: Record<string, number>): void {
-  let changed = false;
+  const changed: string[] = [];
   for (const [code, p] of Object.entries(map)) {
     if (!code || !Number.isFinite(p)) continue;
     /** ⚠️ **2026-11-28（P0）—— 指数位不接受个股/ETF 的价格**（防「串台」） */
@@ -424,9 +823,18 @@ export function setLivePrices(map: Record<string, number>): void {
      */
     const q = QUOTES[code];
     if (q) q.p = p;
-    changed = true;
+    changed.push(code);
   }
-  if (changed) emit();
+  /**
+   * ⭐⭐⭐ **2026-11-30 P0** —— **按 code 通知**（不再全站重渲染）。
+   *
+   * ⚠️ 仍然调 `emit()` —— 因为 `QUOTES[code].p` 是**原地改写**
+   *    ⇒ 那些读静态表的页面（`MyFundsScreen` / `OpenScreen`）需要刷新。
+   */
+  if (changed.length) {
+    emitForCodes(changed);
+    emit();
+  }
 }
 
 /**
@@ -526,8 +934,10 @@ const PUSH_MAX_AGE_MS = 30_000;
  *    ⚠️ **不**改 `QUOTES[code].change` —— 那是后端 `%` 口径，
  *       `calcChange` 会优先用可信的 `prev`，不会走到 `change` 分支。
  */
-export function setLiveQuotes(map: Record<string, { p: number; prev?: number; t?: number }>): void {
-  let changed = false;
+export function setLiveQuotes(
+  map: Record<string, { p: number; prev?: number; t?: number; backCode?: string }>,
+): void {
+  const changed: string[] = [];
   const now = Date.now();
   for (const [code, v] of Object.entries(map)) {
     if (!code || !Number.isFinite(v.p)) continue;
@@ -539,6 +949,46 @@ export function setLiveQuotes(map: Record<string, { p: number; prev?: number; t?
     if (v.t !== undefined) {
       const ageMs = now - v.t * 1000;
       if (ageMs > PUSH_MAX_AGE_MS) continue;
+    }
+    /**
+     * ⭐⭐⭐ **2026-11-30 P0** —— **指数走独立表 `indexPrices`**（方案 B）。
+     *
+     * ## 分流判断
+     *
+     * ⭐ **优先用 `v.backCode`**（解析阶段保留的后端码 `sh000001` / `rt_hkHSI`）
+     *    ⇒ 直接做 `indexPrices` 的键 ⇒ **不需要任何反查**。
+     *
+     * ⚠️ **个股位**（`SH` 纯码 / `600519` / `usSH` …）仍走 `prices`。
+     *
+     * ⭐ **这里绝不能把指数写进 `prices`** ⇒ 那正是 ETF/指数串台的根源
+     *    （`prices['SH']` 被 ETF 覆盖 ⇒ 上证指数卡显示 ETF 的价）。
+     */
+    const idxBack = v.backCode ? canonicalIndexBack(v.backCode) : undefined;
+    const idxFront = idxBack ? resolveIndexFront(idxBack) : undefined;
+    if (idxBack && idxFront) {
+      /**
+       * ⭐ **先记推送到达时刻** ⇒ HTTP 快照（`/market/indices`）
+       *    在 90 秒内**不覆盖**推送价 ⇒ 避免「推送 ↔ 快照」来回跳。
+       */
+      pushAt[idxFront] = now;
+      registerIndexCode(idxFront, idxBack);
+      if (v.prev !== undefined) {
+        pushPrev[idxFront] = v.prev;
+        indexPrevs[idxBack] = v.prev;
+      }
+      if (indexPrices[idxBack] === v.p) continue;
+      indexPrices[idxBack] = v.p;
+      /**
+       * 同步静态行情表 ⇒ 指数卡的 `name` / `prev` / `d` 等元信息齐全，
+       * 且 `useLiveQuote` 读 `QUOTES[front].p` 时也是新价。
+       */
+      const iq = QUOTES[idxFront];
+      if (iq) {
+        iq.p = v.p;
+        if (v.prev !== undefined) iq.prev = v.prev;
+      }
+      changed.push(idxFront);
+      continue;
     }
     /**
      * ⭐⭐⭐ **2026-11-28（P0）—— 指数位不接受个股/ETF 的推送**（防「串台」）。
@@ -569,9 +1019,26 @@ export function setLiveQuotes(map: Record<string, { p: number; prev?: number; t?
       q.p = v.p;
       if (v.prev !== undefined) q.prev = v.prev;
     }
-    changed = true;
+    changed.push(code);
   }
-  if (changed) emit();
+  /**
+   * ⭐⭐⭐ **2026-11-30 P0** —— **按 code 通知**。
+   *
+   * ## 为什么
+   *
+   * 推送是**最热路径**（开盘时每 200ms 一帧，几十个 code）
+   * ⇒ 原来每帧调一次 `emit()` ⇒ **全站几百个组件重渲染**
+   * ⇒ 而真正受影响的只有「屏幕上显示那几十个 code」的组件。
+   *
+   * ⇒ 现在：**逐 code 通知** ⇒ 只重渲染相关组件。
+   *
+   * ⚠️ 仍然调 `emit()` —— 因为 `QUOTES[code].p` / `.prev` 是**原地改写**
+   *    ⇒ 读静态表的页面（`MyFundsScreen` / `OpenScreen`）需要刷新。
+   */
+  if (changed.length) {
+    emitForCodes(changed);
+    emit();
+  }
 }
 
 /**
@@ -610,9 +1077,29 @@ export function isLiveRefresh(): boolean {
 
 /** 清空实时价格内存缓存（设置页「清除缓存」） */
 export function resetLivePrices(): void {
-  Object.keys(prices).forEach((k) => {
+  const codes = Object.keys(prices);
+  for (const k of codes) {
     delete prices[k];
-  });
+  }
+  /**
+   * ⭐⭐⭐ **2026-11-30 P0（方案 B）** —— 也要清 **`indexPrices`**（指数独立表）。
+   *
+   * ⚠️ 指数价现在存在**另一张表**里 ⇒ 只清 `prices` 的话
+   *    ⇒ 指数卡会一直显示「清除缓存前」的旧价。
+   */
+  const idxFronts: string[] = [];
+  for (const [back, front] of Object.entries(indexFrontByBack)) {
+    delete indexPrices[back];
+    delete indexPrevs[back];
+    idxFronts.push(front);
+  }
+  /**
+   * ⭐⭐⭐ **2026-11-30** —— 也要**按 code 通知**
+   * ⇒ 否则订阅了这些 code 的组件（只订阅 per-code，不订阅全局版本号）
+   *    不会重渲染 ⇒ 页面上还是旧价。
+   */
+  if (codes.length) emitForCodes(codes);
+  if (idxFronts.length) emitForCodes(idxFronts);
   emit();
 }
 
@@ -677,7 +1164,36 @@ export interface LiveQuote {
 
 /** 订阅单个标的的实时行情 */
 export function useLiveQuote(code: string): LiveQuote {
-  useSyncExternalStore(subscribe, getVersion, getVersion);
+  /**
+   * ⭐⭐⭐ **2026-11-30 P0** —— **按 code 细粒度订阅**。
+   *
+   * ## 为什么
+   *
+   * 原来订阅**全局版本号** ⇒ 任何一只票变价 ⇒ **全站几百个组件重渲染**
+   * （5 个一级 Tab 常驻挂载）⇒ **纯浪费** ⇒ 掉帧。
+   *
+   * ## 现在
+   *
+   * 只在**这个 code** 变价时重渲染 ⇒ 开盘时推送一帧几十个 code
+   * ⇒ 只有屏幕上那几十个组件刷新。
+   *
+   * ⚠️ **只订阅「按 code」那一路** —— **不**订阅全局版本号。
+   *
+   * ## 为什么去掉全局订阅
+   *
+   * 全局 `emit()` 在**推送路径**上每帧都会调（开盘时每 200ms 一次）
+   * ⇒ 若 `useLiveQuote` 订阅全局版本号 ⇒ **每帧全站几百个组件重渲染**
+   * ⇒ 这正是「打开 App 后整体卡死」的另一半原因。
+   *
+   * ⇒ 现在只靠「按 code 通知」触发重渲染。
+   * ⇒ 「静态表对象被重建」的情况由 `applyRemoteQuotes()`
+   *    显式调 `notifyQuoteCodes()` 覆盖（见 `remoteCache.ts`）。
+   */
+  useSyncExternalStore(
+    useCallback((cb: () => void) => subscribeCode(code, cb), [code]),
+    useCallback(() => getCodeVersion(code), [code]),
+    useCallback(() => getCodeVersion(code), [code]),
+  );
   /**
    * ⭐⭐⭐ **2026-11-30** —— **按需推送：自动登记该标的的实时价需求**。
    *
@@ -695,13 +1211,12 @@ export function useLiveQuote(code: string): LiveQuote {
    * ⇒ 全站只有 `useLiveQuote` / `usePriceTick` 取实时价
    * ⇒ 在这里登记 ⇒ **一处改动，全站生效，且不会漏**。
    *
-   * ⚠️ **指数不登记** —— 指数行情由 `/market/indices` 提供（HTTP），不走推送。
+   * ⚠️ **指数现在也登记**（2026-11-30 P0，方案 B）
+   *    ⇒ 指数走 WS 推送（秒级），不再依赖 `/market/indices` 的 5 秒轮询。
+   *    ⇒ `demandLive(code)` 会把 `toBack(code)`（`sh000001`）发给后端。
    */
   useEffect(() => {
     if (!code) return;
-    const raw0 = findQuote(code);
-    /** 指数位不订阅推送（`/market/indices` 已覆盖）⇒ 省流量 */
-    if (raw0?.idx) return;
     return demandLive(code);
   }, [code]);
   /**
@@ -710,17 +1225,33 @@ export function useLiveQuote(code: string): LiveQuote {
    */
   const raw = findQuote(code);
   /**
-   * ⭐⭐⭐ **2026-11-28（P0）—— 指数**一律读静态表**，不读实时价格表。
+   * ⭐⭐⭐ **2026-11-30 P0（方案 B）—— 指数读 `indexPrices`（独立表）**。
    *
-   * ⚠️ `prices`（实时价格表）是 **代码维度**的，而 A 股指数 `SH` 与
-   *    美股 ETF `SH`（做空标普500）**代码相同** ⇒ 一旦 ETF 的价格
-   *    进了 `prices['SH']`，指数卡就会显示 ETF 的点位。
+   * ## 读取优先级（指数）
    *
-   * ⇒ 指数位（`raw?.idx`）⇒ 只用 `QUOTES` 里的值
-   *    （指数行情由 `/market/indices` 单独灌入，权威且不与个股冲突）。
+   * 1. `indexPrices[后端码]` ⇒ **WS 推送**（秒级，最新）
+   * 2. `QUOTES[code].p` ⇒ **HTTP `/market/indices`** 灌入（5 秒级，兜底）
+   * 3. `0`
+   *
+   * ## 为什么不用 `prices`
+   *
+   * `prices` 是**代码维度**的 ⇒ 美股 ETF `SH`（做空标普500）与
+   * A 股指数 `SH`（上证）**键相同** ⇒ ETF 的价会污染指数卡。
+   * ⇒ 指数价放 `indexPrices`（**后端码**做键）⇒ **物理隔离，不可能串台**。
    */
-  const p = raw?.idx ? (raw.p ?? 0) : (prices[code] ?? raw?.p ?? 0);
-  const prev = raw?.prev ?? p;
+  const isIdx = !!raw?.idx || isIndexCode(code);
+  const idxBack = isIdx ? indexBackOf(code) : undefined;
+  const pushedIdx = idxBack !== undefined ? indexPrices[idxBack] : undefined;
+  const p = isIdx
+    ? (pushedIdx ?? raw?.p ?? 0)
+    : (prices[code] ?? raw?.p ?? 0);
+  /**
+   * ⚠️ 指数的昨收：优先用**推送的 `pre_close`**（准确）
+   *    ⇒ 涨跌幅能自算（`calcChange` 走「昨收可信」分支）。
+   */
+  const prev = isIdx
+    ? (idxBack !== undefined ? (indexPrevs[idxBack] ?? raw?.prev ?? p) : (raw?.prev ?? p))
+    : (raw?.prev ?? p);
   /**
    * ⚠️ **2026-11-13** —— 涨跌幅用 `calcChange()`（**优先后端 `change` 涨跌额**）。
    *   （后端 `prev` 对 CN/HK 是错的，自算会让涨跌幅恒为 0 ⇒ 显示灰色）
@@ -755,7 +1286,38 @@ export function usePriceTick(code: string): number {
 
 /** 批量订阅：返回 code → 最新价 的映射 */
 export function useLivePriceMap(codes: string[]): Record<string, number> {
-  const v = useSyncExternalStore(subscribe, getVersion, getVersion);
+  /**
+   * ⭐⭐⭐ **2026-11-30 P0** —— **按 code 细粒度订阅**（不再订阅全局版本号）。
+   *
+   * ## 为什么
+   *
+   * 跑马灯一次展示十几个 code ⇒ 订阅全局版本号 ⇒
+   * **任何一只票变价** ⇒ 全站几百个组件重渲染（跑马灯只是其中之一）。
+   *
+   * ⇒ 现在：只订阅**这批 code 自己**的版本号。
+   *
+   * ⚠️ **版本号怎么算** —— 把这批 code 的版本号**加起来**
+   *    （任一只变了 ⇒ 和变了 ⇒ 重新渲染）。
+   *    ⇒ 用 `useMemo` 保证 `getSnapshot` 返回**稳定值**（否则无限重渲染）。
+   */
+  const codesKey = codes.join(',');
+  const subscribeAll = useCallback(
+    (cb: () => void) => {
+      const offs = codes.map((c) => subscribeCode(c, cb));
+      return () => {
+        for (const off of offs) off();
+      };
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [codesKey],
+  );
+  const getAllVersion = useCallback(() => {
+    let sum = 0;
+    for (const c of codes) sum += getCodeVersion(c);
+    return sum;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [codesKey]);
+  const v = useSyncExternalStore(subscribeAll, getAllVersion, getAllVersion);
   /**
    * ⭐⭐⭐ **2026-11-30** —— **按需推送：批量登记**（跑马灯 / 榜单等）。
    *
@@ -766,8 +1328,11 @@ export function useLivePriceMap(codes: string[]): Record<string, number> {
     const releases: (() => void)[] = [];
     for (const c of codes) {
       if (!c) continue;
-      /** 指数不订阅推送（`/market/indices` 已覆盖） */
-      if (QUOTES[c]?.idx) continue;
+      /**
+       * ⭐⭐⭐ **2026-11-30 P0（方案 B）** —— 指数**也登记**推送订阅。
+       *
+       * 指数走 WS（秒级）⇒ 需要登记需求 ⇒ 服务端才会推 `sh000001`。
+       */
       releases.push(demandLive(c));
     }
     return () => {
@@ -777,9 +1342,19 @@ export function useLivePriceMap(codes: string[]): Record<string, number> {
   return useCallback(() => {
     const map: Record<string, number> = {};
     codes.forEach((c) => {
-      /** ⚠️ **2026-11-28（P0）—— 指数只读静态表**（防 ETF 同码串台） */
       const q = QUOTES[c];
-      map[c] = q?.idx ? (q.p ?? 0) : (prices[c] ?? q?.p ?? 0);
+      /**
+       * ⭐⭐⭐ **2026-11-30 P0（方案 B）** —— 指数读 **`indexPrices`**（独立表）。
+       *
+       * ⚠️ 绝不读 `prices[c]` ⇒ 那张表是**代码维度**的
+       *    ⇒ ETF `SH` 会污染上证指数卡。
+       */
+      if (q?.idx || isIndexCode(c)) {
+        const back = indexBackOf(c);
+        map[c] = (back !== undefined ? indexPrices[back] : undefined) ?? q?.p ?? 0;
+        return;
+      }
+      map[c] = prices[c] ?? q?.p ?? 0;
     });
     return map;
     // eslint-disable-next-line react-hooks/exhaustive-deps

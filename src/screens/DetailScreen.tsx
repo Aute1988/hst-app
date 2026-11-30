@@ -955,10 +955,35 @@ export function DetailScreen() {
                 <ScalePressable
                   key={`${c.code}-${i}`}
                   onPress={() => {
-                    // 原型：`on: i.k ? pop();setTimeout(()=>openDetail(i.k),320) : toast('${i.name} · 详情暂未开放')`
-                    const openable = !!findQuote(c.code);
-                    if (openable) navigation.push('Detail', { code: c.code });
-                    else showToast(`${c.name} · 详情暂未开放`);
+                    /**
+                     * ⭐⭐⭐ **2026-11-30 P0 修复 —— 去掉「详情暂未开放」拦截**。
+                     *
+                     * ## 症状（用户反馈）
+                     *
+                     * > 「美股点击成分股详情会显示暂未开放」
+                     *
+                     * ## 根因
+                     *
+                     * 旧逻辑：`if (!!findQuote(c.code)) 打开详情; else 弹「暂未开放」`。
+                     *
+                     * ⚠️ **`findQuote()` 只查本地行情表 `QUOTES`**，
+                     *    而美股全市场快照**只返回前 200 只**
+                     *    ⇒ 指数成分股（`MRNA` / `AAPL` 之外的）**根本不在表里**
+                     *    ⇒ 必然命中 `else` ⇒ 永远「暂未开放」。
+                     *
+                     * ## 为什么这个拦截本来就是错的
+                     *
+                     * 详情页**自己会补拉行情**（见上面的
+                     * `api.market.fetchQuotes(undefined, [code])` effect）
+                     * ⇒ 打开详情页时行情就会到位
+                     * ⇒ **不需要**在跳转前就判断「行情表里有没有」。
+                     *
+                     * ## 现在的做法
+                     *
+                     * **直接打开详情页** ⇒ 详情页自己拉行情（拉不到就显示 `--`，
+                     * 这是诚实的空状态，比「暂未开放」有用得多）。
+                     */
+                    navigation.push('Detail', { code: c.code });
                   }}
                   scale={0.985}
                   duration={120}

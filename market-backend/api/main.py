@@ -455,6 +455,14 @@ async def quotes(
             "只在不带 codes 时有效；配合 total 返回总条数"
         ),
     ),
+    enrich: int = Query(
+        1,
+        description=(
+            "1 = 补齐腾讯字段（市值/换手率/主动买卖/均价/市盈率）；"
+            "0 = **跳过腾讯爬取**（纯读 Redis，< 100ms）—— "
+            "⚠️ 轮询/列表类请求请传 0，否则会阻塞整个事件循环"
+        ),
+    ),
 ):
     """
     Realtime quote snapshot.
@@ -499,11 +507,47 @@ async def quotes(
         want = [c.strip() for c in codes.split(",") if c.strip()]
         items = await writer.mget_quotes(want)
         # ⚠️ **腾讯增强** —— 按需爬取 + 落库（TTL 5 分钟 ⇒ 第二次直接命中）
-        try:
-            tx_map = await tx_enrich.enrich_quotes([i.get("code", "") for i in items])
-            items = [tx_enrich.apply_enrichment(i, tx_map.get(i.get("code", ""))) for i in items]
-        except Exception as e:  # noqa: BLE001
-            logger.warning("tx enrich failed: %s", e)
+        #
+        # ⚠️⚠️⚠️ **2026-11-30 P0 —— `enrich=0` 跳过爬取**（修「服务器被压满」）
+        #
+        # ## 症状
+        # 实测（国内 → data.vbkr.app）：`GET /health` 这种**纯内存接口**
+        # 都要 **33.9 秒** ⇒ **整个 uvicorn 事件循环被阻塞**。
+        #
+        # ## 根因
+        # `tx_enrich.enrich_quotes()` → `tx.fetch_quotes()` 走**同步 urllib**
+        # 爬腾讯（每标的 120ms 间隔）⇒ **阻塞事件循环**
+        # ⇒ 只要有一个请求带 `codes=` 触发增强，**所有接口全部排队**
+        # ⇒ 前端轮询（5 秒一次）又持续触发 ⇒ 恶性循环。
+        #
+        # ## 修法
+        # `enrich=0` ⇒ **只读 Redis 缓存**（`< 100ms`），不触发爬取。
+        # ⇒ 前端「轮询 / 列表 / 快照」一律传 `enrich=0`；
+        #    只有「详情页首次打开」才需要增强字段。
+        if enrich:
+            try:
+                tx_map = await tx_enrich.enrich_quotes([i.get("code", "") for i in items])
+                items = [tx_enrich.apply_enrichment(i, tx_map.get(i.get("code", ""))) for i in items]
+            except Exception as e:  # noqa: BLE001
+                logger.warning("tx enrich failed: %s", e)
+        else:
+            # ⚠️ `enrich=0` ⇒ 仍然把 Redis 里**已缓存**的腾讯字段补上（只读，不爬）
+            try:
+                cached = {}
+                for i in items:
+                    c = i.get("code", "")
+                    if not c:
+                        continue
+                    hit = await tx_enrich.cached_tx(c)
+                    if hit:
+                        cached[c] = hit
+                if cached:
+                    items = [
+                        tx_enrich.apply_enrichment(i, cached.get(i.get("code", "")))
+                        for i in items
+                    ]
+            except Exception as e:  # noqa: BLE001
+                logger.warning("tx cached enrich failed: %s", e)
     else:
         # ⚠️⚠️ **2026-11-29 P0 性能** —— **快路径：读「每市场一个 Hash」的全市场缓存**。
         #
@@ -654,13 +698,28 @@ async def market_price(
 
     # ⚠️ **腾讯增强** —— 市值 / 换手率 / 主动买卖（按需爬取，TTL 5 分钟）
     #    与 `/market/quotes?codes=` 保持一致。
+    #
+    # ⚠️⚠️ **2026-11-30 P0** —— 本接口也**只读缓存，不爬取**。
+    #
+    # `/market/price` 是「批量现价」接口 ⇒ **前端会高频调用**（轮询 / 快照）
+    # ⇒ 若在这里触发腾讯爬取 ⇒ **阻塞整个事件循环**（实测 `/health` 33.9 秒）
+    # ⇒ 改为**只读 Redis 已缓存的字段**（爬取交给 `/market/quotes?codes=` 详情页路径）。
     try:
-        tx_map = await tx_enrich.enrich_quotes([i.get("code", "") for i in items])
-        items = [
-            tx_enrich.apply_enrichment(i, tx_map.get(i.get("code", ""))) for i in items
-        ]
+        cached = {}
+        for i in items:
+            c = i.get("code", "")
+            if not c:
+                continue
+            hit = await tx_enrich.cached_tx(c)
+            if hit:
+                cached[c] = hit
+        if cached:
+            items = [
+                tx_enrich.apply_enrichment(i, cached.get(i.get("code", "")))
+                for i in items
+            ]
     except Exception as e:  # noqa: BLE001
-        logger.warning("tx enrich failed: %s", e)
+        logger.warning("tx cached enrich failed: %s", e)
 
     # 后端代码 -> 行情条目
     by_code = {i.get("code", ""): i for i in items}
@@ -888,6 +947,29 @@ async def earnings_calendar(
 # GET /market/indices/{code}/constituents  —— 指数成分股（自建，2026-11-28）
 # --------------------------------------------------------------------------
 
+# ⚠️⚠️ **2026-11-30 P0** —— 成分股**缓存**（内存 + Redis）。
+#
+# ## 为什么
+#
+# 1) **列表本身几乎不变**（成分股一月才调整一次）⇒ 缓存名单完全合理；
+# 2) 旧实现**每次请求都去爬东财** ⇒ 爬不动就 13.6s ⇒ 前端 15s 超时边缘
+#    ⇒ 「上证指数成分股」整块空白（用户反馈）；
+# 3) 缓存后：第一次爬（~2~5s），之后**直接命中 Redis** ⇒ **< 100ms**。
+#
+# ## 缓存分层
+#
+# - **Redis**（`md:cons:{front_code}`，TTL 6 小时）⇒ 跨进程/重启都有效；
+# - **内存**（进程内 dict）⇒ 不重复反序列化。
+#
+# ⚠️ **名单缓存，价格实时** —— 名单缓存住，但 `p` / `c` / `w` 每次都
+#    用**当前 Redis 快照**重算 ⇒ 价格不陈旧。
+# ⚠️ **名单缺失时才回落老后端** ⇒ 回落结果**也缓存**（TTL 短一点）。
+_CONST_CACHE_TTL = 6 * 3600
+_CONST_LEGACY_TTL = 1800
+# 内存缓存：`{front_code: (rows, expires_at_ms)}`
+_const_mem_cache: dict[str, tuple[list, int]] = {}
+
+
 @app.get("/market/indices/{code}/constituents")
 async def index_constituents(
     code: str,
@@ -900,20 +982,30 @@ async def index_constituents(
        - `code` = **后端格式**（`sh600519` / `hk00700` / `gb_aapl`）⇒ 前端 `toFront()` 会转
        - `p` = 最新价 / `c` = 涨跌额 / `w` = 权重 %
 
-    ## 数据源（2026-11-28 实测）
+    ## 数据源（2026-11-30 实测修正）
 
     | 指数 | 源 | 实测只数 |
     |---|---|---|
-    | 沪深300 / 上证50 / 中证500 … | 东财**板块**成分股 | 300 / 50 / 500 |
-    | 恒生科技 | 东财 datacenter `RPT_INDEX_CONSTITUENT` | **30** |
-    | 纳斯达克100 | 同上 | **101** |
-    | 标普500 | 同上 | **503** |
-    | 恒生指数 / 国企 / 道琼斯 | 同上 | 95 / 50 / 30 |
+    | 上证指数 / 深证成指 / 创业板指 / 科创50 / 沪深300 | 东财 datacenter `RPT_INDEX_CONSTITUENT`（**按 `INDEX_CODE`+`INDCODE` 精确查**） | 2239 / 500 / 100 / 50 / 300 |
+    | 恒生指数 / 恒生科技 / 国企指数 | 同上 | 95 / 30 / 50 |
+    | 纳斯达克100 / 标普500 / 道琼斯 | 同上 | 101 / 503 / 30 |
 
-    ⚠️ **权重是「总市值占比」近似**（东财不给真权重）⇒ 只用于排序展示。
-    ⚠️ 爬不到 ⇒ 回落到老后端。
+    ⚠️⚠️ **2026-11-30 关键修正**：
+    - **东财 `push2` 系（行情接口）在 DMIT 上全部 502** ⇒ 旧实现爬不到
+      ⇒ 回落后端 ⇒ **13.6s** ⇒ 前端超时 ⇒ 成分股空白。
+    - 改用 **`datacenter-web.eastmoney.com`**（实测 200 稳定）
+      ⇒ 名单能拿到**真指数**成分（不再是板块近似）。
+    - **价格走我们自己 Redis 的快照**（`md:q:{code}`）⇒ 零外部依赖。
+    - **名单缓存 6 小时**（Redis + 内存）⇒ 之后请求 **< 100ms**。
+
+    ⚠️ **权重是「成交额占比」近似**（东财该表不给权重）⇒ 只用于排序展示。
     """
     front_code = _to_front_index_code(code)
+
+    # ---- 0) 缓存命中 ⇒ 直接返回 ----
+    cached = await _const_cached(front_code)
+    if cached is not None:
+        return envelope({"list": await _const_refresh_prices(cached, limit)})
 
     # ---- 1) 港股 / 美股指数 ⇒ 东财 datacenter ----
     try:
@@ -927,9 +1019,10 @@ async def index_constituents(
             logger.warning("hk/us constituents failed (%s): %s", front_code, e)
             rows = []
         if rows:
-            return envelope({"list": rows})
+            await _const_store(front_code, rows, _CONST_CACHE_TTL)
+            return envelope({"list": await _const_refresh_prices(rows, limit)})
 
-    # ---- 2) A 股指数 ⇒ 东财板块成分股 ----
+    # ---- 2) A 股指数 ⇒ 东财 datacenter（真指数成分）----
     try:
         from collector import constituent_crawler as cc
     except ImportError:
@@ -941,14 +1034,16 @@ async def index_constituents(
             logger.warning("constituents crawl failed (%s): %s", front_code, e)
             rows = []
         if rows:
-            return envelope({"list": rows})
+            await _const_store(front_code, rows, _CONST_CACHE_TTL)
+            return envelope({"list": await _const_refresh_prices(rows, limit)})
 
-    # ⚠️ 爬不到 ⇒ 回落到老后端
+    # ⚠️ 爬不到 ⇒ 回落到老后端（**回落结果也缓存**，TTL 短一点）
     try:
         legacy = await _legacy_get(
             f"/market/indices/{code}/constituents"
         )
         if legacy:
+            await _const_store(front_code, legacy, _CONST_LEGACY_TTL)
             return envelope({"list": legacy})
     except Exception as e:  # noqa: BLE001
         logger.warning("legacy constituents fallback failed: %s", e)
@@ -991,6 +1086,116 @@ async def _legacy_get(path: str) -> list:
     if isinstance(data, dict):
         return data.get("list") or []
     return data or []
+
+
+# --------------------------------------------------------------------------
+# 指数成分股 —— 缓存辅助（2026-11-30 P0）
+# --------------------------------------------------------------------------
+
+async def _const_cached(front_code: str) -> list | None:
+    """读成分股缓存（内存 ⇒ Redis）。
+
+    @returns 名单（`[{code, name, p, c, w}]`）；没有缓存 ⇒ `None`
+    """
+    if not front_code:
+        return None
+    # ---- 内存 ----
+    hit = _const_mem_cache.get(front_code)
+    if hit is not None:
+        rows, exp = hit
+        if exp > int(time.time() * 1000):
+            return rows
+        _const_mem_cache.pop(front_code, None)
+    # ---- Redis ----
+    try:
+        r = await writer.redis_client.get()
+        raw = await r.get(f"md:cons:{front_code}")
+    except Exception as e:  # noqa: BLE001
+        logger.warning("constituent cache read failed (%s): %s", front_code, e)
+        return None
+    if not raw:
+        return None
+    try:
+        import json as _json
+
+        rows = _json.loads(raw)
+    except Exception:  # noqa: BLE001
+        return None
+    if not isinstance(rows, list) or not rows:
+        return None
+    _const_mem_cache[front_code] = (rows, int(time.time() * 1000) + _CONST_CACHE_TTL * 1000)
+    return rows
+
+
+async def _const_store(front_code: str, rows: list, ttl: int) -> None:
+    """写成分股缓存（内存 + Redis）。"""
+    if not front_code or not rows:
+        return
+    _const_mem_cache[front_code] = (rows, int(time.time() * 1000) + ttl * 1000)
+    try:
+        import json as _json
+
+        r = await writer.redis_client.get()
+        await r.set(
+            f"md:cons:{front_code}",
+            _json.dumps(rows, ensure_ascii=False, separators=(",", ":")),
+            ex=ttl,
+        )
+    except Exception as e:  # noqa: BLE001
+        logger.warning("constituent cache write failed (%s): %s", front_code, e)
+
+
+async def _const_refresh_prices(rows: list, limit: int) -> list:
+    """用**当前 Redis 快照**刷新成分股的 `p` / `c` / `w`。
+
+    ⚠️ **名单缓存，价格实时** —— 名单一个月才变一次，但价格每时每刻在变
+    ⇒ 缓存的只是「名单 + 名称」，价格每次请求都重算。
+
+    ⚠️ 老后端回落的数据**已经是完整行**（`p`/`c`/`w`）⇒ 直接原样返回。
+    """
+    if not rows:
+        return []
+    try:
+        import json as _json
+
+        r = await writer.redis_client.get()
+        codes = [str(x.get("code") or "") for x in rows if x.get("code")]
+        if not codes:
+            return rows[:limit]
+        vals = await r.mget([f"md:q:{c}" for c in codes])
+    except Exception as e:  # noqa: BLE001
+        logger.warning("constituent price refresh failed: %s", e)
+        return rows[:limit]
+
+    quotes: dict[str, dict] = {}
+    for code, raw in zip(codes, vals):
+        if not raw:
+            continue
+        try:
+            quotes[code] = _json.loads(raw)
+        except Exception:  # noqa: BLE001
+            continue
+
+    total_amt = sum(float(q.get("amount") or 0) for q in quotes.values())
+
+    out: list[dict] = []
+    for x in rows:
+        code = str(x.get("code") or "")
+        q = quotes.get(code)
+        if not q:
+            # Redis 里没有（被 LRU 驱逐）⇒ 保留原值
+            out.append(x)
+            continue
+        amt = float(q.get("amount") or 0)
+        w = round(amt / total_amt * 100, 3) if total_amt > 0 else 0.0
+        out.append({
+            "code": code,
+            "name": q.get("name") or x.get("name") or "",
+            "p": float(q.get("p") or 0),
+            "c": float(q.get("change_amount") or 0),
+            "w": w,
+        })
+    return out[:limit]
 
 
 # --------------------------------------------------------------------------

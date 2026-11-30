@@ -93,6 +93,16 @@ async def _cached_tx(code: str) -> dict | None:
         return None
 
 
+async def cached_tx(code: str) -> dict | None:
+    """⭐ **只读缓存**（不触发爬取）—— 供 `enrich=0` 的快速路径使用。
+
+    ⚠️ **2026-11-30 P0** —— `enrich_quotes()` 会**同步爬腾讯**，
+    阻塞整个事件循环（实测 `/health` 都要 33.9 秒）⇒
+    轮询 / 列表类请求必须走本函数（只读 Redis，< 100ms）。
+    """
+    return await _cached_tx(code)
+
+
 async def enrich_quotes(codes: list[str]) -> dict[str, dict]:
     """给 quote 列表补腾讯字段。
 

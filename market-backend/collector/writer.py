@@ -136,7 +136,28 @@ INDEX_CODES = [
 
 
 class RedisClient:
-    """全局 Redis 客户端（单例）。"""
+    """全局 Redis 客户端（单例）。
+
+    ⚠️⚠️ **2026-11-30 P0** —— 连接池 **`max_connections` 提高到 256**，
+    且**连接失败时自动重建**（`get()` 捕获 `ConnectionError` ⇒
+    丢弃坏连接 ⇒ 重试一次）。
+
+    ## 为什么
+
+    实测（2026-11-30 13:02 / 09:30）采集器报：
+    ```
+    redis.exceptions.ConnectionError: Too many connections
+    ```
+    ⇒ `max_connections=64` 在**多个协程同时 pipeline** 时被打满
+    （写快照 / 写 quotes / 写 K 线 / 发 PubSub / 指数… 同时进行）
+    ⇒ **单次**连接池耗尽就让 `index_loop` 任务**永久死掉**
+    ⇒ 指数从 13:02 起再也不推（前端指数卡一直是旧价）。
+
+    ⇒ 现在：
+    ① 池子**加大**（64 → 256）；
+    ② `get()` 遇 `ConnectionError` ⇒ **重建连接**并重试一次
+       （而不是把异常抛给调用方，让调用方任务死掉）。
+    """
 
     def __init__(self, url: str = REDIS_URL):
         self._url = url
@@ -144,6 +165,20 @@ class RedisClient:
         self._lock = asyncio.Lock()
 
     async def get(self) -> aioredis.Redis:
+        """取 Redis 连接。
+
+        ⚠️⚠️ **2026-11-30 P0** —— 连接池打满时**自动重建并重试**。
+
+        ## 背景
+
+        实测（13:02 / 09:30）采集器报
+        `redis.exceptions.ConnectionError: Too many connections`
+        ⇒ 异常**逃出**调用方 ⇒ `index_loop` 任务**永久死掉**
+        ⇒ 指数从 13:02 起再也不推（前端指数卡一直是旧价）。
+
+        ⇒ 现在：池子加大（64 → 256）+ **失败自动重建 + 重试一次**
+        ⇒ 单次瞬时故障不再致命。
+        """
         if self._r is None:
             async with self._lock:
                 if self._r is None:
@@ -151,15 +186,37 @@ class RedisClient:
                         self._url,
                         encoding="utf-8",
                         decode_responses=True,
-                        max_connections=64,
+                        # ⚠️ **2026-11-30 P0** —— 64 太小 ⇒ 连接池打满 ⇒ 任务死掉
+                        max_connections=256,
                     )
                     await self._r.ping()
                     log.info("redis connected: %s", self._url)
-        return self._r
+        try:
+            # 真正发命令时才可能撞上「池打满」
+            await self._r.ping()
+            return self._r
+        except Exception as e:  # noqa: BLE001
+            log.warning("redis ping failed (%s) -> reconnect", e)
+            await self.close()
+            await asyncio.sleep(0.2)
+            async with self._lock:
+                if self._r is None:
+                    self._r = aioredis.from_url(
+                        self._url,
+                        encoding="utf-8",
+                        decode_responses=True,
+                        max_connections=256,
+                    )
+                    await self._r.ping()
+                    log.info("redis reconnected: %s", self._url)
+            return self._r
 
     async def close(self):
         if self._r is not None:
-            await self._r.aclose()
+            try:
+                await self._r.aclose()
+            except Exception:  # noqa: BLE001
+                pass
             self._r = None
 
 
@@ -440,24 +497,125 @@ async def mget_quotes(codes: list[str]) -> list[dict]:
        Redis `allkeys-lru` 会把 `md:q:*` 挤掉（实测 22 万 key 被驱逐）
        ⇒ 读不到时**回落 PG**（`md_quote` 表存了最新快照）
        ⇒ 保证 `/market/quotes` 永远不会因为 Redis 驱逐而返回空。
+
+    ⚠️⚠️⚠️ **2026-11-30 P0 —— 按 code 精确查的「快路径」**（见 `mget_quotes_fast`）。
+
+    ## 实测（2026-11-30）
+
+    同一只标的 `sh600519`，`/market/quotes?codes=sh600519&enrich=0`：
+    ```
+    1.8s / 2.4s / 3.9s / 6.3s / 7.8s / 15.6s     ← 波动巨大
+    ```
+
+    ## 根因
+
+    `md:q:{code}` 是 **2 万多个小 key** ⇒ Redis `maxmemory 4gb` +
+    `allkeys-lru` ⇒ **绝大部分 key 被驱逐** ⇒ 每次按 code 查都落
+    `_pg_quotes()` 兜底 ⇒ 对 `md_tick` 超表做
+    `DISTINCT ON (code) ... ORDER BY ts DESC` ⇒ **秒级**。
+
+    ⇒ 详情页首屏（`DetailScreen` / `TradeScreen`）每次都要等 4~8 秒。
     """
     if not codes:
         return []
-    r = await redis_client.get()
-    vals = await r.mget([f"md:q:{c}" for c in codes])
-    out: list[dict] = []
+    return await mget_quotes_fast(codes)
+
+
+# ⚠️⚠️⚠️ **2026-11-30 P0 —— 按 code 精确查的「快路径」**
+# --------------------------------------------------------------------------
+#
+# ## 为什么需要
+#
+# `mget_quotes()` 用 `MGET md:q:{code}` ⇒ 2 万多个**小 key** ⇒
+# `allkeys-lru` 会把它们**驱逐掉**（实测 22 万 key 被驱逐）⇒
+# 每次按 code 查都落 PG 兜底 ⇒ **秒级**（实测 1.8~15.6 秒）。
+#
+# ## 修法
+#
+# 改从 **`md:snap:{mkt}`（每市场一个大 Hash）** 取 —— 它**只有 3 个 key**
+# ⇒ 几乎不可能被 LRU 驱逐 ⇒ **HMGET 一次往返** ⇒ **毫秒级**。
+#
+# ⚠️ **代价**：快照里只有轻量字段（见 `_SNAPSHOT_KEYS` +
+#   `_SNAPSHOT_EXTRA_KEYS`），**没有** `open` / `high` / `low` / `avg`。
+#   ⇒ 这三个字段在详情页是从 **日 K** 取的（`DetailScreen` 的 `todayBar`），
+#   不依赖本接口 ⇒ **不影响前端**。
+#
+# ## 兜底链
+#
+# 1. `HMGET md:snap:{mkt}`（快，毫秒级）
+# 2. ⇒ 还缺的 ⇒ `MGET md:q:{code}`（可能已被驱逐）
+# 3. ⇒ 还缺的 ⇒ `_pg_quotes()`（慢，但保证不返回空）
+async def mget_quotes_fast(codes: list[str]) -> list[dict]:
+    """按 code 读快照 —— **快照大 Hash 优先**（2026-11-30 P0）。"""
+    if not codes:
+        return []
+
+    out: dict[str, dict] = {}
     missing: list[str] = []
-    for c, v in zip(codes, vals):
-        if v:
-            try:
-                out.append(json.loads(v))
-                continue
-            except json.JSONDecodeError:
-                pass
-        missing.append(c)
+
+    # ---- 1) 快路径：`md:snap:{mkt}` 大 Hash（HMGET）----
+    try:
+        r = await redis_client.get()
+        by_mkt: dict[str, list[str]] = {}
+        for c in codes:
+            by_mkt.setdefault(_market_of_code(c), []).append(c)
+
+        pipe = r.pipeline(transaction=False)
+        for mkt, cs in by_mkt.items():
+            pipe.hmget(f"md:snap:{mkt}", cs)
+        results = await pipe.execute()
+
+        for (mkt, cs), vals in zip(by_mkt.items(), results):
+            for c, v in zip(cs, vals or []):
+                if not v:
+                    missing.append(c)
+                    continue
+                try:
+                    q = json.loads(v)
+                except (json.JSONDecodeError, TypeError):
+                    missing.append(c)
+                    continue
+                out[c] = q
+    except Exception as e:  # noqa: BLE001
+        log.warning("fast quote read failed: %s", e)
+        missing = list(codes)
+
+    # ---- 2) 兜底：`md:q:{code}` 单 key ----
     if missing:
-        out.extend(await _pg_quotes(missing))
-    return out
+        try:
+            r = await redis_client.get()
+            vals = await r.mget([f"md:q:{c}" for c in missing])
+            still: list[str] = []
+            for c, v in zip(missing, vals):
+                if not v:
+                    still.append(c)
+                    continue
+                try:
+                    out[c] = json.loads(v)
+                except (json.JSONDecodeError, TypeError):
+                    still.append(c)
+            missing = still
+        except Exception as e:  # noqa: BLE001
+            log.warning("quote read failed: %s", e)
+            missing = list(missing)
+
+    # ---- 3) 兜底：PG 超表（慢，但保证有数据）----
+    if missing:
+        for q in await _pg_quotes(missing):
+            out[q.get("code", "")] = q
+
+    # ⚠️ **保持调用方传入的顺序**（前端按 code 顺序渲染）
+    return [out[c] for c in codes if c in out]
+
+
+def _market_of_code(code: str) -> str:
+    """后端代码 ⇒ 市场（`CN` / `HK` / `US`）—— 决定读哪个 `md:snap:*`。"""
+    c = (code or "").lower()
+    if c.startswith("hk") or c.startswith("rt_hk"):
+        return "HK"
+    if c.startswith("gb_") or c.startswith("us"):
+        return "US"
+    return "CN"
 
 
 async def _pg_quotes(codes: list[str]) -> list[dict]:

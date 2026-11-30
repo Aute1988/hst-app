@@ -25,8 +25,6 @@ import * as pushParser from './api/pushParser';
 import { emitUserMessage } from './api/userMessageBus';
 import { emitOrderChanged } from './api/orderEventBus';
 import {
-  getBackendStockCodes,
-  getBackendIndexCodes,
   subscribeUniverse,
   getUniverseVersion,
 } from './data/backendUniverse';
@@ -121,12 +119,36 @@ function SocketGate({ children }: { children: React.ReactNode }) {
       if (map) setLiveQuotes(map);
     });
 
-    /** 连接建立 ⇒ 注册标的推送 */
-    const offStatus = api.socket.onSocketStatus((status) => {
-      if (status !== 'open' || !alive) return;
-      const codes = pushCodes();
-      if (!codes.length) return;
-      void api.socket.subscribeQuotePush(codes).catch(() => {});
+    /**
+     * ⭐⭐⭐ **2026-11-30 P0 —— 老网关的「全市场行情订阅」已删除**。
+     *
+     * ## 为什么删（用户反馈「打开 App 超 10 秒就卡死」）
+     *
+     * 原来这里在连接建立时执行：
+     * ```ts
+     * const codes = pushCodes();          // ← 20,868 只（CN+HK+US 全量）
+     * api.socket.subscribeQuotePush(codes);
+     * ```
+     *
+     * ⚠️ **老后端网关不支持批量帧** ⇒ 每条推送**单独一帧**
+     * ⇒ 开盘时每 5 秒 **2441 帧** ⇒ 手机每 5 秒 parse 2441 个 JSON
+     * ⇒ `setLiveQuotes()` 每条调一次 `emit()` ⇒ **2441 次全量重渲染 / 5 秒**
+     * ⇒ **App 整体卡死**。
+     *
+     * ⚠️ 上次「按需推送」（`liveDemand.ts`）只改了**新网关**（`marketSocket`）
+     *    ⇒ 老网关这两处**漏掉了** ⇒ 卡死照旧。
+     *
+     * ## 现在的分工
+     *
+     * | 通道 | 负责 | 订阅量 |
+     * |---|---|---|
+     * | `api.socket`（老后端） | **账户 / 订单 / 消息** | **0（不再订阅行情）** |
+     * | `api.marketSocket`（自建） | **行情推送** | 按需（几十只） |
+     *
+     * ⇒ 老网关只做「账户类推送」，行情一律走自建网关。
+     */
+    const offStatus = api.socket.onSocketStatus(() => {
+      /** ⚠️ 老网关**不再订阅行情**（见上）⇒ 这里不需要任何动作 */
     });
 
     /**
@@ -190,53 +212,50 @@ function SocketGate({ children }: { children: React.ReactNode }) {
   }, []);
 
   /**
-   * ⭐⭐⭐ **2026-11-30** —— **全市场订阅已移除**（改「按需推送」）。
+   * ⭐⭐⭐ **2026-11-30 P0 —— 老网关的「全市场行情订阅」已删除**。
    *
-   * ## 为什么
+   * ## 为什么删（用户反馈「打开 App 超 10 秒就卡死」）
    *
-   * 原来这里订阅**整个市场**（实测 `ws sub: 20868 codes`）
-   * ⇒ 服务端每 200ms 发一帧含 **~2441 项**的 JSON（**~500 KB/帧**）
-   * ⇒ 手机每 200ms parse 500 KB ⇒ **打开 App 超 10 秒就卡死**。
+   * 原来这里（依赖 `universeVersion` / `logged`）执行：
+   * ```ts
+   * const codes = pushCodes();          // ← 20,868 只（CN+HK+US 全量）
+   * api.socket.subscribeQuotePush(codes);
+   * ```
    *
-   * ## 现在
+   * ⚠️ **老后端网关不支持批量帧** ⇒ 每条推送**单独一帧**
+   * ⇒ 开盘时每 5 秒 **2441 帧** ⇒ 手机每 5 秒 parse 2441 个 JSON
+   * ⇒ `setLiveQuotes()` 每条调一次 `emit()` ⇒ **2441 次全量重渲染 / 5 秒**
+   * ⇒ **App 整体卡死**。
    *
-   * 订阅由 **`useLiveQuote` / `usePriceTick`** 自动登记（见 `src/api/liveDemand.ts`）
-   * ⇒ 只有**屏幕上真在显示**的几十个标的会收到推送。
+   * ## 现在的分工
    *
-   * ⚠️ **老后端 socket（`api.socket`）的订阅保留** ——
-   *    它是**账户/交易/消息**通道，行情由我们的自建后端提供。
+   * | 通道 | 负责 | 订阅量 |
+   * |---|---|---|
+   * | `api.socket`（老后端） | **账户 / 订单 / 消息** | **0（不再订阅行情）** |
+   * | `api.marketSocket`（自建） | **行情推送** | 按需（几十只） |
+   *
+   * ⇒ 老网关只做「账户类推送」，行情一律走自建网关。
    */
   useEffect(() => {
-    if (isAuditMode()) return;
-    const codes = pushCodes();
-    if (!codes.length) return;
-    void api.socket.subscribeQuotePush(codes).catch(() => {});
+    /* ⚠️ 老网关**不再订阅行情**（见上）⇒ 这里不需要任何动作 */
   }, [universeVersion, logged]);
 
   return <>{children}</>;
 }
 
 /**
- * ⭐⭐ **2026-11-26** —— 要订阅推送的代码集合（**个股 + 指数**）。
+ * ⭐⭐⭐ **2026-11-30 P0** —— `pushCodes()`（全市场行情订阅）已**删除**。
  *
- * ## 为什么必须包含指数
+ * ## 背景
  *
- * 原来只订阅 `getBackendStockCodes()`（**不含指数**）⇒
- * 指数（`sh000001` / `sh000300` / `rt_hkHSI` …）**收不到推送**
- * ⇒ 指数卡 / 跑马灯的涨跌幅只能靠 HTTP 轮询
- * ⇒ 而后端 `/market/indices` 有 **~30 秒缓存** ⇒ 「指数不刷新」。
+ * 原来这里返回 **20,868 只**（CN + HK + US 全量）给老后端网关订阅
+ * ⇒ 老网关不支持批量帧 ⇒ 开盘时每 5 秒 **2441 帧**单独推送
+ * ⇒ **App 整体卡死**（用户反馈「打开 App 超 10 秒就卡住」）。
  *
- * ⇒ 现在把 `getBackendIndexCodes()` 一并订阅。
- *
- * ⚠️ **指数代码在订阅前会转成后端格式** ——
- *    `subscribeQuotePush()` 内部走 `toBack()`：
- *    `HS300 → sh000300` / `SH → sh000001` / `HSI → rt_hkHSI`。
+ * ⇒ 现在行情推送统一走**自建网关**（`marketSocket.ts`），
+ *    并且是**按需订阅**（`liveDemand.ts` 自动登记可见标的）。
+ * ⇒ 老网关只保留**账户 / 订单 / 消息**推送。
  */
-function pushCodes(): string[] {
-  const stocks = getBackendStockCodes();
-  const indices = getBackendIndexCodes();
-  return [...new Set([...stocks, ...indices])];
-}
 
 /**
  * ⚠️ **后端接入（2026-11-12）** —— 接入**真实行情轮询**。
@@ -284,9 +303,23 @@ function pushCodes(): string[] {
 function LiveQuotesGate({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     if (isAuditMode()) return;
-    setRemoteQuoteFetcher(async (mkt) => {
+    /**
+     * ⭐⭐⭐ **2026-11-30 P0** —— **轮询只拉「可见标的」**。
+     *
+     * ## 症状
+     * 每 5 秒拉**整个市场**（实测 gzip 后 **138 KB**，耗时 **18.5 秒**）
+     * ⇒ 5 秒发一次、每次 18 秒 ⇒ **请求无限堆积** ⇒ 国际链路满载
+     * ⇒ **打开 App 10 秒后卡死**。
+     *
+     * ## 现在的做法
+     * `codes` 传「已登记实时价需求的那几十只」⇒ 响应 **< 1 KB**。
+     *
+     * ⚠️ `codes` 为空（首屏还没 mount 任何组件）⇒ 退回「拉该市场全量」
+     *    （一次而已，不是常态）。
+     */
+    setRemoteQuoteFetcher(async (mkt, codes) => {
       /** ⚠️ 走共享缓存 ⇒ 与页面级请求**复用同一个飞行中请求** */
-      const list = await fetchQuotesShared(mkt);
+      const list = await fetchQuotesShared(mkt, codes);
       /**
        * ⭐ **一并写入完整行情**（2026-11-16）。
        *

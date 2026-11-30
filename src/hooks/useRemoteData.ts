@@ -40,6 +40,7 @@ import { toMs, normalizeDigits } from '../utils/format';
 import { isAuditMode } from '../utils/audit';
 import { waitForToken } from '../api/tokenReady';
 import { toIndexCnName } from '../api/codeAdapter';
+import { setIndexQuote } from './useLiveQuotes';
 import { fetchQuotesShared } from '../api/quoteCache';
 import { afterFirstFrame } from '../utils/afterFirstFrame';
 import { applyRemoteTradeTime } from '../api/tradeTimeCache';
@@ -502,6 +503,26 @@ async function loadIndices(): Promise<void> {
           }),
         ),
       );
+      /**
+       * ⭐⭐⭐ **2026-11-30 P0（方案 B）** —— HTTP 指数快照写入 **`indexPrices`**。
+       *
+       * ## 为什么
+       *
+       * `indexPrices` 用**后端码**做键（`sh000001` / `YM` / `rt_hkHSI`）
+       * ⇒ 而 WS 推送里的指数 `s` **也是后端码**
+       * ⇒ 两边写进**同一张表** ⇒ 读取路径只有一条 ⇒ 不会「两处值打架」。
+       *
+       * ## 为什么 HTTP 也要写
+       *
+       * WS 推送是**主路径**（秒级）⇒ 但**首次进 App** 时推送还没来
+       * ⇒ 没有 HTTP 兜底 ⇒ 指数卡会短暂空白 / 显示静态假价。
+       *
+       * ⚠️ `setIndexQuote` 内部已做「**推送优先**」⇒ 最近 90 秒收到过推送
+       *    ⇒ HTTP 快照**不覆盖**推送价 ⇒ 不会出现「数字来回跳」。
+       */
+      for (const i of r) {
+        setIndexQuote(i.code, i.backCode, i.p, i.prev);
+      }
     }
     /**
      * ⚠️ **登记指数代码**（2026-11-12）。

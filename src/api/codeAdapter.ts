@@ -130,6 +130,93 @@ const IDX_ALIAS: Record<string, string> = {
 };
 
 /**
+ * ⭐⭐⭐ **2026-11-30 P0（方案 B）** —— 查询「**后端指数码 → 前端指数码**」。
+ *
+ * ## 为什么需要
+ *
+ * WS 推送里指数的 `s` 是**后端码**（`sh000001` / `rt_hkHSI` / `gb_$ixic`）
+ * ⇒ 前端要把推送映射到对应的指数卡（`SH` / `HSI` / `IXIC`）
+ * ⇒ 需要一张**权威**的「后端码 → 前端码」查询表。
+ *
+ * ⚠️ **包含 `IDX_BACK2FRONT_ONLY`**（`YM` → `DJI` / `000300` → `HS300`）
+ *    ⇒ 因为后端 `/market/indices` 返回的就是这些**裸码**。
+ *
+ * @param backCode 后端指数码（`sh000001` / `YM` / `000300`）
+ * @returns 前端指数码；非指数返回 `undefined`
+ */
+export function indexFrontOf(backCode: string): string | undefined {
+  if (!backCode) return undefined;
+  const direct = back2front.get(backCode);
+  if (direct && isIndexCode(direct)) return direct;
+  const idx = IDX_BACK2FRONT[backCode] ?? IDX_BACK2FRONT_ONLY[backCode];
+  if (idx) return idx;
+  /** `SH000001` 这类别名 */
+  const alias = IDX_ALIAS[backCode];
+  if (alias) return alias;
+  return undefined;
+}
+
+/**
+ * ⭐⭐⭐ **2026-11-30 P0（方案 B）** —— 「指数后端码」的**规范形态**。
+ *
+ * ## 为什么需要（**关键**）
+ *
+ * 同一个指数，**不同来源给的码不一样**：
+ *
+ * | 指数 | WS 推送（`s`） | 老后端 HTTP `/market/indices` | 前端纯码 |
+ * |---|---|---|---|
+ * | 道琼斯 | `hf_YM` | `YM` | `DJI` |
+ * | 沪深300 | `sh000300` | `000300` | `HS300` |
+ * | 上证指数 | `sh000001` | `sh000001` | `SH` |
+ *
+ * ⇒ `indexPrices` 用**后端码**做键 ⇒ 若不规范化
+ * ⇒ HTTP 写 `indexPrices['YM']`、推送写 `indexPrices['hf_YM']`
+ * ⇒ **两张不同的表项** ⇒ 读的时候只能命中其中一个
+ * ⇒ 表现为「推送来了也不动」或「推送来了又跳回去」。
+ *
+ * ⇒ **统一到「WS 形态」**（`IDX_BACK2FRONT` 的键）⇒ 两边写同一格。
+ */
+const IDX_BACK_CANON: Record<string, string> = {
+  /** 老后端裸码 → WS 形态 */
+  YM: 'hf_YM',
+  '000300': 'sh000300',
+  '001300': 'sh000300',
+  SH000001: 'sh000001',
+  SZ399001: 'sz399001',
+  SZ399006: 'sz399006',
+  SH000300: 'sh000300',
+  SH000688: 'sh000688',
+  HKHSI: 'rt_hkHSI',
+  HKHSTECH: 'rt_hkHSTECH',
+  HKHSCEI: 'rt_hkHSCEI',
+  IXIC: 'gb_$ixic',
+  INX: 'gb_$inx',
+  SPX: 'gb_$inx',
+  DJI: 'hf_YM',
+};
+
+/**
+ * ⭐⭐⭐ **2026-11-30 P0（方案 B）** —— 把任意形态的指数后端码**规范化**。
+ *
+ * ⚠️ **不是指数时原样返回**（不改个股码）。
+ *
+ * @param backCode 任意形态的后端码（`YM` / `hf_YM` / `sh000001` …）
+ * @returns 规范形态（WS 推送用的形态）
+ */
+export function canonicalIndexBack(backCode: string): string {
+  if (!backCode) return backCode;
+  const direct = IDX_BACK_CANON[backCode];
+  if (direct) return direct;
+  /** 已是权威表里的键（`sh000001` / `rt_hkHSI` / `gb_$ixic` …）⇒ 原样 */
+  if (IDX_BACK2FRONT[backCode]) return backCode;
+  /** 大小写不敏感再试一次 */
+  const upper = backCode.toUpperCase();
+  const alt = IDX_BACK_CANON[upper];
+  if (alt) return alt;
+  return backCode;
+}
+
+/**
  * ⭐⭐⭐ **2026-11-28** —— 指数**中文名**固定表。
  *
  * ## 为什么前端也要写一份

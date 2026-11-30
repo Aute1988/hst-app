@@ -15,6 +15,7 @@ import {
   toFrontDisambiguated,
   rememberCode,
   isIndexCode,
+  canonicalIndexBack,
 } from './codeAdapter';
 import { QUOTES } from '../data/quotes';
 import { normalizeDigits } from '../utils/format';
@@ -308,15 +309,30 @@ function toQuote(q: ApiQuote): Quote {
  *
  * @param market 市场；不传返回全部
  * @param codes 代码数组（前端纯代码，内部转后端格式）
+ * @param enrich 是否补齐腾讯字段（市值 / 换手率 / 主动买卖）
+ *
+ * ⚠️⚠️ **2026-11-30 P0** —— `enrich` 默认 **0**。
+ *
+ * ## 为什么
+ *
+ * 后端 `enrich=1`（默认）会**同步爬腾讯**（每标的 120ms 间隔）
+ * ⇒ **阻塞 uvicorn 事件循环** ⇒ 实测 `GET /health`（纯内存接口）
+ *    都要 **33.9 秒** ⇒ **所有接口全部排队** ⇒ 前端轮询持续触发
+ *    ⇒ 恶性循环（用户反馈「打开 App 超 10 秒就卡死」）。
+ *
+ * ⇒ 轮询 / 列表 / 快照一律 `enrich=0`（**只读 Redis 缓存**，< 100ms）；
+ *    只有**详情页首次打开**才需要 `enrich=1`（慢一次没关系）。
  */
 export async function fetchQuotes(
   market?: 'CN' | 'HK' | 'US',
   codes?: string[],
+  enrich = 0,
 ): Promise<Quote[]> {
   const data = await mget<{ list: ApiQuote[] }>('/market/quotes', {
     query: {
       market,
       codes: codes?.length ? codes.map((c) => toBack(c)).join(',') : undefined,
+      enrich: enrich ? 1 : 0,
     },
   });
   return (data?.list ?? []).map(toQuote);
@@ -346,18 +362,23 @@ export async function fetchQuotesLight(
   market?: 'CN' | 'HK' | 'US',
 ): Promise<Quote[]> {
   const data = await mget<{ list: ApiQuote[] }>('/market/quotes', {
-    query: { market, light: 1 },
+    query: { market, light: 1, enrich: 0 },
   });
   return (data?.list ?? []).map(toQuote);
 }
 
-/** 安全版（失败返回空数组） */
+/**
+ * 安全版（失败返回空数组）
+ *
+ * ⚠️ **2026-11-30** —— `enrich` 默认 **0**（不触发腾讯爬取，不阻塞后端）。
+ */
 export async function safeQuotes(
   market?: 'CN' | 'HK' | 'US',
   codes?: string[],
+  enrich = 0,
 ): Promise<Quote[]> {
   try {
-    return await fetchQuotes(market, codes);
+    return await fetchQuotes(market, codes, enrich);
   } catch {
     return [];
   }
@@ -399,6 +420,7 @@ export async function safeQuotesLight(
 export async function safeQuotesByCodes(
   market: 'CN' | 'HK' | 'US' | undefined,
   codes: string[],
+  enrich = 0,
 ): Promise<Quote[]> {
   if (!codes?.length) return [];
   try {
@@ -407,10 +429,15 @@ export async function safeQuotesByCodes(
     //   ⇒ `fetchQuotesShared`（所有页面的行情源）优先调用本函数
     //   ⇒ **我们自建的库/采集器完全没被前端用上**。
     //   ⇒ 现在统一走 `MARKET_API_BASE`（`data.vbkr.app`）。
+    //
+    // ⚠️⚠️ **2026-11-30 P0** —— `enrich=0`（默认）⇒ **不触发腾讯爬取**。
+    //   后端 `enrich=1` 会同步爬腾讯 ⇒ **阻塞整个事件循环**
+    //   （实测 `/health` 都要 33.9 秒）⇒ 轮询类请求必须传 0。
     const data = await mget<{ list: ApiQuote[] }>('/market/quotes', {
       query: {
         market,
         codes: codes.map((c) => toBack(c, market)).join(','),
+        enrich: enrich ? 1 : 0,
       },
     });
     return (data?.list ?? []).map(toQuote);
@@ -425,6 +452,16 @@ export async function safeQuotesByCodes(
 
 export interface IndexQuote {
   code: string;
+  /**
+   * ⭐⭐⭐ **2026-11-30 P0（方案 B）** —— **后端原始指数码**。
+   *
+   * ⚠️ `code` 是**前端纯码**（`SH` / `DJI`）⇒ 丢了后端码
+   *    ⇒ 就没法往 `indexPrices`（**后端码**做键）里写
+   *    ⇒ 指数实时价这条链路就断了。
+   *
+   * ⇒ 这里保留后端原码（`sh000001` / `YM` / `rt_hkHSI`）。
+   */
+  backCode?: string;
   name: string;
   mkt: 'CN' | 'HK' | 'US';
   p: number;
@@ -455,7 +492,17 @@ export async function fetchIndices(): Promise<IndexQuote[]> {
      */
     const front = toFront(i.code);
     rememberCode(i.code, front);
-    return { ...i, code: front };
+    /**
+     * ⭐⭐⭐ **2026-11-30 P0（方案 B）** —— 保留**后端原码**（**规范化**）。
+     *
+     * ⚠️ 后端 `/market/indices` 返回的是**裸码**（`YM` / `000300` / `sh000001`）
+     *    而 WS 推送的是 `hf_YM` / `sh000300`
+     *    ⇒ 不规范化就会写进 `indexPrices` 的**两个不同表项**
+     *    ⇒ 表现为「推送来了也不动」/「推送来了又跳回去」。
+     *
+     * ⇒ 统一成 **WS 形态**（`canonicalIndexBack`）⇒ 两边写同一格。
+     */
+    return { ...i, code: front, backCode: canonicalIndexBack(i.code) };
   });
 }
 
@@ -498,6 +545,14 @@ export async function fetchConstituents(
    * ⇒ 渲染期崩溃 ⇒ **APP 闪退**（用户反馈「点指数进去再回就闪退」的真因）。
    *
    * ⇒ 现在：**直接用纯代码**；纯代码拿不到时才回退 `toBack()`。
+   *
+   * ⚠️⚠️ **2026-11-30 P0 —— 超时放宽到 30s**。
+   *
+   * 后端第一次请求要去**爬东财 datacenter**（名单缓存 6 小时）⇒ 冷启动
+   * 实测 **8~14s**（浏览器实测 13.6s）⇒ 默认 15s 超时**边缘** ⇒
+   * 「上证指数成分股」整块空白（用户反馈「上证指数的成分股没了」）。
+   *
+   * ⇒ 这里放宽到 **30s** ⇒ 冷启动能等到；缓存命中后是 **< 100ms**。
    */
   const candidates = [indexCode, toBack(indexCode)];
   let raw: ApiConstituent[] = [];
@@ -506,9 +561,10 @@ export async function fetchConstituents(
     if (!c) continue;
     try {
       // ⭐ 2026-11-28 —— 迁到自建后端
-      //   （A 股指数我们自己爬东财板块成分；港美股指数后端内部回落老后端）
+      //   （A 股指数我们自己爬东财 datacenter 成分；港美股指数同理）
       const data = await mget<{ list: ApiConstituent[] }>(
         `/market/indices/${encodeURIComponent(c)}/constituents`,
+        { timeout: 30000 },
       );
       const list = data?.list ?? [];
       /**

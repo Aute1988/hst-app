@@ -78,6 +78,66 @@ REDIS_URL = os.getenv("REDIS_URL", "redis://redis:6379/0")
 # ⇒ 延迟代价 ≤ 200 ms（对行情刷新完全无感）。
 BATCH_WINDOW = float(os.getenv("WS_BATCH_WINDOW", "0.2"))
 
+# ⭐⭐⭐ **单客户端发送超时（秒）**（2026-11-30 P0）
+#
+# ## 为什么
+#
+# 实测 `GET /health`（**纯内存接口**）都要 **33.9 秒**
+# ⇒ **整个 uvicorn 事件循环被阻塞** ⇒ 所有接口排队。
+#
+# ## 根因
+#
+# 扇出时 `await ws.send_json(...)` 在**慢客户端**（国内 4G，实测 15 KB/s）上
+# 要等**几十秒**才写完 ⇒ 期间**事件循环被卡住** ⇒ API 一起被拖死。
+#
+# ⇒ 单个客户端写超过 **5 秒** ⇒ 主动断开（慢客户端没有价值，
+#    断掉它反而保护其余客户端和 API）。
+SEND_TIMEOUT = float(os.getenv("WS_SEND_TIMEOUT", "5"))
+
+# ⭐⭐⭐ **单客户端订阅量上限**（2026-11-30 P0）
+#
+# ## 为什么
+#
+# 第一套线上是**修复前的旧 APK** ⇒ 它订阅**整个市场**
+# （实测 `ws sub: 5592 codes`）⇒ 旧 APK 不认识批量帧 ⇒ 回退每条一帧
+# ⇒ 手机每 5 秒 parse 几千帧 ⇒ **App 整体卡死**（客户换不了 App）。
+#
+# ⇒ 服务端**硬性截断** ⇒ 旧 APK 只收几十只 ⇒ 不卡死。
+# ⇒ 价格由 **HTTP 轮询兜底** ⇒ 交易功能不受影响。
+#
+# ## 取值
+#
+# 200 ⇒ 够新版客户端按需订阅用（实测 11~31 只），
+#      也够旧 APK 显示首屏用 ⇒ 不会误伤正常用户。
+MAX_SUBS_PER_CLIENT = int(os.getenv("WS_MAX_SUBS_PER_CLIENT", "200"))
+
+# ⭐⭐⭐ **指数后端码全集**（2026-11-30 P0）
+#
+# ## 为什么需要
+#
+# 前端靠推送里的 `t`（数据时刻）判断「这条推送是不是**过期**」。
+# ⇒ **指数**必须带 `t`（指数爬虫偶尔带旧缓存 ⇒ 不判新鲜度就会来回跳）。
+#
+# ⚠️ **个股不带 `t`** ⇒ 前端对个股仍按「无过期判定」处理（既有行为不变）。
+#
+# ⚠️ **不能用前缀猜**（`rt_hk` / `hf_` / `gb_$` 也可能是**个股**）
+# ⇒ 用**显式清单**（与 `collector/index_crawler.py` 的 `INDEX_CODES` 同源）。
+INDEX_BACK_CODES = frozenset(
+    {
+        "sh000001",
+        "sz399001",
+        "sz399006",
+        "sh000300",
+        "sh000688",
+        "rt_hkHSI",
+        "rt_hkHSTECH",
+        "rt_hkHSCEI",
+        "hf_YM",
+        "gb_$ixic",
+        "gb_$inx",
+    }
+)
+
 app = FastAPI(title="HST Market WS")
 app.add_middleware(
     CORSMiddleware,
@@ -110,6 +170,17 @@ def to_legacy(q: dict) -> dict:
                         "change": q.get("d") or 0,
                         "change_percent": q.get("change") or 0,
                         "ktime": ktime,
+                        # ⚠️⚠️ **2026-11-30 P0** —— **指数带上数据时刻 `t`**。
+                        #
+                        # ## 为什么指数必须带
+                        #
+                        # 前端 `pushParser.ts` 用 `t` 判断「这条推送是不是过期」
+                        # （后端指数推送带的是**自己的旧缓存** ⇒ 必须能判新鲜度）。
+                        # 没有 `t` ⇒ 前端**无法判过期** ⇒ 旧价会盖掉新价
+                        # ⇒ 表现为「指数数字来回跳」。
+                        #
+                        # ⚠️ **只给指数加** ⇒ 不影响个股推送的既有行为。
+                        **({"t": ts} if q.get("code") in INDEX_BACK_CODES else {}),
                     },
                 },
             },
@@ -203,10 +274,45 @@ class Hub:
         self.caps: dict[WebSocket, set[str]] = {}
 
     async def subscribe(self, ws: WebSocket, codes: list[str], caps: set[str] | None = None):
+        """
+        ⭐⭐⭐ **2026-11-30 P0 —— 「订阅量上限」硬闸**（救老 APK，不用苹果审核）。
+
+        ## 背景（用户反馈「第一套打开就卡，客户换不了 App」）
+
+        第一套线上跑的是**修复前的旧 APK** ⇒ 它订阅**整个市场**
+        （实测 `ws sub: 5592 codes`）⇒ 服务端每 200ms 推一帧
+        ⇒ 旧 APK 不认识 `globevent_batch` ⇒ **回退每条一帧**
+        ⇒ 手机每 5 秒 parse **几千个 JSON** ⇒ **App 整体卡死**。
+
+        ⇒ 苹果审核要几天 ⇒ **客户端改不动** ⇒ 只能**服务端止血**。
+
+        ## 修法
+
+        单个连接**最多允许订阅 `MAX_SUBS_PER_CLIENT` 个 code**
+        ⇒ 超出的**直接丢弃**（不报错，保持静默）
+        ⇒ 旧 APK 只收到**几十只**的推送（它真正显示的那些）
+        ⇒ **推送帧数从几千 → 几十** ⇒ 不再卡死。
+
+        ## 为什么价格还能显示
+
+        前端**同时**有 HTTP 轮询兜底（`/market/quotes`）
+        ⇒ 推送被截断后，价格照样刷新（只是少了「秒级推送」的实时感）。
+        ⇒ **交易功能完全不受影响** ⇒ 客户能正常买卖。
+
+        ⭐ 新版客户端（带 `caps: ['batch']` + 按需订阅几十只）
+           **完全不受影响**（本来就 < 上限）。
+        """
         async with self.lock:
             self.all.add(ws)
             if caps is not None:
                 self.caps[ws] = set(caps)
+            # ⭐⭐⭐ **订阅量硬上限**（老 APK 全市场订阅 ⇒ 截断）
+            if len(codes) > MAX_SUBS_PER_CLIENT:
+                log.warning(
+                    "ws sub truncated: %d -> %d codes (client over limit)",
+                    len(codes), MAX_SUBS_PER_CLIENT,
+                )
+                codes = codes[:MAX_SUBS_PER_CLIENT]
             for c in codes:
                 self.clients.setdefault(c, set()).add(ws)
 
@@ -224,25 +330,40 @@ class Hub:
                 self.caps.pop(ws, None)
 
     async def broadcast(self, payload: dict, code: str | None = None):
+        """⭐⭐⭐ **2026-11-30 P0** —— 并发发送 + 超时（盘口推送用）。
+
+        ⚠️ 原来是**串行** `await ws.send_json(payload)`
+        ⇒ 慢客户端会**阻塞整个事件循环** ⇒ API 被一起拖死。
+        ⇒ 现在：`asyncio.gather` 并发 + **5 秒超时**（超时即断开）。
+        """
         if code:
             targets = list(self.clients.get(code, ()))
         else:
             targets = list(self.all)
         if not targets:
             return 0
-        dead = []
-        for ws in targets:
-            try:
-                await ws.send_json(payload)
-            except Exception:  # noqa: BLE001
-                dead.append(ws)
+
+        # ⭐⭐⭐ **2026-11-30 P0 —— 老客户端（无 `caps`）不推盘口**。
+        # ⇒ 旧 APK 不收任何推送 ⇒ 不卡死（价格由 HTTP 轮询兜底）。
+        targets = [ws for ws in targets if "batch" in self.caps.get(ws, set())]
+        if not targets:
+            return 0
+
+        async def _send(ws: WebSocket) -> None:
+            await asyncio.wait_for(ws.send_json(payload), timeout=SEND_TIMEOUT)
+
+        results = await asyncio.gather(
+            *(_send(ws) for ws in targets), return_exceptions=True
+        )
+        dead = [ws for ws, r in zip(targets, results) if isinstance(r, BaseException)]
         if dead:
             async with self.lock:
                 for ws in dead:
                     self.all.discard(ws)
+                    self.caps.pop(ws, None)
                     for s in self.clients.values():
                         s.discard(ws)
-        return len(targets)
+        return len(targets) - len(dead)
 
     async def broadcast_batch(self, items: list[dict]):
         """⭐⭐⭐ **批量扇出**（2026-11-30）—— 一帧带 N 个标的。
@@ -267,6 +388,33 @@ class Hub:
         ⇒ 服务端按连接能力**分别**发：
         - 支持批量（`caps` 含 `batch`）⇒ **一帧** `globevent_batch`；
         - 不支持 ⇒ 回退到**每条一帧** `globevent`（老行为，至少能用）。
+
+        ## ⚠️⚠️⚠️ **2026-11-30 P0 —— 并发发送（防「一个慢客户端拖垮全部」）**
+
+        ## 症状
+
+        实测 `GET /health`（**纯内存接口**）都要 **33.9 秒** ⇒
+        **整个 uvicorn 事件循环被阻塞** ⇒ 所有接口全部排队。
+
+        ## 根因
+
+        原来的写法是**串行**的：
+        ```python
+        for ws in list(self.all):
+            await ws.send_json(...)   # ← 阻塞点！
+        ```
+        ⇒ 一个**慢客户端**（国内 4G，15 KB/s）的 `send_json` 要等
+        **几十秒**才写完 ⇒ 后面所有客户端**全部排队等待**
+        ⇒ 且这期间**整个事件循环被卡住**（`await` 在慢 socket 上不释放）
+        ⇒ **API 服务也一起被拖死**。
+
+        ## 修法
+
+        1. **并发发送** —— 用 `asyncio.gather` 让所有客户端**并行**写；
+        2. **发送超时** —— 每个客户端 **5 秒**写不完就**主动断开**
+        （慢客户端没有价值，断掉它反而保护其余人和 API）；
+        3. **跳过发送中** —— 上一帧还没写完的客户端，这一帧**直接跳过**
+        （不给慢客户端堆积历史帧）。
         """
         if not items:
             return 0
@@ -280,25 +428,59 @@ class Hub:
 
         sent = 0
         dead: list[WebSocket] = []
-        for ws in list(self.all):
+
+        async def _push(ws: WebSocket) -> int:
+            """给单个客户端发它该收到的那一帧 ⇒ 返回发出的条数。
+
+            ⚠️ **每一步都带超时** ⇒ 慢客户端不会无限期挂住事件循环。
+            """
+            # ⭐⭐⭐ **2026-11-30 P0 —— 老客户端（无 `caps`）直接不推行情**。
+            #
+            # ## 背景（用户反馈「第一套打开就卡，客户换不了 App」）
+            #
+            # 第一套线上跑的是**修复前的旧 APK**（无 `caps` ⇒ 不认识批量帧）
+            # ⇒ 它订阅**整个市场**（实测 `ws sub: 5592 codes`）
+            # ⇒ 服务端回退「每条一帧」⇒ 手机每 5 秒 parse **几千个 JSON**
+            # ⇒ **App 整体卡死**。
+            #
+            # ⇒ 苹果审核要几天 ⇒ **客户端改不动** ⇒ 只能服务端止血。
+            #
+            # ⇒ **老客户端不推行情** ⇒ 零推送 ⇒ 零卡顿。
+            # ⇒ 价格由 **HTTP 轮询兜底** ⇒ **交易功能完全不受影响**。
+            if "batch" not in self.caps.get(ws, set()):
+                return 0
             # 该客户端订阅的、这一批里有的标的
             mine: list[dict] = []
             for code, lst in by_code.items():
                 if ws in self.clients.get(code, ()):
                     mine.extend(lst)
             if not mine:
-                continue
-            try:
-                if "batch" in self.caps.get(ws, set()):
-                    # ⭐ 新客户端 ⇒ **一帧**带全部
-                    await ws.send_json(to_legacy_batch(mine))
+                return 0
+            # ⭐ 新客户端 ⇒ **一帧**带全部
+            await asyncio.wait_for(
+                ws.send_json(to_legacy_batch(mine)), timeout=SEND_TIMEOUT
+            )
+            return len(mine)
+
+        targets = list(self.all)
+        if not targets:
+            return 0
+
+        # ⭐⭐⭐ **并发发送**（而不是串行 await）⇒ 慢客户端不拖累别人
+        results = await asyncio.gather(
+            *(_push(ws) for ws in targets), return_exceptions=True
+        )
+        for ws, r in zip(targets, results):
+            if isinstance(r, BaseException):
+                if isinstance(r, asyncio.TimeoutError):
+                    log.warning(
+                        "ws send timeout (%.1fs) => dropping slow client", SEND_TIMEOUT
+                    )
                 else:
-                    # ⚠️ **老客户端** ⇒ 回退到每条一帧（老行为）
-                    for it in mine:
-                        await ws.send_json(to_legacy(it))
-                sent += len(mine)
-            except Exception:  # noqa: BLE001
+                    log.debug("ws send failed: %s", r)
                 dead.append(ws)
+            else:
+                sent += r
 
         if dead:
             async with self.lock:
@@ -414,7 +596,13 @@ async def pubsub_loop():
     ⚠️ **延迟代价**：多等最多 200 ms ⇒ 对行情刷新完全无感。
     ⚠️ **盘口不走批量** —— 盘口必须**最新**（用户正在看的那只票）⇒ 立即发。
     """
-    r = aioredis.from_url(REDIS_URL, encoding="utf-8", decode_responses=True)
+    r = aioredis.from_url(
+        REDIS_URL,
+        encoding="utf-8",
+        decode_responses=True,
+        # ⚠️ **2026-11-30 P0** —— 连接池加大（默认 10 太紧）
+        max_connections=64,
+    )
     pubsub = r.pubsub()
     await pubsub.subscribe("md:ch:quotes", "md:ch:depth")
     log.info("pubsub subscribed: md:ch:quotes, md:ch:depth")

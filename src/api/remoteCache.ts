@@ -59,6 +59,7 @@ import {
   getLivePrice,
   getLivePrev,
   protectIndexCode,
+  notifyQuoteCodes,
 } from '../hooks/useLiveQuotes';
 import type { Quote } from '../types/market';
 import type { ApiWalletPnl } from './types';
@@ -292,6 +293,18 @@ export function applyRemoteQuotes(list: Quote[]): number {
    */
   const priceMap: Record<string, number> = {};
   /**
+   * ⭐⭐⭐ **2026-11-30 P0** —— **重建了 `Quote` 对象的 code 列表**。
+   *
+   * ## 为什么需要单独记
+   *
+   * `QUOTES[code]` 被换成**新对象** ⇒ 那些 `useLiveQuote(code)` 的
+   * 订阅者**必须**重渲染（他们读的 `quote` 字段变了）
+   * ⇒ 但「按 code 通知」只在 `setLiveQuotes` / `setLivePrices` 里发。
+   *
+   * ⇒ 这里显式收集 ⇒ 函数末尾调 `notifyQuoteCodes(rebuilt)`。
+   */
+  const rebuilt: string[] = [];
+  /**
    * ⭐⭐ **2026-11-26** —— **推送优先**：最近收到过推送的标的，
    *    不用 HTTP 快照覆盖价格。
    *
@@ -386,6 +399,7 @@ export function applyRemoteQuotes(list: Quote[]): number {
       ALL_QUOTES[q.code] = merged0;
       overridden.add(q.code);
       if (Number.isFinite(merged0.p) && !pushWins) priceMap[q.code] = merged0.p;
+      rebuilt.push(q.code);
       n++;
       continue;
     }
@@ -517,6 +531,7 @@ export function applyRemoteQuotes(list: Quote[]): number {
     ALL_QUOTES[q.code] = merged;
     overridden.add(q.code);
     if (Number.isFinite(merged.p) && !pushWins) priceMap[q.code] = merged.p;
+    rebuilt.push(q.code);
     n++;
   }
   // 同步到实时价格表（让页面立刻显示后端真实价）
@@ -534,6 +549,12 @@ export function applyRemoteQuotes(list: Quote[]): number {
     setLivePrices(priceMap);
     markRemotePricesReady();
   }
+  /**
+   * ⭐⭐⭐ **2026-11-30 P0** —— 通知「这些 code 的 `Quote` 对象被重建了」。
+   *
+   * ⇒ 订阅了它们的组件会重渲染（读到新字段）。
+   */
+  if (rebuilt.length) notifyQuoteCodes(rebuilt);
   return n;
 }
 

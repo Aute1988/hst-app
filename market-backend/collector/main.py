@@ -131,6 +131,7 @@ WS_CONN_IDLE_TTL = int(os.getenv("WS_CONN_IDLE_TTL", "120"))
 # 全局状态
 _state = {
     "last_values": {},       # code -> last_price（用于判断变化）
+    "last_cums": {},         # code -> (cum_vol, cum_amt) ⚠️ 2026-11-30：累计值转增量用
     "klines": defaultdict(dict),   # code -> {period: (o,h,l,c,v,a)}
     "universe": defaultdict(set),  # market -> set(code)
     "symbols": {},           # code -> meta
@@ -232,10 +233,24 @@ async def sync_universe_loop():
 def _agg_klines(quotes: list[dict]) -> list[tuple]:
     """把 tick 并入各周期 K 线，返回待写的行。
 
-    ⚠️ 港股 / 美股的 volume/amount 是**当日累计值** ⇒ 桶内取最新；
-       A 股是**增量** ⇒ 桶内求和。（见 kline_builder.merge_into）
+    ⚠️⚠️⚠️ **2026-11-30 P0 —— A 股资金流差 1.8 万倍的根因**。
+
+    ## 根因
+
+    数据源（tickflow）给的 `volume` / `amount` **对所有市场都是「当日累计值」**
+    （实测 `sh600519`：1m K 最后一根 `v=4775400` 与 `/market/quotes` 当日
+    `volume=4775400` **完全吻合**）。
+
+    老代码对 **A 股**用「桶内求和」⇒ 每轮轮询（5 秒一次）把当日累计值**再加一遍**
+    ⇒ `a` 放大上万倍 ⇒ `/market/fund-flow?market=CN` 算出 **70 万亿**
+    （老后端同期只有 **-37.89 亿**）。
+
+    ## 修法
+
+    **先累计转增量（`kb.delta_of`），再桶内求和** ⇒ 一天的分钟线求和 == 当日真实成交额。
     """
     rows: list[tuple] = []
+    last_cums = _state["last_cums"]
     for q in quotes:
         code = q.get("code")
         ts = q.get("t") or 0
@@ -245,15 +260,16 @@ def _agg_klines(quotes: list[dict]) -> list[tuple]:
         if not code or ts <= 0 or price <= 0:
             continue
 
-        # ⚠️ 只有 A 股是增量口径；港美股是累计口径
-        cumulative = (q.get("mkt") or "CN").upper() in ("HK", "US")
+        # ⭐ **累计值 → 增量**（所有市场统一；2026-11-30 P0）
+        dv, da = kb.delta_of(last_cums.get(code), int(vol), float(amt), ts)
+        last_cums[code] = (int(vol), float(amt), ts)
 
         buckets = _state["klines"][code]
         for period, sec in kb.PERIOD_SECONDS.items():
             bts = kb.bucket_ts(ts, period)
             key = str(bts)
             prev = buckets.get(key)
-            new = kb.merge_into(prev, (bts, price, vol, amt), cumulative=cumulative)
+            new = kb.merge_into(prev, (bts, price, dv, da), cumulative=False)
             buckets[key] = new
             o, h, l, c, v, a = new
             rows.append((code, period, bts, o, h, l, c, v, a))
@@ -409,26 +425,78 @@ async def poll_indices():
     if not items:
         return
 
-    r = await writer.redis_client.get()
-    pipe = r.pipeline(transaction=False)
-    for it in items:
-        pipe.set(
-            f"md:idx:{it['code']}",
-            json.dumps(it, ensure_ascii=False, separators=(",", ":")),
-        )
-        pipe.hset("md:idx:index", it["code"], it["front_code"])
-        pipe.publish(
-            "md:ch:quotes",
-            json.dumps(it, ensure_ascii=False, separators=(",", ":")),
-        )
-    await pipe.execute()
-    log.info("indices crawled: %d", len(items))
+    # ⚠️⚠️⚠️ **2026-11-30 P0 —— 整段包 try/except**（**指数推送全断的根因**）
+    #
+    # ## 症状
+    # 指数从 13:02 起**再也不更新**（`/market/indices` 返回 2.7 小时前的旧价），
+    # WS 也**收不到任何指数帧**。
+    #
+    # ## 根因
+    # `await pipe.execute()` 抛了 **一次** `redis.exceptions.ConnectionError:
+    # Too many connections`（Redis 连接池瞬时打满）⇒ 这个异常**逃出了**
+    # `poll_indices()` ⇒ 逃出 `index_loop()` 的 `while` 循环
+    # ⇒ **整个 `index_loop` 任务永久死掉** ⇒ 指数**再也不会**发布到 PubSub。
+    #
+    # 实测日志：
+    # ```
+    # 2026-11-30 13:02:19 ERROR [asyncio] Task exception was never retrieved
+    # future: <Task finished name='Task-5' coro=<index_loop() ...>
+    #   exception=ConnectionError('Too many connections')>
+    # ```
+    # （13:02 之前 09:30 也发生过一次 ⇒ 每次都是**永久停摆**。）
+    #
+    # ## 修法
+    # ① `poll_indices()` **整体**包 try/except ⇒ 单次失败只丢一轮，不死任务；
+    # ② `index_loop()` **再包一层** try/except + 退避 ⇒ 万一还有别的异常
+    #    也不会让任务永久消失；
+    # ③ Redis 连接失败时**重建连接**（`writer.redis_client.close()`）⇒
+    #    池里坏连接被丢弃，下次能拿到新连接。
+    try:
+        r = await writer.redis_client.get()
+        pipe = r.pipeline(transaction=False)
+        for it in items:
+            pipe.set(
+                f"md:idx:{it['code']}",
+                json.dumps(it, ensure_ascii=False, separators=(",", ":")),
+            )
+            pipe.hset("md:idx:index", it["code"], it["front_code"])
+            pipe.publish(
+                "md:ch:quotes",
+                json.dumps(it, ensure_ascii=False, separators=(",", ":")),
+            )
+        await pipe.execute()
+        log.info("indices crawled: %d", len(items))
+    except Exception as e:  # noqa: BLE001
+        # ⚠️ **不能 raise** ⇒ 否则 `index_loop` 任务直接死掉（指数永久停摆）
+        log.warning("index write failed: %s", e)
+        # ⚠️ 丢掉可能已损坏的连接 ⇒ 下轮重建
+        try:
+            await writer.redis_client.close()
+        except Exception:  # noqa: BLE001
+            pass
 
 
 async def index_loop():
-    """指数轮询（5 秒）。"""
+    """指数轮询（5 秒）。
+
+    ⚠️⚠️⚠️ **2026-11-30 P0 —— 任务**绝不能**因单次异常而死掉**。
+    #
+    # 背景：`poll_indices()` 曾在一次 `ConnectionError` 后**永久停摆**（13:02 起）
+    # ⇒ 指数再也不推 ⇒ 前端指数卡一直是旧价。
+    # ⇒ 这里加**双层保护**（内层 `poll_indices` 已 catch，这里再兜一层）
+    # ⇒ 任何未预料的异常都只是**跳过一轮**，5 秒后自动重试。
+    """
     while not _stop.is_set():
-        await poll_indices()
+        try:
+            await poll_indices()
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:  # noqa: BLE001
+            log.warning("index loop iteration failed: %s", e)
+            try:
+                await writer.redis_client.close()
+            except Exception:  # noqa: BLE001
+                pass
         await asyncio.sleep(5)
 
 

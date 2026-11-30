@@ -107,7 +107,7 @@ function makeKey(market: string | undefined, codes?: string[]): string {
 }
 
 /**
- * 共享缓存版行情拉取。
+   * 共享缓存版行情拉取。
  *
  * @param market 市场；`undefined` = 全部
  * @param codes  指定代码（**前端纯代码**）；传了则只拉这几只
@@ -116,6 +116,17 @@ function makeKey(market: string | undefined, codes?: string[]): string {
  * ⚠️⚠️ **2026-11-29** —— **全市场（不带 `codes`）走 `light=1`**：
  *    后端只返回列表页必要字段 ⇒ 体积减少约 70%（7.3MB → 2.2MB）。
  *    带 `codes` 时**必须**走全字段（详情页要市值 / 主动买卖）。
+ *
+ * ⭐⭐⭐ **2026-11-30 P0** —— **`enrich=0`（不触发腾讯爬取）**。
+ *
+ * ## 为什么
+ *
+ * 后端 `enrich=1`（默认）会**同步爬腾讯**（每标的 120ms 间隔）
+ * ⇒ **阻塞 uvicorn 事件循环** ⇒ 实测 `GET /health`（纯内存接口）
+ *    都要 **33.9 秒** ⇒ 所有接口排队 ⇒ 前端轮询持续触发 ⇒ 恶性循环。
+ *
+ * ⇒ 轮询 / 列表 / 快照一律 **`enrich=0`**（只读 Redis 缓存，< 100ms）。
+ * ⇒ 只有**详情页**（`fetchQuotes` 的 `enrich=1`）才需要增强字段。
  */
 export async function fetchQuotesShared(
   market?: 'CN' | 'HK' | 'US',

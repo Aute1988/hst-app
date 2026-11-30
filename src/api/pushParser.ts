@@ -74,7 +74,12 @@
  *
  * ⇒ 现在：① 解析路径修正；② HTTP 轮询**保留**（兜底），两条通道并存。
  */
-import { toFrontDisambiguated } from '../api/codeAdapter';
+import {
+  toFrontDisambiguated,
+  isIndexCode,
+  indexFrontOf,
+  canonicalIndexBack,
+} from '../api/codeAdapter';
 
 /**
  * ⭐⭐⭐ **2026-11-28 修复（P0）—— 推送里的「同码不同物」消歧**。
@@ -106,6 +111,43 @@ function toFrontSafe(backCode: string, name?: string): string {
   return toFrontDisambiguated(backCode, name);
 }
 
+/**
+ * ⭐⭐⭐ **2026-11-30 P0（方案 B）** —— 构造一条推送行情。
+ *
+ * ## 为什么统一走这里
+ *
+ * 指数的实时价要写进 **`indexPrices`（后端码做键）**
+ * ⇒ 必须在解析阶段就**保留后端码**（`backCode`）
+ * ⇒ 否则 `sh000001` 被转成 `SH` 后就再也找不回后端码了。
+ *
+ * ## 判定「是指数」
+ *
+ * - 后端码能被 `indexFrontOf()` 映射到前端指数码（`sh000001` → `SH`）
+ * - 或前端码本身 `isIndexCode()`（`SH` / `DJI`）
+ *
+ * ⚠️ ETF（`usSH` / `gb_sh`）**映射不到**指数码 ⇒ 不会误判。
+ */
+function makeQuote(
+  backCode: string,
+  name: string | undefined,
+  p: number,
+  prev?: number,
+  t?: number,
+): PushQuote {
+  const front = toFrontSafe(backCode, name);
+  /**
+   * ⭐ **后端码 → 前端码**的权威映射命中 ⇒ 一定是指数。
+   *
+   * ⚠️ `indexFrontOf` 只覆盖**已知指数后端码** ⇒ ETF 不受影响。
+   */
+  const idxFront = indexFrontOf(backCode);
+  if (idxFront || isIndexCode(front)) {
+    /** ⭐ **规范化** ⇒ 与 HTTP 快照写进**同一把键** */
+    return { p, prev, t, backCode: canonicalIndexBack(backCode) };
+  }
+  return { p, prev, t };
+}
+
 /** 后端推送的原始消息（与 `src/api/socket.ts` 的 `SocketMessage` 同构） */
 export interface RawPushMessage {
   actions?: string;
@@ -131,6 +173,16 @@ export interface PushQuote {
    * 必须用它判断「这条推送是不是已经过期」⇒ 过期的**直接丢弃**。
    */
   t?: number;
+  /**
+   * ⭐⭐⭐ **2026-11-30 P0（方案 B）** —— **后端原始代码**。
+   *
+   * ⚠️ `key` 是**前端纯码**（`SH`）⇒ 丢了后端码
+   *    ⇒ 就没法往 `indexPrices`（**后端码**做键）里写
+   *    ⇒ 指数走不了 WS 实时推送。
+   *
+   * ⇒ 只有**指数**才需要（个股仍用前端纯码）。
+   */
+  backCode?: string;
 }
 
 /** `klineZfb` 单条 */
@@ -261,7 +313,8 @@ export function parsePushQuotes(m: RawPushMessage): Record<string, PushQuote> | 
       if (p == null) continue;
       const prev = pickPrev(kd?.pre_close, kd?.prev);
       const t = typeof kd?.t === 'number' && Number.isFinite(kd.t) ? kd.t : undefined;
-      map[toFrontSafe(code, kd?.name)] = { p, prev, t };
+      const q = makeQuote(code, kd?.name, p, prev, t);
+      map[toFrontSafe(code, kd?.name)] = q;
     }
     return Object.keys(map).length ? map : null;
   }
@@ -281,7 +334,7 @@ export function parsePushQuotes(m: RawPushMessage): Record<string, PushQuote> | 
     const prev = pickPrev(kd?.pre_close, kd?.prev);
     const t = typeof kd?.t === 'number' && Number.isFinite(kd.t) ? kd.t : undefined;
     /** ⚠️ 用 `name` 消歧（防 ETF 与指数同码） */
-    return { [toFrontSafe(code, kd?.name)]: { p, prev, t } };
+    return { [toFrontSafe(code, kd?.name)]: makeQuote(code, kd?.name, p, prev, t) };
   }
 
   /* ---------- ② `klineZfb`（数组） ---------- */
@@ -304,7 +357,8 @@ export function parsePushQuotes(m: RawPushMessage): Record<string, PushQuote> | 
       const p = pickPrice(lk.p, lk.c, lk.close);
       if (p == null) continue;
       /** ⚠️ 用 `name` 消歧（防 ETF 与指数同码） */
-      map[toFrontSafe(code, raw?.cury?.name ?? raw?.name)] = { p };
+      const nm = raw?.cury?.name ?? raw?.name;
+      map[toFrontSafe(code, nm)] = makeQuote(code, nm, p);
     }
     return Object.keys(map).length ? map : null;
   }
@@ -315,7 +369,7 @@ export function parsePushQuotes(m: RawPushMessage): Record<string, PushQuote> | 
     | undefined;
   if (single?.code) {
     const p = pickPrice(single.p, single.price, single.last, single.c);
-    if (p != null) return { [toFrontSafe(single.code, single.name)]: { p } };
+    if (p != null) return { [toFrontSafe(single.code, single.name)]: makeQuote(single.code, single.name, p) };
   }
 
   return null;
