@@ -23,6 +23,11 @@ expo-env.d.ts
 *.apk
 *.aab
 
+# ⚠️ **2026-11-30** —— H5（Web）导出产物
+#    `npx expo export --platform web --output-dir dist-web`
+#    ⇒ 是**构建产物**，不入库（由 `npm run build:h5` 重新生成）
+dist-web/
+
 # ⚠️ 打包产物（zip）—— 必须忽略！
 #    `hst-app-full-*.zip` 含完整 node_modules，体积 170MB+，
 #    超过 GitHub 单文件 100MB 限制 ⇒ `git add -A` 会让远程构建脚本推送失败。
