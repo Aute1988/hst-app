@@ -65,6 +65,16 @@ _SINA_ALIAS = {
     "hf_YM": "hf_YM",
 }
 
+# ⚠️⚠️⚠️ **2026-11-30 P0 —— 不走新浪的指数**（新浪的 `hf_YM` 是**期货**）
+#
+# 新浪 `hf_YM` = 道琼斯**期货**（`hf_` 前缀 = futures）
+#   实测 2026-11-30：期货 50961.40 vs 腾讯现货 50774.94 ⇒ **差 186 点**
+#   ⇒ 用户反馈「道琼斯指数跟最新的查了 200 点」
+#
+# ⇒ 道琼斯强制走腾讯 `usDJI`（**现货**）；对外码仍保持 `hf_YM` 不变
+#    （前端 `IDX_BACK2FRONT` 依赖这个码）。
+_SINA_SKIP = {"hf_YM"}
+
 # 新浪代码 → 前端纯代码（对齐前端 `IDX_BACK2FRONT`）
 FRONT_CODE = {
     "sh000001": "SH",
@@ -134,8 +144,37 @@ def _f(v: str) -> float:
 
 
 async def fetch_sina(codes: Iterable[str]) -> dict[str, dict]:
-    """新浪指数行情。"""
-    codes = list(codes)
+    """新浪指数行情。
+
+    ⚠️⚠️⚠️ **2026-11-30 P0 —— 道琼斯必须走腾讯「现货」，不能走新浪「期货」**。
+
+    ## 症状
+
+    用户反馈「道琼斯指数跟最新的查了 200 点」。
+
+    ## 根因
+
+    新浪的 `hf_YM` 是**道琼斯期货**（`hf_` = 期货）：
+
+    ```
+    hf_YM = 50961.400  (期货，实时跳动)
+    usDJI = 50774.94   (现货，11-27 收盘)
+    ⇒ 差 186 点 ≈ 用户说的 200 点
+    ```
+
+    而 `gb_$ixic` / `gb_$inx` 新浪**不支持**（新浪不认 `$`）
+    ⇒ 它们自动落到腾讯 ⇒ 拿到的是**现货** ⇒ 纳斯达克/标普是对的。
+
+    ⇒ 只有道琼斯被新浪截胡 ⇒ 只有道琼斯差 200 点。
+
+    ## 修法
+
+    `hf_YM` **不向新浪请求** ⇒ 强制落到腾讯 `usDJI`（现货）。
+
+    ⚠️ 新浪确实有道指现货（`gb_dji`），但那套码与前端 `IDX_BACK2FRONT`
+       的 `hf_YM` 不一致 ⇒ 保持 `hf_YM` 这个对外码不变，只换数据源。
+    """
+    codes = [c for c in codes if c not in _SINA_SKIP]
     if not codes:
         return {}
     url = SINA_URL + ",".join(codes)
@@ -172,15 +211,42 @@ async def fetch_sina(codes: Iterable[str]) -> dict[str, dict]:
                 "t": int(time.time()),
             }
         else:
-            # 通用：名称,今开,昨收,最新,最高,最低,...,成交量,成交额,...,日期,时间
-            name = f[0]
-            op = _f(f[1])
-            prev = _f(f[2])
-            last = _f(f[3])
-            high = _f(f[4])
-            low = _f(f[5])
-            vol = _f(f[8]) if len(f) > 8 else 0.0
-            amt = _f(f[9]) if len(f) > 9 else 0.0
+            # ⚠️⚠️⚠️ **2026-11-30 P0 —— 新浪 `rt_hk*` 的字段比通用格式多一个前导码**
+            #
+            # ## 实测（2026-11-30）
+            #
+            # ```
+            # rt_hkHSI="HSI,恒生指数,22808.020,22694.770,22949.090,22703.960,22902.430,..."
+            #                   f0    f1       f2        f3        f4        f5        f6
+            #                 码    名称     今开      昨收      最高      最低      最新
+            # ```
+            #
+            # 通用 A 股格式是 `名称,今开,昨收,最新,最高,最低`（无前导码）
+            # ⇒ `rt_hk*` **整体右移一位**
+            # ⇒ 老代码按 `f[3]=最新` 读 ⇒ **读到的是昨收**（22694.77）
+            # ⇒ 用户看到「恒生指数差了 200 点」（真实 22902.43）
+            #
+            # ⇒ 港股指数单独按 `f[2..6]` 解析。
+            if code.startswith("rt_hk"):
+                # rt_hk：f0=码 f1=名称 f2=今开 f3=昨收 f4=最高 f5=最低 f6=最新
+                name = f[1] if len(f) > 1 else code
+                op = _f(f[2]) if len(f) > 2 else 0.0
+                prev = _f(f[3]) if len(f) > 3 else 0.0
+                last = _f(f[6]) if len(f) > 6 else 0.0
+                high = _f(f[4]) if len(f) > 4 else 0.0
+                low = _f(f[5]) if len(f) > 5 else 0.0
+                vol = _f(f[11]) if len(f) > 11 else 0.0
+                amt = _f(f[12]) if len(f) > 12 else 0.0
+            else:
+                # 通用：名称,今开,昨收,最新,最高,最低,...,成交量,成交额,...,日期,时间
+                name = f[0]
+                op = _f(f[1])
+                prev = _f(f[2])
+                last = _f(f[3])
+                high = _f(f[4])
+                low = _f(f[5])
+                vol = _f(f[8]) if len(f) > 8 else 0.0
+                amt = _f(f[9]) if len(f) > 9 else 0.0
             out[code] = {
                 "code": code, "name": name, "mkt": market_of(code),
                 "p": last, "prev": prev,
