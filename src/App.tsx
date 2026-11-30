@@ -190,32 +190,24 @@ function SocketGate({ children }: { children: React.ReactNode }) {
   }, []);
 
   /**
-   * 清单就绪 ⇒ 订阅行情推送（自建后端）。
+   * ⭐⭐⭐ **2026-11-30** —— **全市场订阅已移除**（改「按需推送」）。
    *
-   * ⚠️ **不依赖登录态** —— 我们的网关不鉴权。
+   * ## 为什么
+   *
+   * 原来这里订阅**整个市场**（实测 `ws sub: 20868 codes`）
+   * ⇒ 服务端每 200ms 发一帧含 **~2441 项**的 JSON（**~500 KB/帧**）
+   * ⇒ 手机每 200ms parse 500 KB ⇒ **打开 App 超 10 秒就卡死**。
+   *
+   * ## 现在
+   *
+   * 订阅由 **`useLiveQuote` / `usePriceTick`** 自动登记（见 `src/api/liveDemand.ts`）
+   * ⇒ 只有**屏幕上真在显示**的几十个标的会收到推送。
+   *
+   * ⚠️ **老后端 socket（`api.socket`）的订阅保留** ——
+   *    它是**账户/交易/消息**通道，行情由我们的自建后端提供。
    */
   useEffect(() => {
     if (isAuditMode()) return;
-    const codes = pushCodes();
-    if (!codes.length) return;
-    void api.marketSocket.subscribeMarketPush(codes).catch(() => {});
-  }, [universeVersion]);
-
-  /**
-   * 清单就绪 / 登录态变化 ⇒ 重新订阅（补上之前漏掉的标的）。
-   *
-   * ⭐ **2026-11-16 P0 修复** —— 登录态变化时**必须重新订阅**。
-   *
-   * 原问题：`SocketGate` 首次连接时 **token 往往还没恢复**
-   * ⇒ `POST /user/sub` 带空 token ⇒ 后端返 `40100`
-   * ⇒ **订阅静默失败**（`subscribeQuotePush` 内部 `catch` 吞掉）
-   * ⇒ 之后即使 token 恢复了，**也没有重新订阅** ⇒ 推送永远不生效。
-   *
-   * ⇒ 现在依赖 `logged`（登录态）而不是单纯的「清单版本」，token 就绪后必重订阅。
-   */
-  useEffect(() => {
-    if (isAuditMode()) return;
-    if (!logged) return;
     const codes = pushCodes();
     if (!codes.length) return;
     void api.socket.subscribeQuotePush(codes).catch(() => {});

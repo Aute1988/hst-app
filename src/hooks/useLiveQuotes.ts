@@ -22,6 +22,7 @@ import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from '
 import { QUOTES, findQuote } from '../data/quotes';
 import { direction, calcChange } from '../utils/format';
 import { useTabVisible } from '../navigation/tabVisibility';
+import { demandLive } from '../api/liveDemand';
 import type { Quote } from '../types/market';
 
 /** 实时价格表（覆盖静态 QUOTES.p） */
@@ -678,6 +679,32 @@ export interface LiveQuote {
 export function useLiveQuote(code: string): LiveQuote {
   useSyncExternalStore(subscribe, getVersion, getVersion);
   /**
+   * ⭐⭐⭐ **2026-11-30** —— **按需推送：自动登记该标的的实时价需求**。
+   *
+   * ## 为什么
+   *
+   * 原来 App 订阅**整个市场**（实测 `ws sub: 20868 codes`）
+   * ⇒ 服务端每 200ms 发一帧含 ~2441 项的 JSON（**~500 KB/帧**）
+   * ⇒ 手机每 200ms parse 500 KB ⇒ **打开 App 超 10 秒就卡死**。
+   *
+   * ## 修法
+   *
+   * 组件用实时价 ⇒ 登记需求 ⇒ 服务端**只推这个 code**。
+   * 组件卸载 ⇒ 需求自动注销 ⇒ 退订。
+   *
+   * ⇒ 全站只有 `useLiveQuote` / `usePriceTick` 取实时价
+   * ⇒ 在这里登记 ⇒ **一处改动，全站生效，且不会漏**。
+   *
+   * ⚠️ **指数不登记** —— 指数行情由 `/market/indices` 提供（HTTP），不走推送。
+   */
+  useEffect(() => {
+    if (!code) return;
+    const raw0 = findQuote(code);
+    /** 指数位不订阅推送（`/market/indices` 已覆盖）⇒ 省流量 */
+    if (raw0?.idx) return;
+    return demandLive(code);
+  }, [code]);
+  /**
    * ⚠️ 用 `findQuote()`：行业板块的成分股不在主行情表 `QUOTES` 里
    *   （见 `src/data/sectorStocks.ts`）。
    */
@@ -729,6 +756,24 @@ export function usePriceTick(code: string): number {
 /** 批量订阅：返回 code → 最新价 的映射 */
 export function useLivePriceMap(codes: string[]): Record<string, number> {
   const v = useSyncExternalStore(subscribe, getVersion, getVersion);
+  /**
+   * ⭐⭐⭐ **2026-11-30** —— **按需推送：批量登记**（跑马灯 / 榜单等）。
+   *
+   * 批量取价的场景（`useLivePriceMap`）**没有**逐个走 `useLiveQuote`
+   * ⇒ 必须在这里**一次性登记**这批 code ⇒ 否则收不到推送。
+   */
+  useEffect(() => {
+    const releases: Array<() => void> = [];
+    for (const c of codes) {
+      if (!c) continue;
+      /** 指数不订阅推送（`/market/indices` 已覆盖） */
+      if (QUOTES[c]?.idx) continue;
+      releases.push(demandLive(c));
+    }
+    return () => {
+      for (const r of releases) r();
+    };
+  }, [codes]);
   return useCallback(() => {
     const map: Record<string, number> = {};
     codes.forEach((c) => {

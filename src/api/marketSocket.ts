@@ -28,6 +28,12 @@
  */
 import { toBack } from './codeAdapter';
 import { MARKET_SOCKET_HOST } from './config';
+import {
+  setDemandSink,
+  markSent,
+  markUnsent,
+  pendingSubCodes,
+} from './liveDemand';
 
 const SOCKET_PORT = 2348;
 
@@ -56,6 +62,10 @@ let manuallyClosed = false;
 let reconnectAttempts = 0;
 let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
 const handlers = new Set<PushHandler>();
+/**
+ * ⚠️ **2026-11-30** —— `subscribed` 现在只装**按需登记**的 code
+ *   （见 `liveDemand.ts`）⇒ 重连补发也只补这几十个。
+ */
 const subscribed = new Set<string>();
 let seq = 0;
 
@@ -172,6 +182,55 @@ export async function subscribeMarketPush(codes: string[]): Promise<void> {
   back.forEach((c) => subscribed.add(c));
   connectMarketSocket();
   await sendSub(back);
+}
+
+/**
+ * ⭐⭐⭐ **2026-11-30** —— **按需订阅**（可见集登记器驱动）。
+ *
+ * ## 为什么
+ *
+ * 原来 App 订阅**整个市场**（实测 `ws sub: 20868 codes`）
+ * ⇒ 服务端每 200ms 发一帧含 **~2441 项**的 JSON（**~500 KB/帧**）
+ * ⇒ 手机每 200ms parse 500 KB ⇒ **打开 App 超 10 秒就卡死**。
+ *
+ * ## 现在
+ *
+ * 只订阅**屏幕上真在显示**的几十个标的（`liveDemand.ts` 登记）
+ * ⇒ 帧体积从 ~500 KB 降到 **几 KB** ⇒ 不卡。
+ *
+ * ⚠️ **老版 APK 不受影响** —— 它不带 `caps` ⇒ 服务端回退单帧格式。
+ */
+setDemandSink((add, remove) => {
+  const addBack = add.map((c) => toBack(c));
+  const rmBack = remove.map((c) => toBack(c));
+  if (addBack.length) {
+    addBack.forEach((c) => subscribed.add(c));
+    markSent(addBack);
+    void sendSub(addBack);
+  }
+  if (rmBack.length) {
+    rmBack.forEach((c) => subscribed.delete(c));
+    markUnsent(rmBack);
+    void sendUnsub(rmBack);
+  }
+});
+
+/** 发送退订 */
+async function sendUnsub(codes: string[]): Promise<void> {
+  if (!codes.length || !sock || sock.readyState !== 1) return;
+  seq += 1;
+  try {
+    sock.send(
+      JSON.stringify({
+        actions: '/user/unsub',
+        method: 'POST',
+        code: `${seq}-userunsub`,
+        data: { action: 'unsub', codes },
+      }),
+    );
+  } catch {
+    /* ignore */
+  }
 }
 
 /** 退订 */
