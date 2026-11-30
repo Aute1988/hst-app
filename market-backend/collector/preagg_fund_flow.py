@@ -48,6 +48,7 @@ import time
 from datetime import datetime, timedelta, timezone
 
 import writer
+import daily_fill  # noqa: E402
 
 log = logging.getLogger("preagg")
 
@@ -135,9 +136,19 @@ async def compute_market_flow(market: str, days: int = 1) -> dict | None:
     trend: list[dict] = []
 
     # ---- ② 逐日计算 ----
+    #
+    # ⚠️⚠️⚠️ **2026-11-30 —— 改用「日线」**（用户决策：
+    #   「以后直接在盘后用日线算不可以吗，不是更快吗。这个有必要分钟吗」）
+    #
+    # | | 分钟线（旧） | 日线（新） |
+    # |---|---|---|
+    # | CN 单日行数 | **134 万** | **5,581** |
+    # | 单次耗时 | **16 秒**（5 日 54 秒） | **< 0.5 秒** |
+    # | CLV 噪声 | 每分钟算一次 ⇒ 大 | 每天算一次 ⇒ **更准** |
+    # | 数据可靠性 | 依赖实时采集（今天 bug 源头） | 依赖日线（一直干净） |
     for ds in trading_days:
-        bars = await writer.ticks_for_day(mkt, ds)
-        # ⚠️ **「有 bar」≠「有成交」** —— 港股周六会写入**占位 bar**
+        bars = await writer.daily_bars_for_day(mkt, ds)
+        # ⚠️ **「有 bar」≠「有成交」** —— 停牌股会写入**占位 bar**
         #    （`o=h=l=c`、成交额 `a=0`）⇒ 必须按**有效成交额**过滤。
         bars = [
             r for r in bars
@@ -414,6 +425,16 @@ async def preagg_loop(
                 if await _already_ran_today(market, now):
                     continue
                 log.info("preagg fund flow trigger: %s", market)
+
+                # ⭐⭐⭐ **先补日线，再算资金流**（2026-11-30）
+                #
+                # 资金流已改成**用日线算** ⇒ 日线缺一天，资金流就少一天。
+                # ⇒ 每次触发预聚合前，**先确保当天的日线 K 线已回填**。
+                try:
+                    await daily_fill.ensure_daily_klines(market)
+                except Exception as e:  # noqa: BLE001
+                    log.warning("daily fill %s failed: %s", market, e)
+
                 for days in days_list:
                     await run_market_preagg(market, days)
                 await _mark_ran(market, now)

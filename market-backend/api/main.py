@@ -1762,12 +1762,18 @@ async def fund_flow(
     # ## 修法
     #
     # ① 用 `trading_days_for_market` 取**真正有数据的交易日**（去重）；
-    # ② **大盘口径改为「在 PG 侧直接聚合」**，不把 134 万行拉到 Python ——
-    #    见下方 `_fund_flow_market_sql` 的说明。
+    # ② ⚠️⚠️ **2026-11-30 —— 改用「日线」**（用户决策：「以后直接在盘后用日线算
+    #    不可以吗，不是更快吗。这个有必要分钟吗」）⇒ **5,581 行/天**，
+    #    耗时 **16 秒 → < 0.5 秒**，且不再依赖分钟线采集口径。
     trading_days = await writer.trading_days_for_market(mkt, days)
 
     for ds in trading_days:
-        bars = await writer.ticks_for_day(mkt, ds)
+        # ⚠️⚠️⚠️ **2026-11-30 —— 改用「日线」**（与 `preagg_fund_flow` 口径一致）
+        #
+        # 用户决策：「以后直接在盘后用日线算不可以吗，不是更快吗。这个有必要分钟吗」
+        # ⇒ CN 单日 **134 万行 → 5,581 行**；耗时 **16 秒 → < 0.5 秒**
+        # ⇒ 且彻底摆脱「分钟线采集口径」类问题（2026-11-30 的 70 万亿 bug 就是那来的）
+        bars = await writer.daily_bars_for_day(mkt, ds)
         # ⚠️ **「有 bar」≠「有成交」** —— 港股周六会写入**占位 bar**
         # （`o=h=l=c`、成交额 `a=0`、时间戳 `00:00:00+08`）
         # ⇒ 老逻辑 `if not bars:` 判断为「有数据」⇒ **不触发回退**
@@ -1797,8 +1803,8 @@ async def fund_flow(
         #
         # ⇒ **每根 bar 的流入 + 流出 ≡ 该 bar 的成交额**（守恒）。
         #
-        # ⚠️ **分档阈值用「全市场分钟成交额分位数」**（与个股同一套逻辑），
-        #    避免绝对阈值在「1m 聚合值」上量级错位。
+        # ⚠️ **分档阈值用「全市场当日成交额分位数」**（与个股同一套逻辑），
+        #    避免绝对阈值在「聚合值」上量级错位。
         day_amounts: list[float] = []
         day_rows: list[tuple[float, float, float, float, float]] = []
         for r in bars:
