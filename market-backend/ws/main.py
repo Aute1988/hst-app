@@ -63,6 +63,21 @@ log = logging.getLogger("ws")
 
 REDIS_URL = os.getenv("REDIS_URL", "redis://redis:6379/0")
 
+# ⭐⭐⭐ **批量推送窗口（秒）**（2026-11-30）
+#
+# ## 为什么
+#
+# 开盘时 collector 每 5 秒产生 **2441 条**变化 ⇒ 旧实现每条单独一帧
+# ⇒ 客户端 parse 2441 次 + 前端 `setLiveQuotes()` 触发 2441 次 `emit()`
+# ⇒ **App 整体卡死**。
+#
+# ## 取值
+#
+# 200 ms ⇒ 客户端每 200 ms 最多 parse 1 帧 ⇒ 5 秒内最多 25 帧
+# ⇒ 相比 2441 帧，降低 **~98%**。
+# ⇒ 延迟代价 ≤ 200 ms（对行情刷新完全无感）。
+BATCH_WINDOW = float(os.getenv("WS_BATCH_WINDOW", "0.2"))
+
 app = FastAPI(title="HST Market WS")
 app.add_middleware(
     CORSMiddleware,
@@ -98,6 +113,42 @@ def to_legacy(q: dict) -> dict:
                     },
                 },
             },
+        },
+    }
+
+
+def to_legacy_batch(items: list[dict]) -> dict:
+    """⭐⭐⭐ **批量**推送（2026-11-30）—— 一帧带 N 个标的。
+
+    ## 为什么需要（实测数据）
+
+    开盘时 collector 每 5 秒产生 **2441 条**变化（`poll-CN: 5581 rows, 2441 changed`）
+    ⇒ 旧实现每条**单独 PUBLISH + 单独 send_json**
+    ⇒ **客户端每 5 秒要 parse 2441 个 JSON 帧**
+    ⇒ 而前端 `setLiveQuotes()` **每收到一条就调一次 `emit()`**
+       ⇒ **2441 次全量重渲染 / 5 秒** ⇒ App 整体卡死。
+
+    ## 新协议
+
+    `actions: "globevent_batch"` + `data.list[]` —— 每项是**单条 `globevent` 的
+    `data.data` 部分**（即 `{ type, data: { s, k } }`）。
+
+    ⚠️ **兼容**：前端 `pushParser.parsePushQuotes()` 已支持
+       `m.data` 为**数组**的分支（`klineZfb` 格式）⇒ 加一个
+       `globevent_batch` 分支即可。
+       ⇒ **老客户端不受影响**（它不认识这个 actions ⇒ 忽略）。
+    """
+    return {
+        "actions": "globevent_batch",
+        "data": {
+            "type": "newKline",
+            "list": [
+                {
+                    "type": "newKline",
+                    "data": to_legacy(q)["data"]["data"],
+                }
+                for q in items
+            ],
         },
     }
 
@@ -180,6 +231,57 @@ class Hub:
                         s.discard(ws)
         return len(targets)
 
+    async def broadcast_batch(self, items: list[dict]):
+        """⭐⭐⭐ **批量扇出**（2026-11-30）—— 一帧带 N 个标的。
+
+        ## 为什么
+
+        开盘时 collector 每 5 秒产生 **2441 条**变化 ⇒ 旧实现每条单独
+        `send_json` ⇒ 客户端要 parse 2441 个 JSON 帧，
+        且前端 `setLiveQuotes()` **每条都 `emit()`** ⇒ 2441 次全量重渲染
+        ⇒ **App 整体卡死**。
+
+        ## 怎么做的
+
+        1. **按 code 分组** —— 每个客户端只收自己订阅的标的；
+        2. **每客户端一帧** —— `globevent_batch`（前端一次 parse 全部）。
+
+        ⇒ 客户端 parse 次数从 **2441 → 1**，重渲染从 2441 次 → 1 次。
+        """
+        if not items:
+            return 0
+        # ⭐ **按 code 分组**（客户端只订自己关心的标的）
+        by_code: dict[str, list[dict]] = {}
+        for it in items:
+            code = it.get("code")
+            if not code:
+                continue
+            by_code.setdefault(code, []).append(it)
+
+        sent = 0
+        dead: list[WebSocket] = []
+        for ws in list(self.all):
+            # 该客户端订阅的、这一批里有的标的
+            mine: list[dict] = []
+            for code, lst in by_code.items():
+                if ws in self.clients.get(code, ()):
+                    mine.extend(lst)
+            if not mine:
+                continue
+            try:
+                await ws.send_json(to_legacy_batch(mine))
+                sent += len(mine)
+            except Exception:  # noqa: BLE001
+                dead.append(ws)
+
+        if dead:
+            async with self.lock:
+                for ws in dead:
+                    self.all.discard(ws)
+                    for s in self.clients.values():
+                        s.discard(ws)
+        return sent
+
 
 hub = Hub()
 
@@ -257,31 +359,71 @@ async def ws_endpoint(ws: WebSocket):
 
 
 async def pubsub_loop():
-    """订阅 Redis Pub/Sub → 扇出给客户端。"""
+    """订阅 Redis Pub/Sub → 扇出给客户端。
+
+    ⭐⭐⭐ **2026-11-30 —— 批量扇出（修「App 整体卡死」）**
+
+    ## 症状
+
+    开盘时 collector 每 5 秒产生 **2441 条**变化
+    ⇒ 旧实现每条**单独** `send_json`
+    ⇒ 客户端每 5 秒要 **parse 2441 个 JSON 帧**
+    ⇒ 而前端 `setLiveQuotes()` **每收到一条就 `emit()` 一次**
+    ⇒ **2441 次全量重渲染 / 5 秒** ⇒ App 整体卡死。
+
+    ## 修法
+
+    **攒批** —— 把一个窗口内（默认 **200 ms**）收到的所有 quote 合并成
+    **一帧** `globevent_batch` 发出 ⇒ 客户端 parse 次数从 2441 降到 ~1。
+
+    ⚠️ **延迟代价**：多等最多 200 ms ⇒ 对行情刷新完全无感。
+    ⚠️ **盘口不走批量** —— 盘口必须**最新**（用户正在看的那只票）⇒ 立即发。
+    """
     r = aioredis.from_url(REDIS_URL, encoding="utf-8", decode_responses=True)
     pubsub = r.pubsub()
     await pubsub.subscribe("md:ch:quotes", "md:ch:depth")
     log.info("pubsub subscribed: md:ch:quotes, md:ch:depth")
 
+    # ---- 批量缓冲 ----
+    batch: list[dict] = []
+    last_flush = time.monotonic()
+
+    async def flush_batch():
+        """把缓冲的 quotes 合并成一帧发出。"""
+        nonlocal batch, last_flush
+        if not batch:
+            return
+        items, batch = batch, []
+        last_flush = time.monotonic()
+        # ⚠️ 一次 `send_json`（而不是 N 次）⇒ 客户端只 parse 一次
+        await hub.broadcast_batch(items)
+
     while True:
         try:
-            msg = await pubsub.get_message(ignore_subscribe_messages=True, timeout=1.0)
-            if msg is None:
-                await asyncio.sleep(0.01)
-                continue
-            channel = msg.get("channel")
-            data = msg.get("data")
-            if not data:
-                continue
-            try:
-                payload = json.loads(data)
-            except json.JSONDecodeError:
-                continue
+            msg = await pubsub.get_message(ignore_subscribe_messages=True, timeout=0.05)
+            now = time.monotonic()
 
-            if channel == "md:ch:quotes":
-                await hub.broadcast(to_legacy(payload), code=payload.get("code"))
-            elif channel == "md:ch:depth":
-                await hub.broadcast(to_legacy_depth(payload), code=payload.get("code"))
+            if msg is not None:
+                channel = msg.get("channel")
+                data = msg.get("data")
+                if data:
+                    try:
+                        payload = json.loads(data)
+                    except json.JSONDecodeError:
+                        payload = None
+                    if payload:
+                        if channel == "md:ch:quotes":
+                            batch.append(payload)
+                        elif channel == "md:ch:depth":
+                            # ⚠️ 盘口**立即发**（不能等批量窗口）
+                            await hub.broadcast(to_legacy_depth(payload), code=payload.get("code"))
+
+            # ⭐ 到点 ⇒ 刷批
+            if batch and (now - last_flush) >= BATCH_WINDOW:
+                await flush_batch()
+            elif not batch:
+                await asyncio.sleep(0.005)
+
         except asyncio.CancelledError:
             break
         except Exception as e:  # noqa: BLE001

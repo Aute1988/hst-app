@@ -193,6 +193,33 @@ interface GlobEventData {
   data?: { s?: string; k?: GlobEventK };
 }
 
+/**
+ * ⭐⭐⭐ **批量推送结构**（2026-11-30）—— `globevent_batch`
+ *
+ * ## 为什么
+ *
+ * 开盘时后端每 5 秒产生 **2441 条**变化 ⇒ 旧协议每条单独一帧
+ * ⇒ 客户端要 parse 2441 个 JSON 帧
+ * ⇒ 而 `setLiveQuotes()` **每收到一条就 `emit()` 一次**
+ * ⇒ **2441 次全量重渲染 / 5 秒** ⇒ **App 整体卡死**。
+ *
+ * ## 新协议
+ *
+ * ```json
+ * { "actions": "globevent_batch",
+ *   "data": { "type": "newKline",
+ *             "list": [ { "type": "newKline",
+ *                         "data": { "s": "sh600519", "k": { "type": "kline", "data": {...} } } },
+ *                       ... ] } }
+ * ```
+ *
+ * ⇒ 客户端 **parse 1 次** ⇒ `setLiveQuotes()` 只 `emit()` 1 次。
+ */
+interface GlobEventBatchData {
+  type?: string;
+  list?: Array<{ type?: string; data?: { s?: string; k?: GlobEventK } }>;
+}
+
 /** 从候选值里挑一个合法价格 */
 function pickPrice(...vals: (number | undefined)[]): number | null {
   for (const v of vals) {
@@ -216,6 +243,29 @@ function pickPrev(...vals: (number | undefined)[]): number | undefined {
  * @returns `前端纯代码 → { p, prev? }`；没有行情时返回 `null`
  */
 export function parsePushQuotes(m: RawPushMessage): Record<string, PushQuote> | null {
+  /* ---------- ⓿ `globevent_batch`（**批量**，2026-11-30）---------- */
+  /**
+   * ⭐⭐⭐ **必须放在最前面** —— 批量帧里每一项都是 `newKline` 结构
+   *    ⇒ 不先处理的话会被下面的「单条 `globevent`」分支误判。
+   */
+  if (m.actions === 'globevent_batch') {
+    const bd = m.data as GlobEventBatchData | undefined;
+    const list = bd?.list;
+    if (!Array.isArray(list) || !list.length) return null;
+    const map: Record<string, PushQuote> = {};
+    for (const item of list) {
+      const code = item?.data?.s;
+      const kd = item?.data?.k?.data;
+      if (!code) continue;
+      const p = pickPrice(kd?.price, kd?.p, kd?.c, kd?.last);
+      if (p == null) continue;
+      const prev = pickPrev(kd?.pre_close, kd?.prev);
+      const t = typeof kd?.t === 'number' && Number.isFinite(kd.t) ? kd.t : undefined;
+      map[toFrontSafe(code, kd?.name)] = { p, prev, t };
+    }
+    return Object.keys(map).length ? map : null;
+  }
+
   /* ---------- ① `globevent`（单标的，**主力通道**） ---------- */
   const d = m.data as GlobEventData | undefined;
   if (m.actions === 'globevent' && d?.type === 'newKline') {
