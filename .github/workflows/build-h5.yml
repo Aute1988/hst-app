@@ -1,0 +1,79 @@
+# H5（Web）构建 —— GitHub Actions
+#
+# 在 ubuntu runner 上用 `expo export --platform web` 产出**静态站点**。
+# 产物：Actions 运行页面右下角 Artifacts → `hst-h5`
+#
+# 触发方式：
+#   1. 手动：仓库 → Actions → "Build H5" → Run workflow
+#   2. 推送 tag：git tag h5-<日期> && git push origin h5-<日期>
+#
+# ⚠️ **不含 `dev-local-login.cjs` 的自动登录补丁** ——
+#    那是**本地调试专用**（自动登录 + 解除资金页门禁），
+#    生产 H5 绝不能带。
+
+name: Build H5
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - 'h5-*'
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-h5:
+    name: H5 (Web)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    env:
+      NODE_VERSION: '22.13.0'
+      # ⚠️ RN 0.88 + New Architecture 的内置 fetch 在 multipart/form-data 上发不出去
+      #    ⇒ 回退 XHR 版 fetch（与 APK 保持一致）。实现见 src/api/xhrFetch.ts。
+      EXPO_PUBLIC_USE_LEGACY_FETCH: '1'
+
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+
+      - name: 安装 Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+
+      - name: 安装依赖
+        run: npm ci
+
+      # ⚠️⚠️ **TypeScript 类型检查（必不可删）**
+      #
+      # Metro / Expo export 对「缺失的 ESM 具名导出」**不会报错**
+      #   （Babel 编译成 undefined，export 一路绿灯）
+      # ⇒ 只有运行时才炸 ⇒ 必须在打包前 fail。
+      - name: TypeScript 类型检查
+        run: npx tsc --noEmit
+
+      - name: 导出 Web 产物
+        run: npx expo export --platform web --output-dir dist-web
+
+      - name: 校验产物
+        run: |
+          set -euo pipefail
+          test -f dist-web/index.html
+          test -d dist-web/_expo/static/js/web
+          echo "=== 产物结构 ==="
+          ls -la dist-web | head -20
+          echo "=== JS 体积 ==="
+          du -sh dist-web
+          find dist-web/_expo/static/js/web -name '*.js' -exec du -h {} + | sort -h | tail -5
+
+      - name: 上传 H5 产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: hst-h5
+          path: dist-web
+          retention-days: 7
+          if-no-files-found: error
