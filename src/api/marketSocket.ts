@@ -32,7 +32,6 @@ import {
   setDemandSink,
   markSent,
   markUnsent,
-  pendingSubCodes,
 } from './liveDemand';
 
 const SOCKET_PORT = 2348;

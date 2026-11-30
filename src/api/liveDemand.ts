@@ -105,11 +105,6 @@ export function clearDemands(): void {
   demandSink?.([], codes);
 }
 
-/** 内部：把「待订阅集合」同步给 socket 模块 */
-export function pendingSubCodes(): { sent: string[] } {
-  return { sent: [...sentSubs] };
-}
-
 /** 内部：记录服务端已订阅的集合 */
 export function markSent(codes: string[]): void {
   for (const c of codes) sentSubs.add(c);

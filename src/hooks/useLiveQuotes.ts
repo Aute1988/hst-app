@@ -763,7 +763,7 @@ export function useLivePriceMap(codes: string[]): Record<string, number> {
    * ⇒ 必须在这里**一次性登记**这批 code ⇒ 否则收不到推送。
    */
   useEffect(() => {
-    const releases: Array<() => void> = [];
+    const releases: (() => void)[] = [];
     for (const c of codes) {
       if (!c) continue;
       /** 指数不订阅推送（`/market/indices` 已覆盖） */
