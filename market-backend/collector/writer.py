@@ -258,10 +258,37 @@ _SNAPSHOT_KEYS = (
     "t",
 )
 
+# ⚠️⚠️ **2026-11-30** —— 追加「排行榜 / 板块」需要的字段
+#
+# ## 为什么
+#
+# `latest_snapshot()` 改成 Redis 快路径后（实测 928ms → 103ms），
+# `/market/rank` 的 `amount`（成交额 亿）变成了 **0.0** ——
+# 因为快照里**只有**上面 10 个轻量字段，**没有 `volume` / `amount`**。
+#
+# ⇒ `type=amount`（按成交额排序）会排不出东西。
+#
+# ## 代价
+#
+# `md:snap:CN` 1.18MB → 加 3 个数字字段约 +50%（约 1.8MB）
+# ⇒ 三个 hash 合计约 5MB（Redis 有 8GB，绰绰有余）。
+_SNAPSHOT_EXTRA_KEYS = (
+    "volume",
+    "amount",
+    "turnover",
+    "avg",
+    "change_amount",
+)
+
 
 def _light_payload(q: dict) -> str:
-    """把标准快照裁成「列表页必要字段」的 JSON 字符串。"""
-    light = {k: q[k] for k in _SNAPSHOT_KEYS if k in q}
+    """把标准快照裁成「列表页必要字段」的 JSON 字符串。
+
+    ⚠️ 2026-11-30 —— 额外带上 `volume` / `amount` / `turnover` / `avg`
+       （`/market/rank` 按成交额排序要用，见 `_SNAPSHOT_EXTRA_KEYS`）。
+    """
+    keys = _SNAPSHOT_KEYS + _SNAPSHOT_EXTRA_KEYS
+    light = {k: q[k] for k in keys if k in q}
     return json.dumps(light, ensure_ascii=False, separators=(",", ":"))
 
 
@@ -1320,7 +1347,63 @@ async def latest_snapshot(market: str | None = None) -> list[dict]:
     2. **兜底**：窗口内查不到任何行时，**退回「不限时间的最新一条」**
        ⇒ 任何情况下都有行情快照可显示（宁可显示最后交易日的数据，
        也不显示空）。
+
+    ## ⭐⭐⭐ **2026-11-30 —— 加 Redis 快路径（PG 路径实测 928ms）**
+
+    ### 症状
+
+    `/market/distribution?market=CN`（735 字节响应）实测 **928 ms**，
+    外部更慢 ⇒ 页面「市场涨跌」卡片迟迟不出。
+
+    ### 根因
+
+    `DISTINCT ON (t.code) ... ORDER BY t.code, t.ts DESC` 要扫
+    `md_tick` 超表 **7 天窗口**（实测 40 分钟就写了 23 万行 ⇒
+    7 天 ≈ **160 万行**）⇒ 每个请求都重扫一遍。
+
+    ### 修法
+
+    **Redis 快照优先** —— 采集器已经在维护 `md:snap:{mkt}`
+    （每个市场一个 Hash ⇒ 实测 `HGETALL` **75 ms**，含全部标的）。
+
+    ⚠️ 快照里有 `change`（涨跌幅 %）—— 这正是 `distribution` /
+       `rank` / `sectors` 唯一需要的字段 ⇒ **够用**。
+
+    ⇒ 快照非空 ⇒ 直接用；快照空 ⇒ 退回 PG 慢路径（保底）。
     """
+    # ⭐⭐ **Redis 快路径** —— 快照里有 `change`，够 `distribution`/`rank`/`sectors` 用
+    snap_fast = await mget_market_snapshot(market)
+    if snap_fast:
+        out_fast: list[dict] = []
+        for r in snap_fast:
+            try:
+                p = float(r.get("p") or 0)
+                prev = float(r.get("prev") or 0)
+                chg = r.get("change")
+                if chg is None:
+                    chg = round((p - prev) / prev * 100, 2) if prev else 0.0
+                else:
+                    chg = round(float(chg), 2)
+                out_fast.append({
+                    "code": r["code"],
+                    "name": r.get("name") or "",
+                    "mkt": r.get("mkt") or "",
+                    "p": p,
+                    "prev": prev,
+                    "change": chg,
+                    "d": 2,
+                    "change_amount": round(p - prev, 4),
+                    "volume": int(r.get("volume") or 0),
+                    "amount": float(r.get("amount") or 0),
+                    "amount_yi": round(float(r.get("amount") or 0) / 1e8, 4),
+                    "turnover": float(r.get("turnover") or 0),
+                    "t": int(r.get("t") or 0),
+                })
+            except (TypeError, ValueError, KeyError):
+                continue
+        if out_fast:
+            return out_fast
+
     fresh_hours = int(os.getenv("SNAPSHOT_FRESH_HOURS", "168"))
     conn = await _pg_conn()
     try:

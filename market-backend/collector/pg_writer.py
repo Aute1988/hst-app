@@ -11,6 +11,7 @@ PostgreSQL / TimescaleDB 落库。
 ## 环境变量
 
 - `PG_URL` —— 默认 `postgresql://md:md@postgres:5432/market`
+- `PG_WRITE_TICK` —— **是否写 `md_tick`**（默认 **0 = 关**，见下方说明）
 """
 from __future__ import annotations
 
@@ -26,6 +27,38 @@ from psycopg.rows import dict_row
 log = logging.getLogger("pgwriter")
 
 PG_URL = os.getenv("PG_URL", "postgresql://md:md@postgres:5432/market")
+
+# --------------------------------------------------------------------------
+# ⭐⭐⭐ **是否写 `md_tick`（2026-11-30 默认关）**
+# --------------------------------------------------------------------------
+#
+# ## 背景（事故复盘）
+#
+# 2026-11-29 晚上给 `md_tick` 补了 `its` 列（此前该列缺失 ⇒ **写入一直失败**）。
+# 补上之后写入「成功」了 ⇒ 立刻暴露出一个**被失败掩盖的严重性能问题**：
+#
+# ```
+# 09:00 → 09:40（40 分钟）写入 231,259 行
+# ```
+#
+# ⚠️ **开盘前集合竞价**时 A 股几乎每只票都在变（`poll-CN: 5581 rows, 4560 changed`）
+# ⇒ 每 5 秒要往 `md_tick` 塞 5000+ 行
+# ⇒ 而 `md_tick` 是 **TimescaleDB hypertable + columnstore**
+#    ⇒ 每批写入都要跨 14 个 chunk + 触发压缩策略
+# ⇒ **单批写入从「瞬间失败」变成「长时间占用 PG 连接」**
+# ⇒ Redis 连接池被打满 ⇒ 全站报 `Too many connections`
+# ⇒ `/market/quotes?market=CN&light=1` 从 **190 ms 劣化到 36,583 ms**
+#
+# ## 为什么默认关
+#
+# `md_tick` 的**实际用途很窄**：
+# - 只用于「最新快照」的分析（涨跌分布 / 排行榜）
+# - 而这些**现在都由 Redis 快照**（`md:snap:{mkt}`）承担 ⇒ **PG 这份是冗余的**
+# - K 线（`md_kline`）才是资金流/回测的真正数据源 ⇒ **必须保留**
+#
+# ⇒ 所以：**关掉 tick 写入，保留 kline 写入**。
+# ⇒ 需要时用 `PG_WRITE_TICK=1` 打开（但要注意 PG 压力）。
+PG_WRITE_TICK = os.getenv("PG_WRITE_TICK", "0") not in ("0", "", "false", "False")
 
 # 队列最大长度（背压保护 —— 满了就丢最老的，绝不阻塞行情）
 MAX_QUEUE = 20000
@@ -75,8 +108,15 @@ class PGWriter:
     # ---------------- 队列 ----------------
 
     async def enqueue_tick(self, rows: list[dict]):
-        """入队一批 tick。队列满则丢弃（保行情优先）。"""
+        """入队一批 tick。队列满则丢弃（保行情优先）。
+
+        ⚠️⚠️ **2026-11-30** —— `PG_WRITE_TICK=0`（默认）时**直接丢弃**，
+        **不入队**（入队也没用，只是白白占着队列）。
+        见文件头 `PG_WRITE_TICK` 的说明。
+        """
         if not rows:
+            return
+        if not PG_WRITE_TICK:
             return
         try:
             self._q.put_nowait(("tick", rows))
@@ -143,6 +183,16 @@ class PGWriter:
 
     async def _flush(self, kind: str, rows: list[Any]):
         if not rows:
+            return
+        # ⚠️⚠️ **2026-11-30** —— `md_tick` 写入**默认关闭**
+        #
+        # 见文件头 `PG_WRITE_TICK` 的说明：
+        # 开盘前集合竞价时每 5 秒要写 5000+ 行 tick ⇒ 把 PG 连接占死
+        # ⇒ Redis 连接池耗尽 ⇒ 全站 `Too many connections`
+        # ⇒ `/market/quotes?light=1` 从 190 ms 劣化到 36.5 秒。
+        #
+        # ⇒ **直接丢弃**（不报错、不阻塞）—— 行情数据本身在 Redis 里。
+        if kind == "tick" and not PG_WRITE_TICK:
             return
         conn = await self.connect()
         t0 = time.time()
