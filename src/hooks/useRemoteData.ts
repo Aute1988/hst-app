@@ -255,6 +255,173 @@ export function useRemoteMarket(
 }
 
 /* ------------------------------------------------------------------ *
+ * ⭐⭐⭐ **分页行情**（2026-12-01 P0）—— 列表页只取首屏
+ * ------------------------------------------------------------------ */
+
+/** 分页每页条数 */
+export const QUOTE_PAGE_SIZE = 50;
+
+export interface RemotePagedMarketState {
+  loading: boolean;
+  error: string | null;
+  /** 已加载的行情（累积所有已加载页） */
+  list: Quote[];
+  /** 该市场总条数（后端 `total`） */
+  total: number;
+  /** 是否还有下一页 */
+  hasMore: boolean;
+  /** 正在加载下一页 */
+  loadingMore: boolean;
+  /** 加载下一页 */
+  loadMore: () => Promise<void>;
+  /** 重新从第一页开始（下拉刷新） */
+  refresh: () => Promise<void>;
+}
+
+/**
+ * ⭐⭐⭐ **分页拉取某市场的行情**（2026-12-01 P0）。
+ *
+ * ## 为什么
+ *
+ * 交易大厅用 `FlatList`（虚拟化）⇒ **首屏只渲染 ~30 行**，
+ * 但之前要**下载整个市场**：
+ *
+ * | | 之前 | 现在 |
+ * |---|---|---|
+ * | CN | 5581 条 / 727 KB / 440 ms | **50 条 / 6.6 KB / 264 ms** |
+ * | US | 12444 条 / 1790 KB / 1143 ms | **50 条 / ~8 KB** |
+ *
+ * ## 怎么用
+ *
+ * ```tsx
+ * const { list, total, hasMore, loadMore } = useRemoteMarketPaged('CN');
+ * ```
+ *
+ * ⚠️ **排序的代价**：后端分页是**按代码顺序**切的，
+ *    而交易大厅要**按涨跌幅排序** ⇒ 排序只在**已加载的那几页**内生效。
+ *    ⇒ 用户需要看全量排名时，走 `/market/rank`（后端已支持全量排序）。
+ */
+export function useRemoteMarketPaged(
+  market: MarketKey,
+  pageSize: number = QUOTE_PAGE_SIZE,
+): RemotePagedMarketState {
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [list, setList] = useState<Quote[]>([]);
+  const [total, setTotal] = useState(0);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const alive = useRef(true);
+  /** 已加载的条数（= 下一页的 offset） */
+  const loadedRef = useRef(0);
+  /** 防止并发加载 */
+  const busyRef = useRef(false);
+
+  const fetchPage = useCallback(
+    async (offset: number): Promise<{ list: Quote[]; total: number }> => {
+      const data = await api.market.fetchQuotesPage(market, offset, pageSize);
+      return data;
+    },
+    [market, pageSize],
+  );
+
+  /**
+   * 下拉刷新 —— 回到第一页。
+   *
+   * ⚠️ `setLoading(true)` 放在 Promise 之前（不在 effect body 里）⇒ lint 通过。
+   */
+  const refresh = useCallback(async () => {
+    if (busyRef.current) return;
+    busyRef.current = true;
+    setLoading(true);
+    setError(null);
+    /** ⭐⭐⭐ **2026-12-01** —— 刷新回第一页 ⇒ 重置游标 */
+    loadedRef.current = 0;
+    try {
+      const r = await fetchPage(0);
+      if (!alive.current) return;
+      applyRemoteQuotes(r.list);
+      setList(r.list);
+      setTotal(r.total);
+      loadedRef.current = r.list.length;
+    } catch (e) {
+      if (!alive.current) return;
+      setError(errMsg(e));
+    } finally {
+      busyRef.current = false;
+      if (alive.current) setLoading(false);
+    }
+  }, [fetchPage]);
+
+  useEffect(() => {
+    alive.current = true;
+    /**
+     * ⚠️ **不在 effect body 里同步 setState** ⇒
+     *    `loadFirst` 里的 `setLoading(true)` 会触发 `react-hooks/set-state-in-effect` 规则。
+     *
+     * ⇒ 与本文件其他 Hook 一致：把 `setLoading` 挪进 Promise 回调。
+     */
+    void (async () => {
+      try {
+        const r = await fetchPage(0);
+        if (!alive.current) return;
+        applyRemoteQuotes(r.list);
+        setList(r.list);
+        setTotal(r.total);
+        loadedRef.current = r.list.length;
+      } catch (e) {
+        if (!alive.current) return;
+        setError(errMsg(e));
+      } finally {
+        busyRef.current = false;
+        if (alive.current) setLoading(false);
+      }
+    })();
+    return () => {
+      alive.current = false;
+    };
+  }, [fetchPage]);
+
+  /** 加载下一页 */
+  const loadMore = useCallback(async () => {
+    if (busyRef.current || loadingMore) return;
+    const offset = loadedRef.current;
+    /** 已经拿完 ⇒ 不再请求 */
+    if (offset > 0 && offset >= total) return;
+    busyRef.current = true;
+    setLoadingMore(true);
+    try {
+      const r = await fetchPage(offset);
+      if (!alive.current) return;
+      applyRemoteQuotes(r.list);
+      setList((prev) => {
+        /** 去重**（后端分页边界可能重复） */
+        const seen = new Set(prev.map((q) => q.code));
+        const merged = [...prev];
+        r.list.forEach((q) => {
+          if (!seen.has(q.code)) {
+            seen.add(q.code);
+            merged.push(q);
+          }
+        });
+        return merged;
+      });
+      if (r.total) setTotal(r.total);
+      loadedRef.current = offset + r.list.length;
+    } catch (e) {
+      if (!alive.current) return;
+      setError(errMsg(e));
+    } finally {
+      busyRef.current = false;
+      if (alive.current) setLoadingMore(false);
+    }
+  }, [fetchPage, loadingMore, total]);
+
+  const hasMore = list.length < total;
+
+  return { loading, error, list, total, hasMore, loadingMore, loadMore, refresh };
+}
+
+/* ------------------------------------------------------------------ *
  * 交易时段
  * ------------------------------------------------------------------ */
 

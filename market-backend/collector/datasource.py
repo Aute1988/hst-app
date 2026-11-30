@@ -29,6 +29,14 @@ log = logging.getLogger("datasource")
 API_KEY = os.getenv("TICKFLOW_API_KEY", "")
 BASE_URL = os.getenv("TICKFLOW_BASE_URL", "https://api.tickflow.org")
 
+# ⚠️⚠️ **一次最多 50 个 symbol**（2026-11-30 实测）
+# ```
+# n=50 -> 200 OK
+# n=60 -> HTTP 400 Bad Request
+# ```
+# ⇒ `rest_symbol_quotes` 按这个大小**分批**。
+SYMBOL_BATCH_SIZE = int(os.getenv("TICKFLOW_SYMBOL_BATCH_SIZE", "50"))
+
 # 全市场标的池
 UNIVERSES = [
     "CN_Equity_A",
@@ -196,3 +204,69 @@ def rest_universe_quotes(api_key: str = API_KEY, base_url: str = BASE_URL,
     rows = payload.get("data") or []
     log.info("rest_universe_quotes: %d rows in %dms", len(rows), int((time.time() - t0) * 1000))
     return rows
+
+
+def rest_symbol_quotes(symbols: list[str], api_key: str = API_KEY,
+                        base_url: str = BASE_URL) -> list[dict]:
+    """⭐⭐⭐ **按需拉取** —— 只拉指定的几个标的（2026-11-30）。
+
+    ## 为什么
+
+    实测（服务器上 curl 直打 TickFlow）：
+
+    | 方式 | 标的数 | 耗时 |
+    |---|---|---|
+    | `universes=US_Equity` | 12444 | **2.0 ~ 23.2 秒**（抖动 10 倍） |
+    | `symbols=AAPL,MSFT,...` | 50 以内 | **0.4 ~ 1.6 秒** |
+
+    ⇒ 「客户在看哪只，我们就拉哪只」⇒ 数据源压力降一个数量级。
+
+    ## ⚠️⚠️ **一次最多 50 个**（实测）
+
+    ```
+    n=50  -> 200 OK
+    n=60  -> HTTP 400 Bad Request
+    ```
+
+    ⇒ **必须分批**（`SYMBOL_BATCH_SIZE = 50`），否则整体 400。
+
+    ## 注意
+
+    ⚠️ 数据源的 `symbols` 参数用的是**数据源代码**（`AAPL.US` / `00700.HK`），
+       不是后端码（`gb_aapl` / `hk00700`）⇒ 调用方要先转换。
+    """
+    syms = [s for s in (symbols or []) if s]
+    if not syms:
+        return []
+
+    out: list[dict] = []
+    for i in range(0, len(syms), SYMBOL_BATCH_SIZE):
+        chunk = syms[i:i + SYMBOL_BATCH_SIZE]
+        qs = urllib.parse.urlencode({"symbols": ",".join(chunk)})
+        req = urllib.request.Request(
+            f"{base_url}/v1/quotes?{qs}",
+            headers={
+                "x-api-key": api_key,
+                "Accept": "application/json",
+                "User-Agent": "Mozilla/5.0",
+            },
+        )
+        t0 = time.time()
+        try:
+            # ⚠️ **超时给足 120 秒** —— 实测数据源单次请求波动 0.4 ~ 24 秒
+            #    （抖动在数据源侧，与请求大小无关）⇒ 60 秒会误杀。
+            with urllib.request.urlopen(req, timeout=120) as resp:
+                payload = json.loads(resp.read().decode("utf-8"))
+        except Exception as e:  # noqa: BLE001
+            # ⚠️ **一批失败不影响其它批** ⇒ 降级返回已拿到的
+            log.warning("rest_symbol_quotes batch %d failed: %s", i, e)
+            continue
+        rows = payload.get("data") or []
+        out.extend(rows)
+        log.info(
+            "rest_symbol_quotes: batch %d/%d (%d syms) -> %d rows in %dms",
+            i // SYMBOL_BATCH_SIZE + 1,
+            (len(syms) + SYMBOL_BATCH_SIZE - 1) // SYMBOL_BATCH_SIZE,
+            len(chunk), len(rows), int((time.time() - t0) * 1000),
+        )
+    return out

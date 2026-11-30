@@ -1512,6 +1512,91 @@ async def depth_subscribe(payload: dict = Body(...)):
 
 
 # --------------------------------------------------------------------------
+# POST /market/quote-subscribe  —— **按需订阅实时行情**（2026-11-30）
+# --------------------------------------------------------------------------
+
+# ⭐⭐⭐ **全局按需行情订阅上限**
+#
+# ## 为什么需要
+#
+# 用户反馈「**美股几分钟才推一下**」⇒ 排查发现采集器每 10 秒就要
+# **全量拉 US 12444 只 + CN 5581 只 + HK 2821 只**（实测单次 1~24 秒抖动）
+# ⇒ 数据源压力巨大，WS 推送被拖累。
+#
+# ⇒ 改成**按需**：**客户在看哪只，我们就拉哪只**。
+#
+# ## 取值
+#
+# 500 ⇒ 足够覆盖「同时有几十个用户在浏览」的量级；
+#      采集器侧还要按市场切片，每条 WS 连接 200 个。
+QUOTE_MAX_SYMBOLS = int(os.getenv("QUOTE_MAX_SYMBOLS", "500"))
+
+
+@app.post("/market/quote-subscribe")
+async def quote_subscribe(payload: dict = Body(...)):
+    """
+    前端**登记实时行情需求** ⇒ 采集器只拉这些标的。
+
+    ## 与 `/market/depth-subscribe` 的区别
+
+    | | depth-subscribe | **quote-subscribe** |
+    |---|---|---|
+    | 订阅内容 | **五档盘口**（depth） | **实时行情**（quotes） |
+    | 数据源 | TickFlow WS | TickFlow WS + REST 兜底 |
+    | 粒度 | 详情页打开的那 1 只 | **页面上所有在显示的**（几十只） |
+
+    ## 流程
+
+    1. 前端 `liveDemand.ts` 登记需求（组件挂载/卸载）⇒ 调本接口；
+    2. 本接口写 Redis List `md:quote:subs`（**新的排前面**）；
+    3. 采集器每 3 秒读该 List ⇒ **重建 WS 连接**（只订这些票）；
+    4. 采集器 REST 兜底也只拉这些票（盘中）。
+
+    ⚠️ **内部用 Redis List（不是 Set）** —— 需要**顺序**：
+       新订阅的排前面（用户刚打开的页面最需要），超限时挤掉最老的。
+    """
+    codes = payload.get("codes") or []
+    if isinstance(codes, str):
+        codes = [c for c in codes.split(",") if c.strip()]
+    codes = [str(c).strip() for c in codes if str(c).strip()][:200]
+    action = (payload.get("action") or "sub").lower()
+
+    cur: list[str] = []
+    try:
+        r = await writer.redis_client.get()
+        cur = list(await r.lrange("md:quote:subs", 0, -1))
+        if action == "unsub":
+            if codes:
+                cur = [c for c in cur if c not in set(codes)]
+            else:
+                cur = []
+        else:
+            # ⭐ 新的排前面（List 的 push 是尾部 ⇒ 先反转再 push）
+            for c in reversed(codes):
+                if c in cur:
+                    cur.remove(c)
+                cur.insert(0, c)
+            # 超上限 ⇒ 截掉尾部（最老的）
+            if len(cur) > QUOTE_MAX_SYMBOLS:
+                cur = cur[:QUOTE_MAX_SYMBOLS]
+        pipe = r.pipeline(transaction=False)
+        pipe.delete("md:quote:subs")
+        if cur:
+            pipe.rpush("md:quote:subs", *cur)
+        await pipe.execute()
+    except Exception as e:  # noqa: BLE001
+        logger.warning("quote subscribe failed: %s", e)
+
+    return envelope({
+        "action": action,
+        "requested": codes,
+        "subscribed": cur[:50],
+        "count": len(cur),
+        "max": QUOTE_MAX_SYMBOLS,
+    })
+
+
+# --------------------------------------------------------------------------
 # GET /market/block-trades  —— 大宗交易（自建，2026-11-28）
 # --------------------------------------------------------------------------
 

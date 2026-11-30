@@ -27,7 +27,7 @@
  * ⚠️ **不需要 token** —— 我们的网关不做鉴权（只推公开行情）。
  */
 import { toBack } from './codeAdapter';
-import { MARKET_SOCKET_HOST } from './config';
+import { MARKET_API_BASE, MARKET_SOCKET_HOST } from './config';
 import {
   setDemandSink,
   markSent,
@@ -35,6 +35,56 @@ import {
 } from './liveDemand';
 
 const SOCKET_PORT = 2348;
+
+/**
+ * ⭐⭐⭐ **2026-11-30 —— 向上游后端登记「行情需求」**。
+ *
+ * ## 为什么
+ *
+ * 之前只有 **WS 网关**知道客户端订了哪些票，但**采集器不知道** ⇒
+ * 采集器只能**每 10 秒全量拉** US 12444 只（实测单次 2.0 ~ 23.2 秒抖动）
+ * ⇒ 数据源压力巨大 ⇒ 用户反馈「美股几分钟才推一下」。
+ *
+ * ⇒ 现在把需求**同步给后端**（`POST /market/quote-subscribe`）
+ * ⇒ 采集器只拉客户**真正在看**的那几十只 ⇒ **毫秒级**。
+ *
+ * ⚠️ **失败不阻塞** —— 登记失败只是退回「全量拉」，不影响使用。
+ *
+ * ⚠️⚠️ **必须用 `MARKET_API_BASE`（带 `https://`）** ——
+ *    `MARKET_SOCKET_HOST` 是**纯域名**（`data.vbkr.app`，无协议）
+ *    ⇒ 直接 `fetch()` 会因「Invalid URL」失败。
+ */
+
+/** 登记需求（去抖，避免一次挂载风暴发几十个请求） */
+let demandPostTimer: ReturnType<typeof setTimeout> | null = null;
+let demandPostPending: { add: string[]; remove: string[] } | null = null;
+
+function flushDemandToBackend(): void {
+  const pending = demandPostPending;
+  demandPostPending = null;
+  if (!pending) return;
+  const codes = pending.add.length ? pending.add : pending.remove;
+  if (!codes.length) return;
+  const action = pending.add.length ? 'sub' : 'unsub';
+  fetch(`${MARKET_API_BASE}/market/quote-subscribe`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ action, codes }),
+  }).catch(() => {
+    /* 静默失败 —— 退回全量拉，功能不受影响 */
+  });
+}
+
+function queueDemandToBackend(add: string[], remove: string[]): void {
+  if (!demandPostPending) demandPostPending = { add: [], remove: [] };
+  demandPostPending.add.push(...add);
+  demandPostPending.remove.push(...remove);
+  if (demandPostTimer) return;
+  demandPostTimer = setTimeout(() => {
+    demandPostTimer = null;
+    flushDemandToBackend();
+  }, 500);
+}
 
 /** 从 `MARKET_API_BASE` 推导 WS 地址（https ⇒ wss） */
 function marketSocketBase(): string {
@@ -212,6 +262,8 @@ setDemandSink((add, remove) => {
     markUnsent(rmBack);
     void sendUnsub(rmBack);
   }
+  // ⭐⭐⭐ **2026-11-30** —— 同时登记到**后端**（让采集器只拉这几只）
+  queueDemandToBackend(addBack, rmBack);
 });
 
 /** 发送退订 */

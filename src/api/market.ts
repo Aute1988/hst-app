@@ -368,6 +368,42 @@ export async function fetchQuotesLight(
 }
 
 /**
+ * ⭐⭐⭐ **2026-12-01 P0 —— 分页拉取**（交易大厅首屏只取前 N 条）。
+ *
+ * ## 为什么
+ *
+ * 交易大厅用 `FlatList`（虚拟化）⇒ **首屏只渲染 ~30 行**，
+ * 但之前要**下载整个市场**（CN 5581 条 = 727 KB 解压 / 130 KB 传输 / 440 ms）。
+ *
+ * ⇒ 现在：首屏只取 **50 条** ⇒ **6.6 KB** / 264 ms
+ * ⇒ 用户下拉/上拉翻页时再取下一段。
+ *
+ * ## 与 `fetchQuotesLight` 的区别
+ *
+ * | | `fetchQuotesLight` | **`fetchQuotesPage`** |
+ * |---|---|---|
+ * | 用途 | 轮询 / 快照（要全量） | **列表分页**（要第 N 段） |
+ * | `limit` | 不传（全部） | 传 `limit` |
+ * | `offset` | 不传 | 传 `offset` |
+ *
+ * ⚠️ **后端 `limit` 是在 `HGETALL` 之后切的** ⇒ 服务端固定成本（~250 ms）跑不掉，
+ *    但**传输量**大幅下降 ⇒ 弱网 / 国际链路受益最大。
+ */
+export async function fetchQuotesPage(
+  market: 'CN' | 'HK' | 'US',
+  offset: number,
+  limit: number,
+): Promise<{ list: Quote[]; total: number }> {
+  const data = await mget<{ list: ApiQuote[]; total?: number }>('/market/quotes', {
+    query: { market, light: 1, enrich: 0, offset, limit },
+  });
+  return {
+    list: (data?.list ?? []).map(toQuote),
+    total: data?.total ?? (data?.list?.length ?? 0),
+  };
+}
+
+/**
  * 安全版（失败返回空数组）
  *
  * ⚠️ **2026-11-30** —— `enrich` 默认 **0**（不触发腾讯爬取，不阻塞后端）。

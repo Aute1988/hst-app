@@ -39,7 +39,7 @@ import { useFlash } from '../hooks/useAnimations';
 import { useQuotesVersion, useLiveQuote } from '../hooks/useLiveQuotes';
 import { useAccountGuard } from '../hooks/useAccountGuard';
 import { useTradePermGuard } from '../hooks/useTradePermGuard';
-import { useRemoteMarket, useRemoteFunds, useFundsVersion } from '../hooks/useRemoteData';
+import { useRemoteMarketPaged, useRemoteFunds, useFundsVersion } from '../hooks/useRemoteData';
 import { Search } from '../icons/generated';
 import { applyRemoteQuotes } from '../api/remoteCache';
 import * as api from '../api';
@@ -294,12 +294,27 @@ export function TradingHallScreen() {
    * 之前用静态 `STOCKS_BY_MKT[mk]`（含 `mockData.ts` 的 12 只假标的）
    * ⇒ 页面上会出现后端根本没有的「工商银行 / 中信证券 / 格力电器 …」。
    *
-   * ⇒ 改为 `useRemoteMarket(mk)` 拉后端行情，标的清单用后端返回的 code。
+   * ⇒ 改为拉后端行情，标的清单用后端返回的 code。
    *
    * ⚠️ **2026-11-12：纯后端** —— 后端不可用时展示空列表，
    *    不再回退静态表（否则显示的是后端没有的标的 + 静态假价）。
+   *
+   * ⭐⭐⭐ **2026-12-01 P0 —— 改分页**（`useRemoteMarketPaged`）。
+   *
+   * ## 为什么
+   *
+   * `FlatList` 虚拟化 ⇒ **首屏只渲染 ~30 行**，
+   * 但之前要**下载整个市场**（CN 5581 条 = 727 KB 解压 / 130 KB 传输 / 440 ms）。
+   *
+   * ⇒ 现在首屏只取 **50 条**（6.6 KB）⇒ 滚动到底自动加载下一页。
    */
-  const { list: backendQuotes } = useRemoteMarket(mk);
+  const {
+    list: backendQuotes,
+    total: backendTotal,
+    hasMore: hasMoreQuotes,
+    loadingMore: loadingMoreQuotes,
+    loadMore: loadMoreQuotes,
+  } = useRemoteMarketPaged(mk);
 
   const backendCodes = useMemo(
     () =>
@@ -520,6 +535,36 @@ export function TradingHallScreen() {
     [keyword, colors.t3, fontScale],
   );
 
+  /**
+   * ⭐⭐⭐ **2026-12-01 P0 —— 底部「加载更多」提示**。
+   *
+   * | 状态 | 文案 |
+   * |---|---|
+   * | 正在加载 | 「加载中…」 |
+   * | 还有下一页 | 「上拉加载更多」 |
+   * | 全部加载完 | 「已加载全部 N 只」 |
+   *
+   * ⚠️ `useMemo` 固定引用（内联箭头函数 ⇒ `FlatList` 每次都重渲染）。
+   */
+  const footer = useMemo(() => {
+    if (!list.length) return <View />;
+    const text = loadingMoreQuotes
+      ? '加载中…'
+      : hasMoreQuotes
+        ? '上拉加载更多'
+        : `已加载全部 ${backendTotal} 只`;
+    return (
+      <Text
+        style={[
+          st.footerText,
+          { color: colors.t3, fontSize: 12 * fontScale },
+        ]}
+      >
+        {text}
+      </Text>
+    );
+  }, [list.length, loadingMoreQuotes, hasMoreQuotes, backendTotal, colors.t3, fontScale]);
+
   return (
     <View style={[st.root, { backgroundColor: colors.bg }]}>
       <View style={{ paddingTop: insets.top, backgroundColor: colors.card }}>
@@ -694,12 +739,32 @@ export function TradingHallScreen() {
             keyboardShouldPersistTaps="handled"
             ListEmptyComponent={emptyComponent}
             /**
+             * ⭐⭐⭐ **2026-12-01 P0 —— 滚动到底自动加载下一页**。
+             *
+             * `onEndReached` 在距底部 `0.5` 个屏高时触发 ⇒ 提前加载 ⇒ 用户无感知。
+             *
+             * ⚠️ **`onEndReachedThreshold={0.5}`**（默认 0.2）——
+             *    太小会在快速滚动时连续触发多次 ⇒ 被 `busyRef` 挡住（只多发一个请求）。
+             */
+            onEndReached={() => {
+              if (hasMoreQuotes && !loadingMoreQuotes) {
+                void loadMoreQuotes();
+              }
+            }}
+            onEndReachedThreshold={0.5}
+            /**
              * ⚠️ **列表卡片的圆角裁剪** —— `FlatList` 自带滚动容器，
              *    外层卡片 `borderRadius: 14` + `overflow: 'hidden'`
              *    ⇒ 列表滚动区域被裁在圆角内（与原型一致）。
              */
             style={st.flatList}
             contentContainerStyle={st.flatListContent}
+            /**
+             * ⭐⭐⭐ **2026-12-01 —— 底部「加载更多」提示**。
+             *
+             * ⚠️ 用 `useMemo` 固定引用（内联箭头函数会让 `FlatList` 重渲染）。
+             */
+            ListFooterComponent={footer}
           />
         </View>
       </ScrollView>
@@ -824,4 +889,6 @@ const st = StyleSheet.create({
   },
   rBtnText: { color: '#FFFFFF', fontSize: 12.5, fontWeight: '600', textAlign: 'right' },
   emptyText: { textAlign: 'center', paddingVertical: 30 },
+  /** ⭐⭐⭐ **2026-12-01 P0** —— 底部「加载更多」提示 */
+  footerText: { textAlign: 'center', paddingVertical: 12 },
 });

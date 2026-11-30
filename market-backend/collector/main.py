@@ -33,6 +33,7 @@ import asyncio
 import json
 import logging
 import os
+import re
 import signal
 import sys
 import threading
@@ -74,12 +75,42 @@ logging.basicConfig(
 )
 log = logging.getLogger("collector")
 
-# 分市场轮询间隔（秒）—— 实测 CN 一轮约 3~5 秒
+# 分市场轮询间隔（秒）—— **按需热轮询**（盘中主力）
+#
+# ⭐⭐⭐ **2026-11-30 —— 这是「按需热轮询」的节奏**
+#
+# 拉的是**客户正在看的那几十只**（`symbols=`，实测 9 只 → 665ms）
+# ⇒ 可以跑得很快 ⇒ **3~5 秒**。
+#
+# ⚠️ 全量拉**不在这里**（见 `FULL_BACKFILL_INTERVAL`）⇒ 二者**并行**。
 POLL_INTERVAL = {
-    "CN": int(os.getenv("POLL_INTERVAL_CN", "5")),
-    "HK": int(os.getenv("POLL_INTERVAL_HK", "10")),
-    "US": int(os.getenv("POLL_INTERVAL_US", "10")),
+    "CN": int(os.getenv("POLL_INTERVAL_CN", "3")),
+    "HK": int(os.getenv("POLL_INTERVAL_HK", "5")),
+    "US": int(os.getenv("POLL_INTERVAL_US", "5")),
 }
+
+# ⭐⭐⭐ **按需行情订阅上限**（2026-11-30）
+#
+# ## 为什么需要
+#
+# 用户反馈「**美股几分钟才推一下**」⇒ 排查发现采集器每 10 秒要**全量拉**
+# US 12444 只 + CN 5581 只 + HK 2821 只（实测单次 1~24 秒抖动）
+# ⇒ 数据源压力巨大，WS 推送被拖累。
+#
+# ⇒ 改成**按需**：**客户在看哪只，我们就拉哪只**（Redis `md:quote:subs`）。
+#
+# ## 取值
+#
+# 500 ⇒ 足够覆盖「几十个用户同时浏览」的量级；
+#      采集器侧还要按市场切片，每条 WS 连接 200 个。
+QUOTE_MAX_SYMBOLS = int(os.getenv("QUOTE_MAX_SYMBOLS", "500"))
+
+# ⚠️⚠️ **按需盘口订阅上限**（2026-11-30 补定义）
+#
+# 之前只在 `api/main.py` 里定义过，**采集器侧漏了** ⇒
+# `_read_depth_subs()` 里 `raw[:DEPTH_MAX_SYMBOLS]` 会抛 `NameError`
+# ⇒ **按需盘口功能实际是坏的**（有 depth 订阅时抛异常被吞掉）。
+DEPTH_MAX_SYMBOLS = int(os.getenv("DEPTH_MAX_SYMBOLS", "1000"))
 
 # --------------------------------------------------------------------------
 # ⭐⭐ **TickFlow WS 订阅限额**（2026-11-28 精确实测）
@@ -137,11 +168,23 @@ _state = {
     "symbols": {},           # code -> meta
     "last_quotes": {},       # code -> 最新快照（算成交额，挑选盘口标的）
     "depth_subs": set(),     # ⭐ 按需盘口订阅（前端打开页面才加进来）
+    "quote_subs": set(),     # ⭐⭐⭐ 按需行情订阅（2026-11-30：「客户看哪只拉哪只」）
     "ws_alive": False,
     "ws_last_msg": 0.0,
     "poll_last": 0.0,
     "ws_reconnect": False,   # ⭐ 按需盘口列表变化 ⇒ WS 线程重连
+    # ⚠️⚠️ **2026-11-30** —— 上次「按需列表变化」的时刻（重连防抖用）
+    "ws_reconnect_at": 0.0,
 }
+
+# ⚠️⚠️ **2026-11-30 —— WS 重连最小间隔（秒）**
+#
+# ## 为什么需要
+# 每个用户「打开页面 → 关闭页面」= 需求列表变 **2 次** ⇒ 2 次 WS 池重建。
+# 几十个用户来回切页面 ⇒ **连接风暴** ⇒ 数据源被踢 + 推送中断。
+#
+# ⇒ 15 秒内的多次变化**合并成一次**重连。
+WS_RECONNECT_MIN_INTERVAL = int(os.getenv("WS_RECONNECT_MIN_INTERVAL", "15"))
 
 _stop = threading.Event()
 
@@ -199,8 +242,23 @@ async def sync_universe():
 
     # ⚠️⚠️ **必须先拉一次快照** —— WS 线程要用成交额挑「最活跃的 15 只」订阅盘口
     #   （深度订阅上限 15 个；`last_quotes` 为空 ⇒ depth 订阅 0 个 ⇒ 盘口全空）
+    #
+    # ⚠️⚠️⚠️ **2026-11-30 —— 必须丢线程池**（`asyncio.to_thread`）
+    #
+    # ## 症状
+    # collector 启动后 **146 秒**内整个进程「冻住」⇒ WS 不推任何数据。
+    #
+    # ## 根因
+    # `fetch_universe_quotes()` 用 **`urllib.request.urlopen`（同步阻塞）**，
+    # 而它被**直接 `await` 在 async 函数里** ⇒ **事件循环被完全占住**
+    # ⇒ 这 146 秒内 WS 线程的 `run_coroutine_threadsafe(handle_quotes, ...)`
+    # **全部排队等待** ⇒ 前端表现为「打开 App 几分钟没行情」。
+    #
+    # ## 修法
+    # `asyncio.to_thread` 把同步 IO 丢到**工作线程**⇒ 事件循环立刻恢复
+    # ⇒ WS 推送在后台拉数据的同时**照常推送**。
     try:
-        snap = ds.Datasource().fetch_universe_quotes()
+        snap = await asyncio.to_thread(ds.Datasource().fetch_universe_quotes)
         seeded = 0
         for t in snap:
             sym = t.get("symbol") or ""
@@ -540,6 +598,9 @@ def _read_depth_subs() -> list[str]:
     raw = _state.get("depth_subs") or []
     if not raw:
         return []
+    # ⚠️ `raw` 可能是 set ⇒ 先转 list 才能切片
+    if not isinstance(raw, list):
+        raw = list(raw)
     out = []
     for c in raw[:DEPTH_MAX_SYMBOLS]:
         try:
@@ -547,6 +608,96 @@ def _read_depth_subs() -> list[str]:
         except Exception:  # noqa: BLE001
             continue
     return out
+
+
+def _read_quote_subs(market: str | None = None) -> list[str]:
+    """读「按需行情订阅」列表（Redis `md:quote:subs`）⇒ 数据源格式。
+
+    ⭐⭐⭐ **2026-11-30** —— 「客户在看哪只，我们就拉哪只」。
+
+    ## 为什么
+
+    实测（服务器上 curl 直打 TickFlow）：
+
+    | universe | 行数 | 单次耗时 |
+    |---|---|---|
+    | `US_Equity` | 12444 | **2.0 ~ 23.2 秒** |
+    | `CN_Equity_A` | 5581 | **1.1 ~ 24.5 秒** |
+    | `HK_Equity` | 2821 | **0.8 ~ 24.1 秒** |
+
+    ⚠️ **抖动在数据源侧**（与行数无关）⇒ 全量拉既慢又费配额。
+
+    ## 怎么用
+
+    - **有需求** ⇒ WS 只订这几只 + REST 兜底只拉这几只 ⇒ 极快；
+    - **无需求**（没人看 / 盘后）⇒ 退回「全量 REST 补齐」（见 `_poll_market`）。
+
+    ⚠️ 保留**顺序**（新的在前）⇒ 优先给用户刚打开的页面。
+
+    @param market 只取该市场的（`CN` / `HK` / `US`）⇒ **避免三个市场的
+                  轮询各拉一遍全部需求**（否则 US 的轮询会顺带拉到 A 股的票，
+                  数据源返回 3 个市场的混合数据 ⇒ 浪费配额）。
+    """
+    from symbol_map import back_to_src
+
+    raw = _state.get("quote_subs") or []
+    if not raw:
+        return []
+    # ⚠️ `raw` 可能是 set（测试/兜底）⇒ 必须先转 list 才能切片
+    if not isinstance(raw, list):
+        raw = list(raw)
+    out = []
+    for c in raw[:QUOTE_MAX_SYMBOLS]:
+        try:
+            src = back_to_src(c)
+        except Exception:  # noqa: BLE001
+            continue
+        # ⚠️⚠️ **2026-11-30 —— 过滤非法代码**
+        #
+        # `back_to_src()` 对**不认识**的代码会**原样返回**（不抛异常）
+        # ⇒ 垃圾代码（如 `garbage`）会被原样塞进 `symbols=` 参数
+        # ⇒ 数据源可能整批 400。
+        #
+        # ⇒ 只放行**符合数据源格式**的：`600519.SH` / `00700.HK` / `AAPL.US`
+        if not _is_valid_src_symbol(src):
+            log.warning("quote subs: skipped invalid code %r", c)
+            continue
+        # ⚠️ **按市场过滤**（各市场的轮询只拉自己市场的票）
+        if market:
+            src_mkt = _market_of_src_symbol(src)
+            if src_mkt != market:
+                continue
+        out.append(src)
+    return out
+
+
+# 数据源代码格式：`<代码>.<市场后缀>`
+#   A 股 `600519.SH` / 港股 `00700.HK` / 美股 `AAPL.US` / 美股带点 `BRK.B.US`
+_SRC_SYMBOL_RE = re.compile(r"^[A-Za-z0-9.\-]{1,12}\.(SH|SZ|BJ|HK|US)$")
+
+# 数据源后缀 → 市场（`SH`/`SZ`/`BJ` → CN，`HK` → HK，`US` → US）
+_SRC_SUFFIX_MKT = {
+    "SH": "CN",
+    "SZ": "CN",
+    "BJ": "CN",
+    "HK": "HK",
+    "US": "US",
+}
+
+
+def _is_valid_src_symbol(src: str) -> bool:
+    """校验「数据源代码」格式（`600519.SH` / `00700.HK` / `AAPL.US`）。"""
+    if not src:
+        return False
+    return bool(_SRC_SYMBOL_RE.match(src))
+
+
+def _market_of_src_symbol(src: str) -> str | None:
+    """数据源代码 ⇒ 市场（`CN` / `HK` / `US`）。"""
+    if not src:
+        return None
+    _, _, suffix = src.rpartition(".")
+    return _SRC_SUFFIX_MKT.get(suffix.upper())
 
 
 def _ws_thread():
@@ -605,13 +756,64 @@ def _ws_thread():
                 )
                 depth_codes = depth_codes[:max_depth]
 
+            # ⭐⭐⭐ **2026-11-30 —— 「按需行情」优先**
+            #
+            # ## 为什么改
+            #
+            # 原来：`main_quotes = all_codes[:n_quotes]`
+            # ⇒ `all_codes = sorted(CN ∪ HK ∪ US)` ⇒ **字符串排序**
+            # ⇒ `gb_*`（美股）排在最前 ⇒ **前 200 个全是美股**
+            # ⇒ **A 股 / 港股一只都进不了 WS 主连接**！
+            #
+            # ⇒ 现在：**优先订「客户正在看的那几十只」**（Redis `md:quote:subs`）
+            #    剩余配额再按**市场配额**补热门票（CN/HK/US 各占一份）。
+            quote_demand = list(_state.get("quote_subs") or [])
+            # ⚠️ 按需行情也要受 200 配额限制（quotes + depth 共享）
+            max_quote_demand = max(
+                WS_SYMBOLS_PER_CONN - min(len(depth_codes), WS_DEPTH_PER_CONN), 1
+            )
+            if len(quote_demand) > max_quote_demand:
+                log.warning(
+                    "quote demand overflow: %d requested, capped at %d",
+                    len(quote_demand), max_quote_demand,
+                )
+                quote_demand = quote_demand[:max_quote_demand]
+
+            # ---- 兜底热门票：**按市场配额**（不再是「排序取前 N」）----
+            # ⚠️ 之前 `sorted()` ⇒ 全给美股 ⇒ CN/HK 拿不到 WS 推送。
+            fallback_quotes: list[str] = []
+            markets = ("CN", "HK", "US")
+            n_markets = max(len(markets), 1)
+            # ⚠️ 剩余配额平均分给各市场（至少 1 个）
+            per_market = max(
+                (WS_SYMBOLS_PER_CONN - len(quote_demand)) // n_markets, 1
+            )
+            quotes_map = _state.get("last_quotes") or {}
+
+            def _amt(c: str, _q=quotes_map) -> float:
+                q = _q.get(c) or {}
+                try:
+                    return float(q.get("amount") or 0.0)
+                except (TypeError, ValueError):
+                    return 0.0
+
+            for mkt in markets:
+                codes_mkt = list(_state["universe"].get(mkt, set()))
+                if not codes_mkt:
+                    continue
+                # ⭐ 按**成交额**降序取热门票（`last_quotes` 里有成交额）
+                codes_mkt.sort(key=_amt, reverse=True)
+                fallback_quotes.extend(codes_mkt[:per_market])
+
             shards: list[tuple[list[str], list[str]]] = []
 
-            # ---- 连接 0：主行情（quotes）+ 第一批 depth ----
+            # ---- 连接 0：按需行情 + 第一批 depth ----
             depth_shard_0 = depth_codes[:WS_DEPTH_PER_CONN]
             # ⚠️ quotes 与 depth 共享 200 配额 ⇒ quotes 数量要减掉 depth
             n_quotes = max(WS_SYMBOLS_PER_CONN - len(depth_shard_0), 1)
-            main_quotes = [back_to_src(c) for c in all_codes[:n_quotes]]
+            main_quotes = [
+                back_to_src(c) for c in (quote_demand + fallback_quotes)[:n_quotes]
+            ]
             main_depth = [back_to_src(c) for c in depth_shard_0]
             shards.append((main_quotes, main_depth))
 
@@ -662,9 +864,26 @@ def _ws_thread():
             _state["ws_alive"] = False
         if _stop.is_set():
             break
-        # ⚠️ **按需盘口列表变了 ⇒ 立刻重连**（不等 10 秒退避）
+        # ⚠️ **按需列表变了 ⇒ 立刻重连**（不等 10 秒退避）
+        # ⚠️⚠️ **2026-11-30 —— 但要过「最小间隔」防抖**
+        #
+        # ## 为什么
+        # 每个用户「打开页面 → 关闭页面」= 需求列表变 2 次
+        # ⇒ 2 次 WS 池整体重建 ⇒ 几十个用户 ⇒ **连接风暴**
+        # ⇒ 数据源看到「连接风暴」+ 推送中断。
+        #
+        # ⇒ 距上次重连不足 `WS_RECONNECT_MIN_INTERVAL`（15 秒）⇒ **等一会儿**
+        #    （期间的变化会再次置位 ⇒ 合并成一次重连）。
         if _state.get("ws_reconnect"):
-            log.info("ws pool reconnecting (on-demand depth list changed) ...")
+            last_at = float(_state.get("ws_reconnect_at") or 0.0)
+            elapsed = time.time() - last_at
+            if elapsed < WS_RECONNECT_MIN_INTERVAL:
+                wait = WS_RECONNECT_MIN_INTERVAL - elapsed
+                log.info(
+                    "ws pool: on-demand list changed, debouncing %.0fs ...", wait
+                )
+                _stop.wait(wait)
+            log.info("ws pool reconnecting (on-demand list changed) ...")
             _stop.wait(1)
         else:
             log.info("ws pool reconnecting in 10s ...")
@@ -713,14 +932,81 @@ def _ws_conn_thread(idx: int, quotes_src: list[str], depth_src: list[str]):
 # --------------------------------------------------------------------------
 
 async def poll_market(market: str):
-    """拉某市场全量快照（只拉该市场对应的标的池）。"""
+    """拉某市场快照。
+
+    ⭐⭐⭐ **2026-11-30 —— 「盘中按需 / 盘后补齐」**。
+
+    ## 两种模式
+
+    | 模式 | 条件 | 拉什么 |
+    |---|---|---|
+    | **按需** | 有客户在看（`md:quote:subs` 非空） | **只拉客户在看的那几十只** |
+    | **全量** | 没人看 / 盘后 | 该市场**全量**（补齐快照） |
+
+    ## 为什么这样切
+
+    - 实测 `universes=US_Equity`（12444 只）单次 **2.0 ~ 23.2 秒**（数据源抖动）
+    - 实测 `symbols=<几十个>` ⇒ **毫秒级**
+    ⇒ 盘中用按需（快 + 省配额）；盘后用全量（保证快照完整、可排行）
+
+    ⚠️ **全量模式仍丢线程池**（`asyncio.to_thread`）⇒ 不冻结事件循环。
+    """
     universes = ds.MARKET_UNIVERSES.get(market)
     if not universes:
         return
     try:
-        rows = ds.rest_universe_quotes(universes=universes)
-        # 保险：再按 region 过滤一次（标的池可能含跨市场）
-        rows = [r for r in rows if (r.get("region") or "").upper() == market]
+        # ⚠️⚠️⚠️ **2026-11-30 —— 必须丢线程池**（`asyncio.to_thread`）
+        #
+        # ## 症状
+        # 用户反馈「**美股几分钟才推一下**」。
+        #
+        # ## 根因
+        # `rest_universe_quotes()` 用 **`urllib.request.urlopen`（同步阻塞）**，
+        # 直接 `await` 在 async 函数里 ⇒ **整个事件循环被占住**。
+        #
+        # 实测（服务器上 curl 直打同一个接口）：
+        # ```
+        # US_Equity: 2.0s ~ 23.2s   ← 数据源抖动 10 倍
+        # CN_Equity_A: 1.1s ~ 24.5s ← 行数少也一样慢！
+        # ```
+        # ⇒ **抖动在数据源侧**，与标的数量无关。
+        # ⇒ 但只要它**同步阻塞**，这段时间内 **WS 推送全部排队**
+        # ⇒ 三个 `_poll_market_forever` 共用同一个事件循环 ⇒ CN/HK 也被 US 拖住。
+        #
+        # ## 修法
+        # `asyncio.to_thread` ⇒ 同步 IO 在**工作线程**跑 ⇒ 事件循环不冻结
+        # ⇒ **WS 立刻恢复秒级推送**（数据源该慢还是慢，但不再拖累推送）。
+
+        # ---- ① **按需热轮询**（盘中主力）----
+        #
+        # ⚠️⚠️⚠️ **2026-11-30 —— 这里改成「并行两条」，不是二选一！**
+        #
+        # ## 为什么不能二选一
+        #
+        # 「有需求就按需拉，没需求就全量拉」看着合理，但实际会**炸**：
+        # ⇒ 只要**任意一个**用户打开某只股票，采集器就切到按需模式
+        # ⇒ `md:snap:CN/HK/US` 只剩那几只
+        # ⇒ **`/market/quotes`（列表页）/ `/market/rank`（排行榜）/
+        #    `/market/distribution`（涨跌分布）全部只返回几只**
+        # ⇒ `md:search`（搜索索引）也只有那几只 ⇒ **搜「茅台」搜不到**
+        #
+        # ## 正确的架构：**两条并行**
+        #
+        # | 通道 | 频率 | 拉什么 | 喂给谁 |
+        # |---|---|---|---|
+        # | **① 按需热轮询** | 3~5 秒 | 客户在看的那几十只 | 详情页 / WS 推送 |
+        # | **② 全量慢速补齐** | 60~120 秒 | 该市场全量 | `md:snap:*` / `md:search` / 排行榜 |
+        #
+        # ⇒ 全量降到 60~120 秒一次（不是 5~10 秒）⇒ 数据源压力降 12~24 倍
+        # ⇒ 同时**列表页 / 排行榜 / 搜索**永远有数据（最多滞后 1~2 分钟）
+        demand_src = _read_quote_subs(market)
+        if demand_src:
+            rows = await asyncio.to_thread(ds.rest_symbol_quotes, demand_src)
+            # ⚠️ 只处理本市场的（按需列表是三个市场混在一起的）
+            rows = [r for r in rows if (r.get("region") or "").upper() == market]
+        else:
+            # ---- ② 无需求 ⇒ 这一轮不拉（等补齐通道）----
+            rows = []
     except Exception as e:  # noqa: BLE001
         log.warning("poll %s failed: %s", market, e)
         return
@@ -744,6 +1030,75 @@ async def _poll_market_forever(market: str, interval: int):
         except Exception as e:  # noqa: BLE001
             log.warning("poll %s loop error: %s", market, e)
         await asyncio.sleep(interval)
+
+
+# --------------------------------------------------------------------------
+# ⭐⭐⭐ **全量补齐通道**（2026-11-30）
+# --------------------------------------------------------------------------
+#
+# ## 为什么需要这个独立通道
+#
+# 「按需拉取」只覆盖**客户正在看**的那几十只 ⇒ 其余 2 万多只的
+# `md:snap:*` / `md:search` 就**没人更新**了
+# ⇒ **列表页 / 排行榜 / 涨跌分布 / 搜索**会缺数据。
+#
+# ⇒ 所以：**全量拉不能停**，只是**降频**。
+#
+# ## 频率怎么定
+#
+# | 通道 | 频率 | 全量请求量 |
+# |---|---|---|
+# | 改之前 | US 10s / CN 5s / HK 10s | **每小时 ~570 次全量请求** |
+# | 改之后（补齐通道） | US 120s / CN 60s / HK 120s | **每小时 ~180 次** |
+#
+# ⇒ 数据源压力降 **3~6 倍**，而列表页最多滞后 1~2 分钟（可接受）。
+#
+# ⚠️ **每个市场一条独立协程** ⇒ US 慢不影响 CN。
+
+FULL_BACKFILL_INTERVAL = {
+    "CN": int(os.getenv("FULL_BACKFILL_CN", "60")),
+    "HK": int(os.getenv("FULL_BACKFILL_HK", "120")),
+    "US": int(os.getenv("FULL_BACKFILL_US", "120")),
+}
+
+
+async def poll_full_market(market: str):
+    """拉某市场**全量**快照（低频）⇒ 喂 `md:snap:*` / `md:search` / 排行榜。
+
+    ⚠️⚠️ **必须丢线程池** —— `rest_universe_quotes` 是同步阻塞 IO
+    （实测 US 12444 只要 2.0 ~ 23.2 秒）⇒ 直接 await 会冻结事件循环。
+    """
+    universes = ds.MARKET_UNIVERSES.get(market)
+    if not universes:
+        return
+    try:
+        rows = await asyncio.to_thread(ds.rest_universe_quotes, universes=universes)
+        rows = [r for r in rows if (r.get("region") or "").upper() == market]
+    except Exception as e:  # noqa: BLE001
+        log.warning("full backfill %s failed: %s", market, e)
+        return
+    if rows:
+        await handle_quotes(rows, f"full-{market}")
+
+
+async def _full_market_forever(market: str, interval: int):
+    while not _stop.is_set():
+        try:
+            await poll_full_market(market)
+        except Exception as e:  # noqa: BLE001
+            log.warning("full backfill %s loop error: %s", market, e)
+        await asyncio.sleep(interval)
+
+
+async def full_backfill_loop():
+    """全量补齐 —— **每个市场一条独立协程**，互不拖累。"""
+    while not _stop.is_set():
+        tasks = []
+        for market, interval in FULL_BACKFILL_INTERVAL.items():
+            tasks.append(
+                asyncio.create_task(_full_market_forever(market, interval))
+            )
+        await asyncio.gather(*tasks)
 
 
 # --------------------------------------------------------------------------
@@ -786,6 +1141,71 @@ async def depth_sub_loop():
             last = frozenset(cur)
             # ⭐ 让 WS 线程**重连**（它会读到新的 `_state["depth_subs"]`）
             _state["ws_reconnect"] = True
+            # ⚠️ **2026-11-30** —— 记录时刻（重连防抖，见 `WS_RECONNECT_MIN_INTERVAL`）
+            _state["ws_reconnect_at"] = time.time()
+        await asyncio.sleep(3)
+
+
+# --------------------------------------------------------------------------
+# ⭐⭐⭐ **按需行情订阅**（2026-11-30）—— 「客户看哪只，我们拉哪只」
+# --------------------------------------------------------------------------
+
+async def quote_sub_loop():
+    """轮询 Redis `md:quote:subs` ⇒ 同步到 `_state["quote_subs"]`。
+
+    ## 为什么需要
+
+    用户反馈「**美股几分钟才推一下**」⇒ 根因是采集器**每 10 秒全量拉**
+    US 12444 只（实测单次 **2.0 ~ 23.2 秒**抖动，数据源侧问题）。
+
+    ⇒ 改成**按需**：前端 `liveDemand.ts` 登记需求（组件挂载/卸载）
+    ⇒ 这里读到 ⇒ WS 线程**重连**并**只订这些票**。
+
+    ## 与盘口按需的区别
+
+    | | `md:depth:subs` | **`md:quote:subs`** |
+    |---|---|---|
+    | 订阅内容 | 五档盘口 | **实时行情** |
+    | 粒度 | 详情页打开的那 1 只 | **页面上所有在显示的**（几十只） |
+
+    ⚠️ 频率：每 3 秒查一次 Redis（开销极小）。
+    """
+    last: frozenset[str] = frozenset()
+    while not _stop.is_set():
+        try:
+            r = await writer.redis_client.get()
+            # ⚠️ **List（不是 Set）** —— 顺序有意义：
+            #    新的排前面（用户刚打开的页面最需要）⇒ 超限时挤掉最老的
+            cur = list(await r.lrange("md:quote:subs", 0, -1))
+        except Exception as e:  # noqa: BLE001
+            log.debug("quote sub read failed: %s", e)
+            cur = list(last)
+        if set(cur) != last:
+            _state["quote_subs"] = list(cur)
+            log.info(
+                "quote subs changed: %d -> %d (%s)",
+                len(last),
+                len(cur),
+                ",".join(cur[:8])[:120] or "-",
+            )
+            last = frozenset(cur)
+            # ⭐ 让 WS 线程**重连**（它会读到新的 `_state["quote_subs"]`）
+            _state["ws_reconnect"] = True
+            # ⚠️⚠️⚠️ **2026-11-30 —— 重连「防抖 + 最小间隔」**
+            #
+            # ## 症状（潜在）
+            # 每个用户「打开页面 → 关闭页面」= 需求列表变 2 次
+            # ⇒ **2 次 WS 池整体重建**（每条连接 1.5 秒错开启动）
+            # ⇒ 几十个用户来回切页面 ⇒ **WS 反复重建**
+            # ⇒ 数据源看到「连接风暴」+ 推送中断。
+            #
+            # ## 修法
+            # ① **重连最小间隔**（`WS_RECONNECT_MIN_INTERVAL` = 15 秒）
+            #    ⇒ 15 秒内的多次变化**合并成一次**重连；
+            # ② 且只把 `ws_reconnect` 置位（不清零）⇒ WS 线程消费后自己清。
+            #
+            # ⚠️ **深度订阅（`depth_sub_loop`）也有同样问题** ⇒ 一并加防抖。
+            _state["ws_reconnect_at"] = time.time()
         await asyncio.sleep(3)
 
 
@@ -814,8 +1234,22 @@ async def main():
     # 启动轮询兜底
     asyncio.create_task(poll_loop())
 
+    # ⭐⭐⭐ 启动「全量补齐」通道（2026-11-30）
+    #
+    # 「按需拉取」只覆盖客户在看的那几十只 ⇒ 其余标的的
+    # `md:snap:*` / `md:search` 就没人更新了
+    # ⇒ 列表页 / 排行榜 / 涨跌分布 / 搜索会缺数据。
+    # ⇒ 全量拉**不能停**，只是**降频**（60~120 秒一次）。
+    asyncio.create_task(full_backfill_loop())
+
     # ⭐ 启动「按需盘口订阅」监听（2026-11-28）
     asyncio.create_task(depth_sub_loop())
+
+    # ⭐⭐⭐ 启动「按需行情订阅」监听（2026-11-30）
+    #
+    # 「客户在看哪只，我们就拉哪只」⇒ 盘中不再全量拉 US 12444 只
+    # ⇒ 数据源压力降一个数量级，WS 推送恢复秒级。
+    asyncio.create_task(quote_sub_loop())
 
     # 启动指数爬虫
     asyncio.create_task(index_loop())
