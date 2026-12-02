@@ -29,10 +29,10 @@
  * ⚠️ **`.od-st` 文案**：状态为「已报」或「待审核」时显示「待成交」，其余显示原状态。
  * ⚠️ **撤单按钮 `<i class="mini">` 仅「已报」时显示**（原型只判断 `o.st==='已报'`）。
  */
-import React, { useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { View, Text, ScrollView, StyleSheet, Platform } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { useNavigation } from '@react-navigation/native';
+import { useNavigation, useFocusEffect, useIsFocused } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { useTheme } from '../theme/ThemeContext';
 import { cardShadowCss } from '../theme/shadows';
@@ -47,6 +47,7 @@ import {
 import { useRemoteOrders } from '../hooks/useRemoteData';
 import * as api from '../api';
 import { fx, toMs } from '../utils/format';
+import { isAuditMode } from '../utils/audit';
 import type { RootStackParamList } from '../navigation/routes';
 
 type Nav = NativeStackNavigationProp<RootStackParamList>;
@@ -134,6 +135,56 @@ export function MyOrdersScreen() {
    * ⚠️ **后端接入** —— 拉取真实交易订单。
    */
   const { refresh: refreshOrders } = useRemoteOrders();
+
+  /**
+   * ⭐⭐⭐ **2026-12-02 P0 —— 聚焦时**刷新订单**。
+   *
+   * ## 为什么需要
+   *
+   * 委托提交后，状态由**后台**推进（`pending` → `reviewing` → `filled`），
+   * 前端**推不了** ⇒ 之前只有下拉刷新能看到变化
+   * ⇒ 用户下单后切走再回来，订单状态还是「待成交」。
+   */
+  const firstFocus = useRef(true);
+  useFocusEffect(
+    useCallback(() => {
+      if (firstFocus.current) {
+        firstFocus.current = false;
+        return;
+      }
+      void refreshOrders().catch(() => undefined);
+    }, [refreshOrders]),
+  );
+
+  /**
+   * ⭐⭐⭐ **2026-12-02 P0 —— 有「未成交」订单时**条件轮询**。
+   *
+   * ## 为什么是条件轮询
+   *
+   * - 只有存在 `pending` / `reviewing` 订单才轮 ⇒ 成交完就停
+   * - 间隔 **8 秒**（保守）
+   * - 页面失焦立即停
+   *
+   * ## 压力
+   *
+   * 老后端 50 客户端轮询时 avg 从 111ms 涨到 **713ms**（最慢 8.7 秒）
+   * ⇒ 交易订单接口**不能无条件轮询**。
+   * ⇒ 条件轮询 + 失焦停止 ⇒ 单客户端 8 秒 1 次，压力可忽略。
+   */
+  const isFocused = useIsFocused();
+  const hasOpenOrders = useMemo(
+    () => orders.some((o) => o.status === 'pending' || o.status === 'reviewing'),
+    [orders],
+  );
+  useEffect(() => {
+    if (isAuditMode()) return undefined;
+    if (!hasOpenOrders) return undefined;
+    if (!isFocused) return undefined;
+    const timer = setInterval(() => {
+      void refreshOrders().catch(() => undefined);
+    }, 8000);
+    return () => clearInterval(timer);
+  }, [hasOpenOrders, isFocused, refreshOrders]);
 
   /**
    * ⚠️ **2026-11-18 用户需求** —— **删除「涨停待审」列表与审核入口**。

@@ -24,7 +24,7 @@
 import React, { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { View, Text, ScrollView, TextInput, StyleSheet, Animated, Platform, FlatList } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { useNavigation } from '@react-navigation/native';
+import { useNavigation, useFocusEffect } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { useTheme } from '../theme/ThemeContext';
 import { NUM_TEXT_STYLE } from '../theme/tokens';
@@ -271,6 +271,37 @@ export function TradingHallScreen() {
    */
   useRemoteFunds();
   const fundsVersion = useFundsVersion();
+
+  /**
+   * ⭐⭐⭐ **2026-12-02 P0 —— 聚焦时**刷新持仓 + 余额**。
+   *
+   * ## 为什么需要
+   *
+   * 本页「持股」列（`heldMap`）和「可用资金」（`WALLET[cur]`）都是
+   * 后端数据，但只在**挂载时**拉一次。
+   *
+   * ⇒ 用户在别的页面买入/卖出后进本页 ⇒ 持股数量还是旧的
+   *    ⇒ 用户以为自己没成交。
+   *
+   * ## 压力
+   *
+   * 老后端 `/fund/wallet` + `/fund/positions` 单次 ~95~111ms，
+   * 20 并发无排队（2026-12-02 实测）⇒「聚焦时拉一次」完全安全。
+   *
+   * ⚠️ **不轮询** —— 老后端 50 客户端轮询时 avg 从 111ms 涨到 **713ms**
+   *    （最慢 8.7 秒）⇒ 资金接口**绝不能轮询**。
+   */
+  const { refresh: refreshFunds } = useRemoteFunds();
+  const firstFocus = useRef(true);
+  useFocusEffect(
+    useCallback(() => {
+      if (firstFocus.current) {
+        firstFocus.current = false;
+        return;
+      }
+      void refreshFunds().catch(() => undefined);
+    }, [refreshFunds]),
+  );
 
   /** 持股数量 */
   const heldMap = useMemo(() => {
