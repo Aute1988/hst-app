@@ -20,7 +20,7 @@ import {
   RefreshControl } from 'react-native';
 import Svg, { Path } from 'react-native-svg';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { useNavigation } from '@react-navigation/native';
+import { useNavigation, useFocusEffect } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { useTheme } from '../theme/ThemeContext';
 import { FONT_SIZE } from '../theme/tokens';
@@ -745,6 +745,46 @@ export function OpenScreen() {
         done();
       });
   }, [refreshFunds, refreshOrders]);
+
+  /**
+   * ⭐⭐⭐ **2026-12-02 P0 —— 页面重新聚焦时**重拉持仓**。
+   *
+   * ## 症状（用户反馈 2026-12-02）
+   *
+   * > 「为什么可以卖出了票之后，再持仓分布这里依旧有数据」
+   *
+   * H5 刷新一下就消失 ⇒ **后端数据是对的**，是前端**没重新拉**。
+   *
+   * ## 根因
+   *
+   * `HOLDINGS` 是 `src/data/funds.ts` 里的**静态数组**（`applyRemotePositions`
+   * 原地改写）⇒ 只有重新执行 `GET /fund/positions` 才会更新。
+   *
+   * 而本页原来只在**挂载时**拉一次（`useRemoteFunds()` 的 `useEffect`）
+   * + 用户**手动下拉**才拉 ⇒ 用户从交易弹层 `goBack()` 回来时，
+   * 页面**既没重新挂载、也没下拉** ⇒ 持仓还是卖出前那份。
+   *
+   * ## 修法
+   *
+   * 用 `useFocusEffect` ⇒ **每次页面重新获得焦点都重拉一次**。
+   *
+   * ⚠️ **为什么用 `useFocusEffect` 而不是 `useEffect`**：
+   * `useEffect` 只在**挂载**时跑一次 ⇒ `goBack()` 回来**不会**重跑。
+   * `useFocusEffect` 在**每次聚焦**时跑（首次也会）⇒ 正好覆盖这个场景。
+   *
+   * ⚠️ **为什么不在 `useEffect` 里加 `navigation` 监听**：
+   * `useFocusEffect` 是官方推荐写法，且自带 **cleanup**（离开页面自动取消）
+   * ⇒ 不会泄漏监听。
+   *
+   * ⚠️ **副作用**：
+   * 每次切回资产 Tab 都会发 2 个请求（钱包 + 持仓）。
+   * 行情轮询本来就是 8 秒一次 ⇒ 这个量级可以接受。
+   */
+  useFocusEffect(
+    useCallback(() => {
+      void refreshFunds().catch(() => undefined);
+    }, [refreshFunds]),
+  );
 
   /** ⚠️ **资金版本号** —— 资金到位后触发重算 */
   const fundsVersion = useFundsVersion();

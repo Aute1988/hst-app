@@ -181,8 +181,20 @@ class Datasource:
 # --------------------------------------------------------------------------
 
 import json
+import urllib.error
 import urllib.parse
 import urllib.request
+
+# ⭐⭐⭐ **2026-12-01 P0 —— 429（限流）退避重试参数**。
+#
+# ## 实测
+#
+# 上游 TickFlow 对「突发」限流 ⇒ `batch 0`（每轮第一个发的）经常撞上
+# ⇒ 实测 15 分钟内 181 次 `HTTP Error 429` ⇒ **每轮都丢 50 只**。
+#
+# ⇒ 429 时**指数退避重试**（1s → 2s → 4s）；其它异常不重试。
+REST_MAX_RETRIES = int(os.getenv("TICKFLOW_MAX_RETRIES", "3"))
+REST_RETRY_BASE_DELAY = float(os.getenv("TICKFLOW_RETRY_BASE_DELAY", "1.0"))
 
 
 def rest_universe_quotes(api_key: str = API_KEY, base_url: str = BASE_URL,
@@ -252,14 +264,61 @@ def rest_symbol_quotes(symbols: list[str], api_key: str = API_KEY,
             },
         )
         t0 = time.time()
-        try:
-            # ⚠️ **超时给足 120 秒** —— 实测数据源单次请求波动 0.4 ~ 24 秒
-            #    （抖动在数据源侧，与请求大小无关）⇒ 60 秒会误杀。
-            with urllib.request.urlopen(req, timeout=120) as resp:
-                payload = json.loads(resp.read().decode("utf-8"))
-        except Exception as e:  # noqa: BLE001
+        payload = None
+        # ⭐⭐⭐ **2026-12-01 P0 修复 —— 429（限流）必须重试，不能直接丢**。
+        #
+        # ## 实测症状
+        #
+        # ```
+        # 12:35:58  rest_symbol_quotes batch 0 failed: HTTP Error 429: Too Many Requests
+        # 12:36:07  rest_symbol_quotes batch 0 failed: HTTP Error 429
+        # 12:36:09  rest_symbol_quotes batch 0 failed: HTTP Error 429
+        # 12:36:17  rest_symbol_quotes batch 0 failed: HTTP Error 429
+        # 12:36:19  rest_symbol_quotes batch 0 failed: HTTP Error 429
+        # ```
+        #
+        # ⇒ **15 分钟内 181 次** ⇒ 每一轮 `batch 0` 都失败。
+        #
+        # ## 为什么只有 batch 0 中招
+        #
+        # `batch 1..9` 每次都成功（50 rows / ~220ms）⇒ 上游限流的是**突发**，
+        # 不是总量。而 `batch 0` 是**每轮第一个发的** ⇒ 撞上突发窗口的概率最高。
+        #
+        # ## 后果
+        #
+        # `batch 0` = **最新订阅的 50 只**（用户刚打开页面最先要的那批）
+        # ⇒ 每 7 秒丢一轮 ⇒ **12% 的按需标的**用户看不到更新。
+        #
+        # ## 修法
+        #
+        # 429 ⇒ **指数退避重试**（1s → 2s → 4s）；
+        # 其它异常（如 400 参数错）⇒ 仍直接跳过（重试也没用）。
+        last_err: Exception | None = None
+        for attempt in range(REST_MAX_RETRIES + 1):
+            try:
+                # ⚠️ **超时给足 120 秒** —— 实测数据源单次请求波动 0.4 ~ 24 秒
+                #    （抖动在数据源侧，与请求大小无关）⇒ 60 秒会误杀。
+                with urllib.request.urlopen(req, timeout=120) as resp:
+                    payload = json.loads(resp.read().decode("utf-8"))
+                break
+            except urllib.error.HTTPError as e:  # noqa: BLE001
+                last_err = e
+                if e.code == 429 and attempt < REST_MAX_RETRIES:
+                    # ⭐ 限流 ⇒ 退避重试（上游突发窗口通常几秒就过去）
+                    delay = REST_RETRY_BASE_DELAY * (2 ** attempt)
+                    log.warning(
+                        "rest_symbol_quotes batch %d: 429 rate limited, retry %d/%d in %ds",
+                        i, attempt + 1, REST_MAX_RETRIES, delay,
+                    )
+                    time.sleep(delay)
+                    continue
+                break
+            except Exception as e:  # noqa: BLE001
+                last_err = e
+                break
+        if payload is None:
             # ⚠️ **一批失败不影响其它批** ⇒ 降级返回已拿到的
-            log.warning("rest_symbol_quotes batch %d failed: %s", i, e)
+            log.warning("rest_symbol_quotes batch %d failed: %s", i, last_err)
             continue
         rows = payload.get("data") or []
         out.extend(rows)

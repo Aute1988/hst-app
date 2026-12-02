@@ -49,7 +49,12 @@ import normalizer as nz  # noqa: E402
 import preagg_fund_flow  # noqa: E402
 import writer  # noqa: E402
 from pg_writer import pg_writer  # noqa: E402
-from symbol_map import is_index_code, keep_symbol, src_to_back  # noqa: E402
+from symbol_map import (  # noqa: E402
+    is_index_back_code,
+    is_index_code,
+    keep_symbol,
+    src_to_back,
+)
 
 # --------------------------------------------------------------------------
 # 指数白名单 —— 指数不落在「主板/科创/创业/北交」四个代码前缀里
@@ -603,6 +608,9 @@ def _read_depth_subs() -> list[str]:
         raw = list(raw)
     out = []
     for c in raw[:DEPTH_MAX_SYMBOLS]:
+        # ⚠️ **2026-12-01** —— 指数没有盘口（也不走个股通道）⇒ 剔掉
+        if is_index_back_code(c):
+            continue
         try:
             out.append(back_to_src(c))
         except Exception:  # noqa: BLE001
@@ -648,6 +656,23 @@ def _read_quote_subs(market: str | None = None) -> list[str]:
         raw = list(raw)
     out = []
     for c in raw[:QUOTE_MAX_SYMBOLS]:
+        # ⚠️⭐⭐⭐ **2026-12-01 P0 —— 先把「指数代码」剔出去**（REST 轮询路径）。
+        #
+        # ## 为什么必须剔
+        #
+        # ① **指数不走个股通道** —— 指数由 `index_crawler.py` 独立爬取，
+        #    5 秒一次直接写 `md:idx:*` 并 PUBLISH 到 `md:ch:quotes`
+        #    ⇒ **指数的推送根本不经过按需订阅**
+        #    ⇒ 把指数塞进 `symbols=` 参数**纯属浪费配额**。
+        # ② `gb_$ixic` / `gb_$inx` / `hf_YM` 的 `$` / `_` 对上游**非法**
+        #    ⇒ `back_to_src()` 会**原样返回**（不抛异常）
+        #    ⇒ 它们**过不了**下面的 `_is_valid_src_symbol` ⇒ 每轮刷 3 条
+        #       `skipped invalid code` 警告（每 3 秒一轮 ⇒ 15 分钟 900 条）。
+        #
+        # ⚠️ **实测（2026-12-01 部署后仍见）** —— 说明只在 WS 侧剔是不够的，
+        #    **REST 轮询侧也必须剔** ⇒ 这里补上。
+        if is_index_back_code(c):
+            continue
         try:
             src = back_to_src(c)
         except Exception:  # noqa: BLE001
@@ -768,16 +793,83 @@ def _ws_thread():
             # ⇒ 现在：**优先订「客户正在看的那几十只」**（Redis `md:quote:subs`）
             #    剩余配额再按**市场配额**补热门票（CN/HK/US 各占一份）。
             quote_demand = list(_state.get("quote_subs") or [])
-            # ⚠️ 按需行情也要受 200 配额限制（quotes + depth 共享）
-            max_quote_demand = max(
+            # ⚠️⭐⭐⭐ **2026-12-01 P0 —— 先把「指数代码」剔出去**。
+            #
+            # ## 实测症状
+            #
+            # ```
+            # 300 'hf_YM'
+            # 300 'gb_$ixic'
+            # 300 'gb_$inx'
+            # ```
+            #
+            # ⇒ 15 分钟 900 条 `skipped invalid code` 日志（每 3 秒一轮）。
+            #
+            # ## 为什么必须剔
+            #
+            # ① **指数不走个股通道** —— 指数由 `index_crawler.py` 独立爬取，
+            #    5 秒一次直接写 `md:idx:*` 并 PUBLISH 到 `md:ch:quotes`
+            #    ⇒ **指数的推送根本不经过 WS 订阅**
+            #    ⇒ 把指数塞进 WS 订阅**纯属浪费配额**。
+            # ② `gb_$ixic` / `gb_$inx` / `hf_YM` 的 `$` / `_` 对上游**非法**
+            #    ⇒ `back_to_src()` 会**原样返回**（不抛异常）
+            #    ⇒ 它们会**混进 WS 订阅** ⇒ 上游可能直接拒连/断流。
+            #
+            # ⇒ 剔掉后：① 日志噪音归零；② WS 配额全部给**真正的个股**。
+            quote_demand = [c for c in quote_demand if not is_index_back_code(c)]
+            # ⚠️⭐⭐⭐ **2026-12-01 P0 —— 超额的按需行情不再丢弃，而是「开新连接」**。
+            #
+            # ## 实测症状
+            #
+            # ```
+            # quote demand overflow: 467 requested, capped at 187
+            # ws pool plan: 1 connection(s), depth_total=13
+            #   conn#0 quotes=187 depth=13
+            # ```
+            #
+            # ⇒ **467 个按需订阅只有 187 个进了 WS** ⇒ **60% 的票拿不到推送**。
+            #
+            # ## 根因
+            #
+            # 旧逻辑：连接 0 装不下就**直接截断**；
+            # 而连接 1..N **只用来放 depth**（见下方分片循环）⇒
+            # ⇒ `WS_MAX_CONNS = 20` 明明够用，却**只开了 1 条连接**。
+            #
+            # ## 修法
+            #
+            # **超额的按需行情 → 额外开连接**（每条连接仍受 200 配额约束）
+            # ⇒ 187 → 387 → 587 …
+            # ⇒ 上限 `WS_MAX_CONNS`（20）⇒ 最多 20 × 187 ≈ 3700 个按需标的。
+            #
+            # ⚠️ **成本极低** —— 实测 8 核机器 load 只有 1.12，
+            #    一条 187-symbol 的 WS 连接 CPU 占比个位数百分点。
+            # ⚠️ **顺序很重要** —— 新的按需需求排在前面（后端 List 就是新的在前）
+            #    ⇒ 超额时被挤掉的是**最老的**需求 ⇒ 符合「用户刚打开的页面最优先」。
+            #
+            # ---- 计算需要几条连接来装下全部按需行情 ----
+            # 每条连接能装多少 quotes（要减去它自己那份 depth 配额）
+            quote_cap_per_conn = max(
                 WS_SYMBOLS_PER_CONN - min(len(depth_codes), WS_DEPTH_PER_CONN), 1
             )
-            if len(quote_demand) > max_quote_demand:
+            # 需要几条连接（至少 1 条）
+            quote_conns_needed = max(
+                (len(quote_demand) + quote_cap_per_conn - 1) // quote_cap_per_conn, 1
+            )
+            # ⚠️ 留一条给 depth 分片用 ⇒ 按需行情最多用 WS_MAX_CONNS - 1 条
+            quote_conns_allowed = max(WS_MAX_CONNS - 1, 1)
+            if quote_conns_needed > quote_conns_allowed:
                 log.warning(
-                    "quote demand overflow: %d requested, capped at %d",
-                    len(quote_demand), max_quote_demand,
+                    "quote demand overflow: %d requested, %d conn(s) x %d = %d cap",
+                    len(quote_demand),
+                    quote_conns_allowed,
+                    quote_cap_per_conn,
+                    quote_conns_allowed * quote_cap_per_conn,
                 )
-                quote_demand = quote_demand[:max_quote_demand]
+            else:
+                log.info(
+                    "quote demand: %d symbols -> %d connection(s) x %d",
+                    len(quote_demand), quote_conns_needed, quote_cap_per_conn,
+                )
 
             # ---- 兜底热门票：**按市场配额**（不再是「排序取前 N」）----
             # ⚠️ 之前 `sorted()` ⇒ 全给美股 ⇒ CN/HK 拿不到 WS 推送。
@@ -807,17 +899,36 @@ def _ws_thread():
 
             shards: list[tuple[list[str], list[str]]] = []
 
-            # ---- 连接 0：按需行情 + 第一批 depth ----
+            # ---- 按需行情分片（连接 0..N-1）----
+            #
+            # ⭐⭐⭐ **2026-12-01 P0 改写** —— 超额的按需行情**开新连接**，
+            #    不再直接丢弃（见上面 `quote demand overflow` 那段说明）。
+            #
+            # 每条连接的 quotes 配额 = 200 - 该连接分到的 depth 数量
+            # ⇒ **depth 优先放在最后一条连接**，让前面的连接全给 quotes。
             depth_shard_0 = depth_codes[:WS_DEPTH_PER_CONN]
             # ⚠️ quotes 与 depth 共享 200 配额 ⇒ quotes 数量要减掉 depth
-            n_quotes = max(WS_SYMBOLS_PER_CONN - len(depth_shard_0), 1)
+            n_quotes_conn0 = max(WS_SYMBOLS_PER_CONN - len(depth_shard_0), 1)
             main_quotes = [
-                back_to_src(c) for c in (quote_demand + fallback_quotes)[:n_quotes]
+                back_to_src(c) for c in (quote_demand + fallback_quotes)[:n_quotes_conn0]
             ]
             main_depth = [back_to_src(c) for c in depth_shard_0]
             shards.append((main_quotes, main_depth))
 
-            # ---- 连接 1..N：纯 depth 分片（按需盘口超量时） ----
+            # ---- 剩余的按需行情 → 追加连接（连接 1..N）----
+            # ⚠️ 连接 1..N **不再只放 depth** ⇒ 优先装按需行情（用户真正在看的）
+            leftover_quotes = list(quote_demand)[n_quotes_conn0:]
+            for i in range(0, len(leftover_quotes), WS_SYMBOLS_PER_CONN):
+                chunk = leftover_quotes[i:i + WS_SYMBOLS_PER_CONN]
+                if len(shards) >= WS_MAX_CONNS:
+                    log.warning(
+                        "quote shards truncated: %d extra symbols dropped (max_conns=%d)",
+                        len(leftover_quotes) - i, WS_MAX_CONNS,
+                    )
+                    break
+                shards.append(([back_to_src(c) for c in chunk], []))
+
+            # ---- 连接 N+1..：纯 depth 分片（按需盘口超量时） ----
             rest = depth_codes[WS_DEPTH_PER_CONN:]
             for i in range(0, len(rest), WS_DEPTH_PER_CONN):
                 chunk = rest[i:i + WS_DEPTH_PER_CONN]

@@ -63,16 +63,54 @@ function flushDemandToBackend(): void {
   const pending = demandPostPending;
   demandPostPending = null;
   if (!pending) return;
-  const codes = pending.add.length ? pending.add : pending.remove;
-  if (!codes.length) return;
-  const action = pending.add.length ? 'sub' : 'unsub';
-  fetch(`${MARKET_API_BASE}/market/quote-subscribe`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ action, codes }),
-  }).catch(() => {
-    /* 静默失败 —— 退回全量拉，功能不受影响 */
-  });
+
+  /**
+   * ⭐⭐⭐ **2026-12-01 P0 修复 —— add 与 remove 必须「分开发」**。
+   *
+   * ## 原来的 bug
+   *
+   * ```ts
+   * const codes = pending.add.length ? pending.add : pending.remove;
+   * const action = pending.add.length ? 'sub' : 'unsub';
+   * ```
+   *
+   * ⇒ **一个批次里同时有 add 和 remove 时，只发 add，`remove` 被整批丢弃**。
+   *
+   * ## 后果（实测）
+   *
+   * 用户切页面时，**离开的票要 `unsub`、新打开的票要 `sub`**
+   * ⇒ 两者天然落在**同一个 500ms 批次**里
+   * ⇒ `remove` 永远发不出去
+   * ⇒ 后端 `md:quote:subs` **只增不减**
+   * ⇒ 实测在 `469 ↔ 500` 之间震荡，最终涨到 **467 个订阅**
+   * ⇒ 采集器 WS 配额只有 **187** ⇒
+   *    `quote demand overflow: 467 requested, capped at 187`
+   * ⇒ **60% 的按需标的拿不到 WS 推送**（=「A 股更新推送慢」的真正根因）。
+   *
+   * ## 修法
+   *
+   * **两次独立请求**：先 `unsub`（把用户已经离开的摘掉），
+   * 再 `sub`（把新打开的加进来）。
+   *
+   * ⚠️ **顺序很重要** —— 必须先 `unsub` 后 `sub`：
+   *    否则同一个 code 若既在 add 又在 remove（组件重挂载），
+   *    先 `sub` 会被后端的 `unsub` 误删。
+   */
+  const send = (action: 'sub' | 'unsub', codes: string[]): void => {
+    if (!codes.length) return;
+    fetch(`${MARKET_API_BASE}/market/quote-subscribe`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action, codes }),
+    }).catch(() => {
+      /* 静默失败 —— 退回全量拉，功能不受影响 */
+    });
+  };
+
+  // ⚠️ 先 unsub 再 sub（见上方说明）
+  // ⚠️ 去重（同一批次可能重复 push 同一个 code）
+  send('unsub', [...new Set(pending.remove)]);
+  send('sub', [...new Set(pending.add)]);
 }
 
 function queueDemandToBackend(add: string[], remove: string[]): void {

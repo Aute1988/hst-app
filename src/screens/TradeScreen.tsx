@@ -57,7 +57,7 @@ import { getMarketSessionByServerTime } from '../utils/marketSession';
 import { useLiveQuote } from '../hooks/useLiveQuotes';
 import { useRemoteOrderBook, useFundsVersion } from '../hooks/useRemoteData';
 import { isAuditMode } from '../utils/audit';
-import { applyRemoteQuotes } from '../api/remoteCache';
+import { applyRemoteQuotes, applyRemotePositions, applyRemoteWallet } from '../api/remoteCache';
 import * as api from '../api';
 import type { ApiOrderCalc, ApiTradeRule } from '../api/types';
 import { useFlash, useMaskFade, useSheetSlide } from '../hooks/useAnimations';
@@ -733,6 +733,59 @@ export function TradeScreen() {
            */
           createdAt: r.createdAt ?? 0,
         });
+      }
+      /**
+       * ⭐⭐⭐ **2026-12-02 P0 —— 卖出成功后**主动重拉持仓**。
+       *
+       * ## 症状（用户反馈 2026-12-02）
+       *
+       * > 「为什么可以卖出了票之后，再持仓分布这里依旧有数据」
+       *
+       * H5 刷新一下就消失 ⇒ 说明**后端数据是对的**，是前端**没重新拉**。
+       *
+       * ## 根因
+       *
+       * 卖出走完 `placeOrder` ⇒ 写订单 ⇒ toast ⇒ `navigation.goBack()`，
+       * **中间没有任何一次 `GET /fund/positions`**。
+       *
+       * 而 `HOLDINGS` 是 `src/data/funds.ts` 里的**静态数组**（原地改写），
+       * 只有 `applyRemotePositions()` 才会更新它 ⇒ 不重拉就永远是卖出前那份。
+       *
+       * ⚠️ **为什么老客户（无法更新 App）也受影响**：
+       * 本仓库的修复对老 APK **无效** ⇒ 需要老后端在卖出成交时推
+       * `sendUserMessage`（前端会据此自动重拉）。前端这边是**双保险**。
+       */
+      if (side === 'sell') {
+        /**
+         * ⚠️ **2026-12-02** —— 卖出后**主动重拉持仓 + 钱包**。
+         *
+         * - 持仓（`/fund/positions`）⇒ 卖掉的票要立刻消失；
+         * - 钱包（`/fund/wallet`）⇒ 卖出后可用资金要立刻增加。
+         *
+         * ⚠️ **不能 `await`** —— 要先 `goBack()` 让用户看到页面，
+         *    拉取在后台跑即可（`then` 里写入 → `bumpFundsVersion()` → 页面重算）。
+         *
+         * ⚠️ **`applyRemotePositions` 会先 `HOLDINGS.length = 0`**
+         *    ⇒ 若在这里 `await`，清空窗口会落在**弹层还开着**的时候
+         *    ⇒ `heldQty` 短暂变 0。⇒ 所以**不在这里 await**，
+         *    交给底层页面（`OpenScreen`）在聚焦时重拉。
+         */
+        void api.fund
+          .fetchPositions()
+          .then((p) => {
+            applyRemotePositions(p?.positions ?? [], p?.summary ?? null);
+          })
+          .catch(() => {
+            /* 拉取失败 —— 保留旧持仓，不影响交易结果 */
+          });
+        void api.fund
+          .fetchWallet()
+          .then((w) => {
+            applyRemoteWallet(w?.wallets ?? [], w?.pnl ?? null);
+          })
+          .catch(() => {
+            /* 拉取失败 —— 钱包保持旧值 */
+          });
       }
       /**
        * ⚠️ **2026-11-15 用户需求** ——

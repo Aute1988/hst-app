@@ -110,6 +110,44 @@ def is_index_code(code: str) -> bool:
     return bool(_INDEX_RE.match(code))
 
 
+def is_index_back_code(code: str) -> bool:
+    """判断「后端指数码」是否指数 —— ⭐ **2026-12-01 新增**。
+
+    ## 为什么需要（与 `is_index_code` 的区别）
+
+    `is_index_code()` 的正则 `^(sh|sz)\\d{6}$` **太宽** ——
+    ⇒ **`sh600519`（贵州茅台）也会被误判成指数**！
+
+    而本函数要回答的是另一个问题：
+    **「这个后端码是不是「真正的指数」」** ⇒ 必须是**显式清单**。
+
+    ## 用在哪
+
+    采集器的「按需行情订阅」里会混进指数码（前端 `useLiveQuote('SH')`
+    会登记 `sh000001`）⇒ 而**指数根本不走 WS 订阅通道**
+    （指数由 `index_crawler.py` 独立爬取，直接 PUBLISH 到 `md:ch:quotes`）
+    ⇒ 把指数塞进 WS 订阅纯属**浪费配额**。
+
+    ⚠️ 而且 `gb_$ixic` / `gb_$inx` / `hf_YM` 的 `$` / `_` 对上游**非法**
+    ⇒ `back_to_src()` 会**原样返回**（不抛异常）⇒ 它们会混进 WS 订阅
+    ⇒ 上游可能直接拒连 ⇒ **整条连接挂掉**。
+
+    ⇒ 实测（2026-12-01）：15 分钟刷了 **900 条** `skipped invalid code` 日志。
+
+    ## 清单来源
+
+    与 `ws/main.py` 的 `INDEX_BACK_CODES` **同源**（都是 11 个指数）。
+    """
+    if not code:
+        return False
+    c = code.strip()
+    if c in _IDX_BACK2FRONT:
+        return True
+    # ⚠️ `hf_YM`（道琼斯）已在 `_IDX_BACK2FRONT` 里；为防万一，
+    #    `hf_` / `rt_` / `gb_$` 前缀一律当指数。
+    return c.startswith(("hf_", "rt_", "gb_$"))
+
+
 # --------------------------------------------------------------------------
 # 指数代码映射 —— 与前端 `src/api/codeAdapter.ts` 的 `IDX_BACK2FRONT` 对齐
 # --------------------------------------------------------------------------

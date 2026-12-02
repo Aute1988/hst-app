@@ -1656,6 +1656,33 @@ async def block_trades(
 # ⭐⭐ **派生分析接口**（2026-11-28）—— 从自建库算，不用老后端
 # --------------------------------------------------------------------------
 
+# ⚠️⚠️⚠️ **2026-12-02 P0 —— 涨跌分布的「服务端短缓存」**。
+#
+# ## 为什么需要
+#
+# `/market/distribution` 每次请求都要：
+#   ① `HGETALL md:snap:{mkt}` —— **1.65 MB / 5587 个 field**
+#   ② Python **逐条 `json.loads`** 5587 次
+#   ③ 按 `change%` 分桶
+#
+# ⇒ 实测**单次 160 ms**（对照 `/market/indices` 只要 **28 ms**）
+# ⇒ 首页要「几秒刷一次」的话，这个开销**不可接受**。
+#
+# ## 修法 —— **3 秒短缓存**
+#
+# - TTL **3 秒** ⇒ 100 个用户轮询 ⇒ 实际只有 **~33 次/秒**的计算量
+#   （而不是 100 次/秒）⇒ CPU 降到 **1/3**
+# - 3 秒的延迟对「涨跌分布」**完全无感**（它本来就是分钟级指标）
+# - ⚠️ **不碰上游数据源** ⇒ 不会给 TickFlow 增加任何压力
+#   （`md:snap:*` 是采集器已经写好的缓存，这里只是读）
+#
+# ## 缓存键
+#
+# `(market, 上一次算出的分桶结果)` —— market 只有 3 个 ⇒ 内存可忽略。
+_DIST_CACHE: dict[str, tuple[float, dict]] = {}
+_DIST_CACHE_TTL = float(os.getenv("DIST_CACHE_TTL", "3.0"))
+
+
 @app.get("/market/distribution")
 async def distribution(
     market: str = Query("CN", description="CN / HK / US"),
@@ -1667,21 +1694,31 @@ async def distribution(
        `{ market, items: [{ key, label, min, max, count }] }`
     ⇒ 前端解析逻辑**一行不用改**。
 
-    数据来源：PG `md_tick` 里每个标的的最新快照 ⇒ 按 `change%` 分桶。
+    数据来源：Redis `md:snap:{mkt}`（采集器写的全市场快照）⇒ 按 `change%` 分桶。
+
+    ⚠️ **3 秒短缓存**（2026-12-02）—— 见上面 `_DIST_CACHE` 的说明。
     """
+    mkt = market.upper()
+    now = time.time()
+    cached = _DIST_CACHE.get(mkt)
+    if cached and (now - cached[0]) < _DIST_CACHE_TTL:
+        return envelope(cached[1])
+
     items = analytics.empty_distribution()
     idx = {it["key"]: it for it in items}
-    snap = await writer.latest_snapshot(market)
+    snap = await writer.latest_snapshot(mkt)
     for s in snap:
         key = analytics.bucket_of(float(s.get("change") or 0.0))
         if key in idx:
             idx[key]["count"] += 1
-    return envelope({
-        "market": market.upper(),
+    payload = {
+        "market": mkt,
         "items": items,
         "sampled": len(snap),
         "limitUpDown": True,
-    })
+    }
+    _DIST_CACHE[mkt] = (now, payload)
+    return envelope(payload)
 
 
 @app.get("/market/rank")
