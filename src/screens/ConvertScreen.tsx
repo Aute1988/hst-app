@@ -14,10 +14,10 @@
  *   - `mode='exchange'`（默认）→ 独立「货币兑换」页（无 seg / 无 fnote）
  *   - `mode='convert'`           → 「资金转换」页（seg 两段 + fnote）
  */
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { View, Text, ScrollView, StyleSheet } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { useNavigation, useRoute, RouteProp } from '@react-navigation/native';
+import { useNavigation, useRoute, useFocusEffect, RouteProp } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { useTheme } from '../theme/ThemeContext';
 import { NavBar } from '../components/ui';
@@ -31,6 +31,7 @@ import {
 import { fmtMoney, toMs } from '../utils/format';
 import { useToast } from '../components/toast';
 import { useRequireAccount } from '../hooks/useRequireAccount';
+import { useRemoteFunds, useFundsVersion } from '../hooks/useRemoteData';
 import { isAuditMode } from '../utils/audit';
 import * as api from '../api';
 import type { ApiExchange } from '../api/types';
@@ -87,6 +88,46 @@ export function ConvertScreen() {
   const [to, setTo] = useState<ExchangeCurrency>('USD');
   const [amount, setAmount] = useState('10000');
   const { showToast } = useToast();
+
+  /**
+   * ⭐⭐⭐ **2026-12-02 P0 —— 聚焦时**刷新可用余额**。
+   *
+   * ## 为什么需要
+   *
+   * 本页显示「可用 XXX」（`walletAvailable(from)`）—— 那是 `WALLET` 里的
+   * **后端权威值**，但 `WALLET` 只在 `useRemoteFunds()` 挂载 / 手动刷新时更新。
+   *
+   * ⇒ 用户在别的页面充值到账 / 卖出股票后进本页，
+   *   「可用余额」**还是旧值** ⇒ 用户按旧值填金额 ⇒ **兑换被后端拒**。
+   *
+   * ## 压力
+   *
+   * 老后端 `/fund/wallet` 单次 ~95ms，20 并发无排队（2026-12-02 实测）
+   * ⇒ 「聚焦时拉一次」完全安全。
+   *
+   * ⚠️ **不轮询** —— 老后端 50 客户端轮询时 avg 从 111ms 涨到 **713ms**
+   *    （最慢 8.7 秒）⇒ 资金接口**绝不能轮询**。
+   */
+  const { refresh: refreshFunds } = useRemoteFunds();
+  /**
+   * ⚠️ **资金版本号** —— `WALLET` 是**可变对象**（原地改写，引用不变）
+   *    ⇒ 不订阅版本号 ⇒ 后端资金到达后**组件不会重渲染**
+   *    ⇒ 「可用 XXX」会停留在旧值。
+   */
+  const fundsVersion = useFundsVersion();
+  const firstFocus = useRef(true);
+  useFocusEffect(
+    useCallback(() => {
+      /**
+       * ⚠️ 首次聚焦跳过 —— 挂载时 `useRemoteFunds()` 已经在拉了。
+       */
+      if (firstFocus.current) {
+        firstFocus.current = false;
+        return;
+      }
+      void refreshFunds().catch(() => undefined);
+    }, [refreshFunds]),
+  );
 
   /**
    * ⚠️ **后端接入** —— 实时汇率（`POST /fund/fx/convert`）。
@@ -186,7 +227,11 @@ export function ConvertScreen() {
   /** ⚠️ 汇率不可用 ⇒ 不能提交兑换 */
   const rateUnavailable = rate === null || rate <= 0;
   /** ⚠️ 后端给的是**独立的 USDT 钱包** ⇒ 不能读 `WALLET.USD` */
-  const available = walletAvailable(from);
+  const available = useMemo(
+    () => walletAvailable(from),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [from, fundsVersion],
+  );
 
   /**
    * ⚠️ **后端接入** —— 兑换记录（`GET /fund/exchanges`）。

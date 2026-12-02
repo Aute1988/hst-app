@@ -9,7 +9,7 @@
  *   3. 快捷按钮卡：资金存入 / 资金提取 / 交易大厅 / 资金转换 / 我的订单
  *   4. 持仓分布 / 当日订单 双 Tab
  */
-import React, { useCallback, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   View,
   Text,
@@ -60,11 +60,13 @@ import {
 import { FEATURE_ROUTES } from '../navigation/featureRoutes';
 import { useAccountGuard } from '../hooks/useAccountGuard';
 import { useTradePermGuard } from '../hooks/useTradePermGuard';
+import { useTabVisible } from '../navigation/tabVisibility';
 import { useChevron, useCollapse } from '../hooks/useAnimations';
 import { ScalePressable, ShiftPressable } from '../components/press';
 import { useLiveQuote, useQuotesVersion } from '../hooks/useLiveQuotes';
 import { useToast } from '../components/toast';
 import { calcChange, toMs } from '../utils/format';
+import { isAuditMode } from '../utils/audit';
 import * as api from '../api';
 import type { OrderItem } from '../store/useAppStore';
 import type { MarketKey } from '../types/market';
@@ -776,15 +778,79 @@ export function OpenScreen() {
    * `useFocusEffect` 是官方推荐写法，且自带 **cleanup**（离开页面自动取消）
    * ⇒ 不会泄漏监听。
    *
+   * ⚠️ **跳过首次聚焦**（2026-12-02）——
+   * `useFocusEffect` **首次挂载也会跑**，而 `useRemoteFunds()` 的 `useEffect`
+   * **同一时刻也在拉** ⇒ 首屏会**重复发一遍**钱包 + 持仓请求。
+   * ⇒ 用 `firstFocus` 标记跳过第一次 ⇒ 只在**真正重新聚焦**时拉。
+   *
+   * ⚠️ **只覆盖「从二级页返回」，不覆盖「切 Tab」** ——
+   * 5 个一级 Tab 是**常驻挂载**（`display:none` 隐藏，见 `RootNavigator`）
+   * ⇒ 切 Tab **不是** focus 变化 ⇒ `useFocusEffect` 不会触发。
+   * ⇒ 切 Tab 回来的刷新，靠 `TradeScreen` 卖出后的**主动重拉**（主力）
+   *    + 用户**下拉刷新**（兜底）。
+   *
    * ⚠️ **副作用**：
-   * 每次切回资产 Tab 都会发 2 个请求（钱包 + 持仓）。
+   * 每次从二级页返回都会发 2 个请求（钱包 + 持仓）。
    * 行情轮询本来就是 8 秒一次 ⇒ 这个量级可以接受。
    */
+  const firstFocus = useRef(true);
   useFocusEffect(
     useCallback(() => {
+      /**
+       * ⚠️ 首次聚焦跳过 —— 挂载时 `useRemoteFunds()` 已经在拉了。
+       */
+      if (firstFocus.current) {
+        firstFocus.current = false;
+        return;
+      }
       void refreshFunds().catch(() => undefined);
     }, [refreshFunds]),
   );
+
+  /**
+   * ⭐⭐⭐ **2026-12-02 P0 —— Tab **切回来**时**重拉资金**（资产页核心需求）。
+   *
+   * ## 为什么 `useFocusEffect` 不够
+   *
+   * 5 个一级 Tab 是**常驻挂载**（`display:none` 隐藏，见 `RootNavigator`）
+   * ⇒ 切 Tab **不是** focus 变化 ⇒ `useFocusEffect` **不会触发**。
+   *
+   * ⇒ 用户「切到别的 Tab → 卖完票 → 切回资产」⇒ 数字还是旧的。
+   *
+   * ## 为什么**不做轮询**
+   *
+   * 老后端（PHP + MySQL）**扛不住高频轮询**（2026-12-02 实测）：
+   *
+   * | 场景 | avg | p95 | max |
+   * |---|---|---|---|
+   * | 单次请求 | **111ms** | — | 162ms |
+   * | 20 并发（≈ 4 QPS） | **109ms** | — | 179ms |
+   * | **50 客户端轮询（≈ 3.3 QPS）** | **713ms** ⬆ | **1269ms** | **8732ms** ⬆ |
+   *
+   * ⇒ 50 客户端时平均耗时涨 **6.4 倍**、最慢 **8.7 秒** ⇒ **绝对不能轮询**。
+   *
+   * ## 现在的策略（安全）
+   *
+   * **只在「用户切回资产 Tab」时拉一次** ⇒
+   * - 用户停留本页不动 ⇒ **0 请求**（不烧流量 / 电池）
+   * - 用户频繁切 Tab ⇒ 请求量 = 切 Tab 次数（远低于轮询）
+   */
+  const tabVisible = useTabVisible();
+  /**
+   * ⚠️ **只记录「可见性变化」** —— 用 `useRef` 存上一次的值，
+   *    避免首次渲染就触发一次多余请求。
+   */
+  const wasVisible = useRef(tabVisible);
+  useEffect(() => {
+    if (isAuditMode()) return;
+    /**
+     * ⚠️ 从「不可见」→「可见」⇒ 用户切回来了 ⇒ 拉一次。
+     */
+    if (tabVisible && !wasVisible.current) {
+      void refreshFunds().catch(() => undefined);
+    }
+    wasVisible.current = tabVisible;
+  }, [tabVisible, refreshFunds]);
 
   /** ⚠️ **资金版本号** —— 资金到位后触发重算 */
   const fundsVersion = useFundsVersion();

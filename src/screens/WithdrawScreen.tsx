@@ -19,10 +19,10 @@
  * <button class="pbtn">确认提取</button>
  * ```
  */
-import React, { useMemo, useState } from 'react';
+import React, { useCallback, useMemo, useRef, useState } from 'react';
 import { View, Text, ScrollView, TextInput, StyleSheet, type TextStyle } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { useNavigation } from '@react-navigation/native';
+import { useNavigation, useFocusEffect } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { useTheme } from '../theme/ThemeContext';
 import { NavBar } from '../components/ui';
@@ -39,6 +39,7 @@ import { useAppStore } from '../store/useAppStore';
 import { VerifyFundPasswordSheet } from '../components/fundPassword';
 import { useToast } from '../components/toast';
 import { useRequireAccount } from '../hooks/useRequireAccount';
+import { useRemoteFunds, useFundsVersion } from '../hooks/useRemoteData';
 import * as api from '../api';
 import type { RootStackParamList } from '../navigation/routes';
 
@@ -120,15 +121,65 @@ export function WithdrawScreen() {
   const isUsdt = cur === 'USDT';
 
   /**
-   * ⭐⭐⭐ **2026-11-26** —— 提现额度 = **可取资金**（`withdrawable` = 余额）。
+   * ⭐⭐⭐ **2026-12-02 P0 —— 聚焦时**刷新可提金额**。
+   *
+   * ## 为什么需要
+   *
+   * 本页显示「可提 XXX」（`walletWithdrawable(cur)`）——
+   * 那是 `WALLET` 里的**后端权威值**，但 `WALLET` 只在
+   * `useRemoteFunds()` 挂载 / 手动刷新时才会更新。
+   *
+   * ⇒ 用户在别的页面卖出股票 / 充值到账后进本页，
+   *   「可提金额」**还是旧值** ⇒ 用户按旧值填金额 ⇒ **提现被后端拒**。
+   *
+   * ## 压力
+   *
+   * 老后端 `/fund/wallet` 单次 ~95ms，20 并发无排队（2026-12-02 实测）
+   * ⇒ 「聚焦时拉一次」完全安全。
+   *
+   * ⚠️ **不轮询** —— 老后端 50 客户端轮询时 avg 从 111ms 涨到 **713ms**
+   *    （最慢 8.7 秒）⇒ 资金接口**绝不能轮询**。
+   */
+  const { refresh: refreshFunds } = useRemoteFunds();
+  /**
+   * ⚠️ **资金版本号** —— `WALLET_WITHDRAWABLE` 是**可变对象**
+   *    （`applyRemoteWallet()` 原地改写，引用不变）
+   * ⇒ 不订阅版本号 ⇒ 后端资金到达后**组件不会重渲染**
+   * ⇒ 「可提 XXX」会停留在旧值。
+   */
+  const fundsVersion = useFundsVersion();
+  const firstFocus = useRef(true);
+  useFocusEffect(
+    useCallback(() => {
+      /**
+       * ⚠️ 首次聚焦跳过 —— 挂载时 `useRemoteFunds()` 已经在拉了。
+       */
+      if (firstFocus.current) {
+        firstFocus.current = false;
+        return;
+      }
+      void refreshFunds().catch(() => undefined);
+    }, [refreshFunds]),
+  );
+
+  /**
+   * ⭐⭐ **2026-11-26** —— 提现额度 = **可取资金**（`withdrawable` = 余额）。
    *
    * ⚠️ 之前用 `walletAvailable(cur)`（= 后端 `available` = **余额 + 在途**）
    *   ⇒ 用户看到「可提 127,163.68」，实际只能提 126,043.29
    *   （在途要等交收）⇒ 提现会被后端拒 ⇒ 数字不可信。
    *
    * ⇒ 现在用后端权威的 `withdrawable`（`walletWithdrawable()`）。
+   *
+   * ⚠️ **2026-12-02** —— `WALLET_WITHDRAWABLE` 是**可变对象**
+   *    （后端数据到达时原地改写，引用不变）⇒ **必须订阅 `fundsVersion`**
+   *    否则「可提 XXX」会停留在旧值（充值到账 / 卖出后不更新）。
    */
-  const available = walletWithdrawable(cur);
+  const available = useMemo(
+    () => walletWithdrawable(cur),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [cur, fundsVersion],
+  );
 
   /**
    * 原型 `defCard()` —— 默认银行卡（无卡时为空对象）

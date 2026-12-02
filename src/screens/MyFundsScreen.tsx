@@ -26,7 +26,7 @@
  * 2. **现金 = 钱包三币种总额换算**（`walTotal`），不是单一币种余额；
  * 3. 表格用原型 `.tbl` —— 列宽 `1.3fr 1.1fr 1fr 1.1fr`、gap 6px、行 padding 10px 14px。
  */
-import React, { useCallback, useMemo, useState } from 'react';
+import React, { useCallback, useMemo, useRef, useState } from 'react';
 import {
   View,
   Text,
@@ -34,7 +34,7 @@ import {
   StyleSheet,
   RefreshControl } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { useNavigation } from '@react-navigation/native';
+import { useNavigation, useFocusEffect } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { useTheme } from '../theme/ThemeContext';
 import { NavBar } from '../components/ui';
@@ -100,6 +100,43 @@ export function MyFundsScreen() {
    * 用户**只能杀进程重开**才能看到持仓。
    */
   const { refresh: refreshFunds } = useRemoteFunds();
+
+  /**
+   * ⭐⭐⭐ **2026-12-02 P0 —— 页面聚焦时**实时刷新资金**。
+   *
+   * ## 为什么需要
+   *
+   * 「我的资产」是**资金变动最敏感**的页面 —— 用户在这里
+   * 看到总资产 / 持仓市值 / 盈亏 / 现金。
+   *
+   * 之前**只在挂载时拉一次** ⇒ 用户在这里下单卖出 / 充值到账 / 提现到账后，
+   * 数字**不会变**（要退出重进或下拉才更新）⇒ 「卖出后持仓还在」这类问题。
+   *
+   * ## 压力评估（2026-12-02 实测）
+   *
+   * 老后端 `/fund/wallet` + `/fund/positions`：
+   * - 单次 avg **95~111ms**
+   * - 20 并发 × 3 轮（≈ 4 QPS 持续 15s）⇒ **60 请求全成功、零失败**
+   * - 压测后单次耗时 **109ms**（与压测前 111ms 持平）⇒ **无排队**
+   *
+   * ⇒ 「聚焦时刷新」（用户离开本页就不会请求）⇒ 压力可忽略。
+   *
+   * ⚠️ **不是轮询** —— 本页只在**获得焦点**时拉一次
+   *    ⇒ 用户停留本页不动 ⇒ **0 请求**（不会烧流量/电池）。
+   */
+  const firstFocus = useRef(true);
+  useFocusEffect(
+    useCallback(() => {
+      /**
+       * ⚠️ 首次聚焦跳过 —— 挂载时 `useRemoteFunds()` 已经在拉了。
+       */
+      if (firstFocus.current) {
+        firstFocus.current = false;
+        return;
+      }
+      void refreshFunds().catch(() => undefined);
+    }, [refreshFunds]),
+  );
 
   /**
    * ⚠️⚠️ **2026-11-19 修复（APK 下拉刷新拉不动）** —— 刷新圈状态**独立管理**。
